@@ -15,7 +15,7 @@ from schemas.metrics import MethodMetrics
 class TouchTargetSizeRule(Rule):
     id = "touch-target-size"
     name = "Touch Target Size"
-    description = "Detects interactive controls with explicit size below 44x44px"
+    description = "Detects interactive controls with explicit size below the configured touch target minimum"
     category = Category.ACCESSIBILITY
     default_severity = Severity.MEDIUM
     type = "regex"
@@ -35,7 +35,8 @@ class TouchTargetSizeRule(Rule):
     )
     _W_RE = re.compile(r"\bw-(?P<v>\d+)\b")
     _H_RE = re.compile(r"\bh-(?P<v>\d+)\b")
-    _SIZE_RE = re.compile(r'\bsize=["\'](?P<v>\d+)["\']', re.IGNORECASE)
+    _WIDTH_ATTR_RE = re.compile(r'\bwidth=["\'](?P<v>\d+)["\']', re.IGNORECASE)
+    _HEIGHT_ATTR_RE = re.compile(r'\bheight=["\'](?P<v>\d+)["\']', re.IGNORECASE)
     _W_STYLE_RE = re.compile(r"width\s*:\s*(?P<v>\d+)\s*(?:px)?", re.IGNORECASE)
     _H_STYLE_RE = re.compile(r"height\s*:\s*(?P<v>\d+)\s*(?:px)?", re.IGNORECASE)
     _TW_SIZE_MAP = {
@@ -85,7 +86,7 @@ class TouchTargetSizeRule(Rule):
         if self._is_allowlisted_path(file_path):
             return []
 
-        min_touch = int(self.get_threshold("min_touch_target_px", 44))
+        min_touch = int(self.get_threshold("min_touch_target_px", 24))
         findings: list[Finding] = []
         max_findings = max(1, int(self.get_threshold("max_findings_per_file", 3)))
         text = content or ""
@@ -104,7 +105,7 @@ class TouchTargetSizeRule(Rule):
             line = text.count("\n", 0, m.start()) + 1
             findings.append(
                 self.create_finding(
-                    title="Explicit touch target size is below 44x44px",
+                    title=f"Explicit touch target size is below {min_touch}x{min_touch}px",
                     context=f"{file_path}:{line}:{tag}",
                     file=file_path,
                     line_start=line,
@@ -128,11 +129,6 @@ class TouchTargetSizeRule(Rule):
         return findings
 
     def _extract_explicit_size(self, attrs: str) -> tuple[int | None, int | None, str]:
-        size_match = self._SIZE_RE.search(attrs)
-        if size_match:
-            v = int(size_match.group("v"))
-            return v, v, "size-attribute"
-
         w = None
         h = None
 
@@ -148,6 +144,11 @@ class TouchTargetSizeRule(Rule):
         sh = self._H_STYLE_RE.search(attrs)
         if sw and sh:
             return int(sw.group("v")), int(sh.group("v")), "inline-style"
+
+        width_attr = self._WIDTH_ATTR_RE.search(attrs)
+        height_attr = self._HEIGHT_ATTR_RE.search(attrs)
+        if width_attr and height_attr:
+            return int(width_attr.group("v")), int(height_attr.group("v")), "dimension-attributes"
 
         return None, None, "unknown"
 

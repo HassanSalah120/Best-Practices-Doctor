@@ -15,7 +15,7 @@ from schemas.metrics import MethodMetrics
 class ColumnSelectionSuggestionRule(Rule):
     id = "column-selection-suggestion"
     name = "Column Selection Suggestion"
-    description = "Suggests explicit column selection for better query performance"
+    description = "Enforces explicit column selection only when enabled as a project data-access convention"
     category = Category.PERFORMANCE
     default_severity = Severity.LOW
     applicable_project_types = [
@@ -68,7 +68,7 @@ class ColumnSelectionSuggestionRule(Rule):
     applies_to = ['global']
     references = []
     related_rules = []
-    false_positive_notes = 'This is a heuristic/style signal and may be acceptable when the team has an explicit convention for this pattern.'
+    false_positive_notes = 'Downstream field usage and database telemetry are unavailable, so this rule is opt-in through enforce_explicit_column_selection.'
     detection_type = 'ast'
     analysis_cost = 'medium'
     auto_fixable = False
@@ -80,6 +80,10 @@ class ColumnSelectionSuggestionRule(Rule):
         metrics: dict[str, MethodMetrics] | None = None,
     ) -> list[Finding]:
         findings: list[Finding] = []
+        # Selecting fewer columns is only a project convention unless downstream
+        # field usage or query telemetry proves over-fetching. Keep it opt-in.
+        if not bool(self.get_threshold("enforce_explicit_column_selection", False)):
+            return findings
 
         for q in facts.queries:
             # Skip non-SELECT queries

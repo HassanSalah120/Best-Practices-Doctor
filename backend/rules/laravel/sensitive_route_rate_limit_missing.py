@@ -6,6 +6,7 @@ Detects public/auth-sensitive routes that are missing throttle/rate-limit middle
 
 from __future__ import annotations
 
+from core.semantic_tokens import contains_concept
 from rules.base import Rule
 from schemas.facts import Facts, RouteInfo
 from schemas.finding import Category, Finding, FindingClassification, Severity
@@ -109,7 +110,7 @@ class SensitiveRouteRateLimitMissingRule(Rule):
 
     def _route_is_sensitive(self, route: RouteInfo) -> bool:
         method = str(route.method or "").strip().lower()
-        if method not in {"post", "put", "patch", "delete", "get"}:
+        if method not in self._MUTATING_METHODS:
             return False
 
         payload = " ".join(
@@ -120,17 +121,24 @@ class SensitiveRouteRateLimitMissingRule(Rule):
                 str(route.name or "").lower(),
             ],
         )
-        if not any(token in payload for token in self._SENSITIVE_TOKENS):
+        if not contains_concept(payload, self._SENSITIVE_TOKENS):
             return False
 
-        middleware_text = " ".join(str(item or "").lower() for item in (route.middleware or []))
+        from rules.laravel._route_helpers import middleware_bases
+
+        bases = middleware_bases(route.middleware or [])
         # Public or semi-public auth routes are highest risk; authenticated-only sensitive
         # flows can be ignored here to reduce false positives.
-        return not ("auth" in middleware_text and "guest" not in middleware_text)
+        return not (bool(bases & {"auth", "sanctum", "passport"}) and "guest" not in bases)
 
     def _has_rate_limit(self, route: RouteInfo) -> bool:
-        middleware_text = " ".join(str(item or "").lower() for item in (route.middleware or []))
-        return any(token in middleware_text for token in self._RATE_LIMIT_TOKENS)
+        middleware = [str(item or "").strip().lower() for item in (route.middleware or [])]
+        return any(
+            item.startswith("throttle:")
+            or item == "throttle"
+            or "ratelimit" in "".join(ch for ch in item if ch.isalnum())
+            for item in middleware
+        )
 
     def _has_public_surface_capability(self, facts: Facts) -> bool:
         return (
@@ -146,4 +154,3 @@ class SensitiveRouteRateLimitMissingRule(Rule):
             if payload is None:
                 payload = (getattr(project_context, "backend_capabilities", {}) or {}).get(key)
         return bool(isinstance(payload, dict) and payload.get("enabled"))
-

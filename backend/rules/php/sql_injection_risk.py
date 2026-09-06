@@ -17,6 +17,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+from core.source_store import read_text_cached
 from rules.base import Rule
 from schemas.facts import Facts
 from schemas.finding import Category, Finding, Severity
@@ -50,8 +51,7 @@ def _arg_has_concat_or_var(arg: str) -> bool:
 def _arg_has_placeholder(arg: str) -> bool:
     if not arg:
         return False
-    # Support '?' placeholders (most common). Named placeholders are out of scope for now.
-    return "?" in arg
+    return "?" in arg or bool(re.search(r"(?<!:):[A-Za-z_]\w*", arg))
 
 
 class SqlInjectionRiskRule(Rule):
@@ -86,6 +86,7 @@ class SqlInjectionRiskRule(Rule):
         for m in facts.methods:
             risky: list[str] = []
             req_hits = 0
+            method_source: str | None = None
 
             for cs in m.call_sites or []:
                 call = str(cs)
@@ -98,15 +99,24 @@ class SqlInjectionRiskRule(Rule):
                     if args:
                         first = args[0]
                         has_bindings = len(args) >= 2
+                        if re.fullmatch(r"\$[A-Za-z_]\w*", first.strip()):
+                            if method_source is None:
+                                method_source = self._method_source(facts, m)
+                            first = self._resolve_local_sql_expression(method_source, first)
 
                         if _arg_has_concat_or_var(first):
                             # Parameterized placeholder + bindings => do not flag unless the SQL itself embeds vars.
                             if has_bindings and _arg_has_placeholder(first) and not string_literal_is_interpolated(first) and "." not in first:
                                 continue
-                            if self._has_proven_numeric_sql_construction(facts, m):
+                            if self._has_proven_numeric_sql_construction(
+                                facts,
+                                m,
+                                first,
+                                source=method_source,
+                            ):
                                 continue
                             risky.append(f"DB::{dm.group(1).lower()}(...)")
-                            if _REQUESTISH.search(inside):
+                            if _REQUESTISH.search(inside) or _REQUESTISH.search(first):
                                 req_hits += 1
                     continue
 
@@ -119,6 +129,10 @@ class SqlInjectionRiskRule(Rule):
                         continue
                     first = args[0]
                     has_bindings = len(args) >= 2
+                    if re.fullmatch(r"\$[A-Za-z_]\w*", first.strip()):
+                        if method_source is None:
+                            method_source = self._method_source(facts, m)
+                        first = self._resolve_local_sql_expression(method_source, first)
 
                     if not _arg_has_concat_or_var(first):
                         continue
@@ -126,11 +140,16 @@ class SqlInjectionRiskRule(Rule):
                     if has_bindings and _arg_has_placeholder(first) and not string_literal_is_interpolated(first) and "." not in first:
                         continue
 
-                    if self._has_proven_numeric_sql_construction(facts, m):
+                    if self._has_proven_numeric_sql_construction(
+                        facts,
+                        m,
+                        first,
+                        source=method_source,
+                    ):
                         continue
 
                     risky.append(f"{rm.group(1)}(...)")
-                    if _REQUESTISH.search(inside):
+                    if _REQUESTISH.search(inside) or _REQUESTISH.search(first):
                         req_hits += 1
 
             if not risky:
@@ -178,7 +197,38 @@ class SqlInjectionRiskRule(Rule):
 
         return findings
 
-    def _has_proven_numeric_sql_construction(self, facts: Facts, method) -> bool:
+    @staticmethod
+    def _resolve_local_sql_expression(source: str, argument: str) -> str:
+        """Resolve a simple local SQL variable only when its assignment is unambiguous.
+
+        A single method-local assignment lets the rule distinguish a static or
+        parameterized query stored in ``$sql`` from truly dynamic SQL. Multiple
+        assignments remain unresolved and are conservatively reviewed.
+        """
+        variable = re.fullmatch(r"\$(?P<name>[A-Za-z_]\w*)", (argument or "").strip())
+        if not variable or not source:
+            return argument
+        name = re.escape(variable.group("name"))
+        assignments = [
+            str(match.group("expr") or "").strip()
+            for match in re.finditer(
+                rf"(?<![\w$])\${name}\s*=(?!=)\s*(?P<expr>.*?);",
+                source,
+                re.DOTALL,
+            )
+        ]
+        if len(assignments) != 1 or not assignments[0]:
+            return argument
+        return assignments[0]
+
+    def _has_proven_numeric_sql_construction(
+        self,
+        facts: Facts,
+        method,
+        sink_expression: str = "",
+        *,
+        source: str | None = None,
+    ) -> bool:
         """Suppress dynamic CASE SQL only when every interpolated value is integer-normalized.
 
         This is deliberately narrower than treating casts as a general SQL
@@ -186,9 +236,13 @@ class SqlInjectionRiskRule(Rule):
         bulk ordering/layout updates and still flags request strings, dynamic
         identifiers, and unproven variables.
         """
-        source = self._method_source(facts, method)
-        if not source or _REQUESTISH.search(source):
+        if source is None:
+            source = self._method_source(facts, method)
+        if not source:
             return False
+
+        if self._is_proven_numeric_fragment_builder(source, method, sink_expression):
+            return True
 
         sql_strings = re.findall(r"['\"]([^'\"]*(?:\bCASE\b|\bWHEN\b|\bTHEN\b)[^'\"]*)['\"]", source, re.I)
         if not sql_strings:
@@ -226,16 +280,143 @@ class SqlInjectionRiskRule(Rule):
             return False
         return True
 
+    def _is_proven_numeric_fragment_builder(self, source: str, method, sink_expression: str) -> bool:
+        """Prove an implode-built SQL fragment from its exact numeric lineage."""
+        implode = re.search(
+            r"\bimplode\s*\(\s*[^,]+,\s*\$(?P<builder>[A-Za-z_]\w*)\s*\)",
+            sink_expression or "",
+            re.IGNORECASE | re.DOTALL,
+        )
+        if not implode:
+            return False
+        builder = str(implode.group("builder") or "")
+        if not builder:
+            return False
+
+        initialized = re.search(
+            rf"\${re.escape(builder)}\s*=\s*\[(?P<body>[^;]*)\]\s*;",
+            source,
+            re.IGNORECASE | re.DOTALL,
+        )
+        if not initialized or "$" in str(initialized.group("body") or ""):
+            return False
+
+        fragments = [
+            str(match.group("expr") or "").strip()
+            for match in re.finditer(
+                rf"\${re.escape(builder)}\s*\[\s*\]\s*=\s*(?P<expr>[^;]+);",
+                source,
+                re.IGNORECASE,
+            )
+        ]
+        if not fragments:
+            return False
+
+        numeric_vars, numeric_collections = self._numeric_provenance(source, method)
+        for fragment in fragments:
+            variables = set(re.findall(r"\$([A-Za-z_]\w*)", fragment))
+            if not variables:
+                continue
+            if not variables.issubset(numeric_vars):
+                return False
+            # Dynamic identifiers/operators are never justified by numeric
+            # value provenance. The fragment must contain a static SQL token.
+            if not re.search(r"['\"][^'\"]*(?:CASE|WHEN|THEN|ELSE|END)[^'\"]*['\"]", fragment, re.I):
+                return False
+
+        # Avoid accidentally accepting a builder that is later replaced from
+        # request data before the sink.
+        reassignment = re.findall(rf"\${re.escape(builder)}\s*=\s*([^;]+);", source, re.I)
+        return len(reassignment) == 1 and builder not in numeric_collections
+
+    @staticmethod
+    def _numeric_provenance(source: str, method) -> tuple[set[str], set[str]]:
+        numeric: set[str] = set()
+        numeric_collections: set[str] = set()
+
+        for parameter in getattr(method, "parameters", []) or []:
+            match = re.search(r"(?:^|[|?&\s])int\s+\$(?P<name>[A-Za-z_]\w*)", str(parameter), re.I)
+            if match:
+                numeric.add(match.group("name"))
+
+        for match in re.finditer(
+            r"\$(?P<name>[A-Za-z_]\w*)\s*=\s*(?:(?:\(\s*int(?:eger)?\s*\)|intval\s*\()[^;]+|\d+)\s*;",
+            source,
+            re.I,
+        ):
+            numeric.add(match.group("name"))
+
+        for match in re.finditer(
+            r"for\s*\(\s*\$(?P<name>[A-Za-z_]\w*)\s*=\s*\d+\s*;[^;]*;[^)]*(?:\+\+|--|\+=\s*\d+|-=\s*\d+)[^)]*\)",
+            source,
+            re.I | re.DOTALL,
+        ):
+            numeric.add(match.group("name"))
+
+        assignments = list(
+            re.finditer(
+                r"\$(?P<name>[A-Za-z_]\w*)\s*=\s*(?P<expr>[^;]+);",
+                source,
+                re.I | re.DOTALL,
+            )
+        )
+        for assignment in assignments:
+            expr = str(assignment.group("expr") or "")
+            if (
+                re.search(r"\barray_values\s*\(\s*array_map\s*\(", expr, re.I)
+                and re.search(r"(?:\(\s*int(?:eger)?\s*\)|intval)", expr, re.I)
+            ) or (
+                re.search(r"->\s*map\s*\(", expr, re.I)
+                and re.search(r"(?:\(\s*int(?:eger)?\s*\)|intval)", expr, re.I)
+                and re.search(r"->\s*all\s*\(", expr, re.I)
+            ):
+                numeric_collections.add(assignment.group("name"))
+
+        # Iterate because foreach values and array reads can feed later values.
+        for _ in range(4):
+            before = (len(numeric), len(numeric_collections))
+            for match in re.finditer(
+                r"foreach\s*\(\s*\$(?P<collection>[A-Za-z_]\w*)\s+as\s+"
+                r"(?:(?:\$(?P<key>[A-Za-z_]\w*)\s*=>\s*)?\$(?P<value>[A-Za-z_]\w*))",
+                source,
+                re.I,
+            ):
+                collection = match.group("collection")
+                if collection in numeric_collections:
+                    numeric.add(match.group("value"))
+                    if match.group("key"):
+                        # array_values() and Collection::all() both yield a
+                        # sequential list for the patterns accepted above.
+                        numeric.add(match.group("key"))
+
+            for assignment in assignments:
+                name = assignment.group("name")
+                expr = str(assignment.group("expr") or "").strip()
+                array_read = re.fullmatch(
+                    r"\$(?P<collection>[A-Za-z_]\w*)\s*\[\s*\$(?P<index>[A-Za-z_]\w*)\s*\]",
+                    expr,
+                )
+                if array_read and array_read.group("collection") in numeric_collections and array_read.group("index") in numeric:
+                    numeric.add(name)
+                    continue
+                variables = set(re.findall(r"\$([A-Za-z_]\w*)", expr))
+                residual = re.sub(r"\$[A-Za-z_]\w*|\d+|[\s()+\-*/%]", "", expr)
+                if variables and variables.issubset(numeric) and not residual:
+                    numeric.add(name)
+            if before == (len(numeric), len(numeric_collections)):
+                break
+        return numeric, numeric_collections
+
     @staticmethod
     def _method_source(facts: Facts, method) -> str:
         rel = str(getattr(method, "file_path", "") or "").replace("\\", "/")
         if not rel:
             return ""
         path = Path(getattr(facts, "project_path", "") or ".") / rel
-        try:
-            lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
-        except Exception:
+        text = read_text_cached(path)
+        if not text:
             return ""
+        lines = text.splitlines()
         start = max(0, int(getattr(method, "line_start", 1) or 1) - 1)
         end = int(getattr(method, "line_end", 0) or 0)
         return "\n".join(lines[start:end or len(lines)])

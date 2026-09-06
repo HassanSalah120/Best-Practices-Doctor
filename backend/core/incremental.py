@@ -8,7 +8,6 @@ for improved performance on large codebases.
 from __future__ import annotations
 
 import contextlib
-import hashlib
 import json
 import os
 from dataclasses import dataclass, field
@@ -17,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from core.hashing import fast_hash_hex
+from core.path_utils import normalize_rel_path
 
 
 @dataclass
@@ -25,7 +25,8 @@ class FileFingerprint:
     path: str  # Relative path
     size: int
     modified_time: float
-    content_hash: str  # MD5 hash of content
+    content_hash: str
+    modified_time_ns: int = 0
     last_scanned: datetime = field(default_factory=datetime.now)
 
     def to_dict(self) -> dict[str, Any]:
@@ -33,6 +34,7 @@ class FileFingerprint:
             "path": self.path,
             "size": self.size,
             "modified_time": self.modified_time,
+            "modified_time_ns": self.modified_time_ns,
             "content_hash": self.content_hash,
             "last_scanned": self.last_scanned.isoformat(),
         }
@@ -44,11 +46,15 @@ class FileFingerprint:
             with contextlib.suppress(ValueError, TypeError):
                 last_scanned = datetime.fromisoformat(data["last_scanned"])
 
+        modified_time_ns = 0
+        with contextlib.suppress(ValueError, TypeError):
+            modified_time_ns = int(data.get("modified_time_ns", 0) or 0)
         return cls(
             path=data.get("path", ""),
             size=data.get("size", 0),
             modified_time=data.get("modified_time", 0.0),
             content_hash=data.get("content_hash", ""),
+            modified_time_ns=modified_time_ns,
             last_scanned=last_scanned,
         )
 
@@ -105,7 +111,7 @@ class ScanManifest:
 
 class IncrementalScanManager:
     """
-    Manages incremental scanning by tracking file fingerprints.
+    Tracks file fingerprints for differential finding triage.
 
     Features:
     - Track file content hashes for change detection
@@ -119,7 +125,7 @@ class IncrementalScanManager:
         # First scan - builds manifest
         changed = manager.detect_changes(all_files)
 
-        # Subsequent scans - only changed files
+        # Subsequent scans - identify files whose findings should be triaged
         changed = manager.detect_changes(all_files)
 
         # Update manifest after scan
@@ -133,6 +139,7 @@ class IncrementalScanManager:
         self.project_path = Path(project_path).resolve()
         self.project_hash = fast_hash_hex(str(self.project_path), length=16)
         self.manifest: ScanManifest | None = None
+        self.last_detection_stats: dict[str, int] = {}
         self._load_manifest()
 
     def _get_manifest_path(self) -> Path:
@@ -155,7 +162,7 @@ class IncrementalScanManager:
             try:
                 data = json.loads(manifest_path.read_text(encoding="utf-8"))
                 self.manifest = ScanManifest.from_dict(data)
-            except (json.JSONDecodeError, KeyError):
+            except (json.JSONDecodeError, KeyError, OSError, TypeError, ValueError):
                 self.manifest = None
 
         if not self.manifest:
@@ -170,35 +177,56 @@ class IncrementalScanManager:
             return
 
         manifest_path = self._get_manifest_path()
-        manifest_path.write_text(
-            json.dumps(self.manifest.to_dict(), indent=2),
-            encoding="utf-8",
-        )
+        tmp_path = manifest_path.with_suffix(f".{os.getpid()}.tmp")
+        try:
+            tmp_path.write_text(
+                json.dumps(self.manifest.to_dict(), indent=2),
+                encoding="utf-8",
+            )
+            tmp_path.replace(manifest_path)
+        finally:
+            with contextlib.suppress(OSError):
+                tmp_path.unlink(missing_ok=True)
 
     def _compute_file_hash(self, file_path: Path) -> str:
-        """Compute MD5 hash of file content."""
+        """Compute a stable fast hash of file content."""
         try:
             content = file_path.read_bytes()
-            return hashlib.md5(content).hexdigest()
+            return fast_hash_hex(content, length=32)
         except Exception:
             return ""
 
-    def _get_file_info(self, rel_path: str) -> FileFingerprint | None:
-        """Get fingerprint for a file."""
-        full_path = self.project_path / rel_path
+    def _safe_file_path(self, rel_path: str) -> tuple[str, Path] | None:
+        normalized = normalize_rel_path(str(rel_path or "")).strip("/")
+        if not normalized:
+            return None
+        candidate = (self.project_path / Path(normalized)).resolve()
+        try:
+            candidate.relative_to(self.project_path)
+        except ValueError:
+            return None
+        return (normalized, candidate)
 
-        if not full_path.exists():
+    def _get_file_info(self, rel_path: str, *, compute_hash: bool = True) -> FileFingerprint | None:
+        """Get fingerprint for a file."""
+        resolved = self._safe_file_path(rel_path)
+        if resolved is None:
+            return None
+        normalized, full_path = resolved
+
+        if not full_path.is_file():
             return None
 
         try:
             stat = full_path.stat()
-            content_hash = self._compute_file_hash(full_path)
+            content_hash = self._compute_file_hash(full_path) if compute_hash else ""
 
             return FileFingerprint(
-                path=rel_path,
+                path=normalized,
                 size=stat.st_size,
                 modified_time=stat.st_mtime,
                 content_hash=content_hash,
+                modified_time_ns=stat.st_mtime_ns,
             )
         except Exception:
             return None
@@ -236,7 +264,12 @@ class IncrementalScanManager:
             result["added"] = list(current_files)
             return result
 
-        current_set = set(current_files)
+        current_set = {
+            normalized
+            for path in current_files
+            if (normalized := normalize_rel_path(str(path or "")).strip("/"))
+            and self._safe_file_path(normalized) is not None
+        }
         manifest_set = set(self.manifest.files.keys())
 
         # Detect added files
@@ -246,18 +279,41 @@ class IncrementalScanManager:
         result["deleted"] = list(manifest_set - current_set)
 
         # Check for modifications in existing files
-        for rel_path in current_set & manifest_set:
-            current_info = self._get_file_info(rel_path)
+        metadata_fast_paths = 0
+        content_hashes = 0
+        for rel_path in sorted(current_set & manifest_set):
+            current_info = self._get_file_info(rel_path, compute_hash=False)
             if not current_info:
                 continue
 
             manifest_info = self.manifest.files.get(rel_path)
             if not manifest_info:
                 result["added"].append(rel_path)
-            elif current_info.content_hash != manifest_info.content_hash:
-                result["modified"].append(rel_path)
             else:
-                result["unchanged"].append(rel_path)
+                old_mtime_ns = int(
+                    manifest_info.modified_time_ns
+                    or round(float(manifest_info.modified_time or 0.0) * 1_000_000_000)
+                )
+                if current_info.size == manifest_info.size and current_info.modified_time_ns == old_mtime_ns:
+                    metadata_fast_paths += 1
+                    result["unchanged"].append(rel_path)
+                    continue
+                hashed_info = self._get_file_info(rel_path, compute_hash=True)
+                content_hashes += 1
+                if not hashed_info or not hashed_info.content_hash:
+                    result["modified"].append(rel_path)
+                elif hashed_info.content_hash != manifest_info.content_hash:
+                    result["modified"].append(rel_path)
+                else:
+                    result["unchanged"].append(rel_path)
+
+        for key in result:
+            result[key] = sorted(set(result[key]))
+        self.last_detection_stats = {
+            "current_files": len(current_set),
+            "metadata_fast_paths": metadata_fast_paths,
+            "content_hashes": content_hashes,
+        }
 
         return result
 
@@ -300,10 +356,13 @@ class IncrementalScanManager:
                 project_hash=self.project_hash,
             )
 
-        for rel_path in scanned_files:
+        refreshed: dict[str, FileFingerprint] = {}
+        for rel_path in sorted(set(scanned_files)):
             file_info = self._get_file_info(rel_path)
             if file_info:
-                self.manifest.files[rel_path] = file_info
+                refreshed[file_info.path] = file_info
+
+        self.manifest.files = refreshed
 
         self.manifest.updated_at = datetime.now()
         self.manifest.total_files = len(self.manifest.files)
@@ -339,6 +398,7 @@ class IncrementalScanManager:
             "total_size_mb": round(self.manifest.total_size / (1024 * 1024), 2),
             "created_at": self.manifest.created_at.isoformat(),
             "updated_at": self.manifest.updated_at.isoformat(),
+            "last_detection": dict(self.last_detection_stats),
         }
 
     def get_git_changed_files(self, base_ref: str = "HEAD~1") -> list[str]:

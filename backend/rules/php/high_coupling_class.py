@@ -68,6 +68,8 @@ class HighCouplingClassRule(Rule):
                 continue
 
             c = classes_by_fqcn.get(n)
+            if c and self._is_bounded_persistence_coordinator(c, deps, facts, metrics or {}):
+                continue
             file_path = c.file_path if c else ""
             line_start = c.line_start if c else 1
             dep_preview = "\n".join(f"- {d}" for d in deps[:20]) + ("\n- ..." if len(deps) > 20 else "")
@@ -106,6 +108,59 @@ class HighCouplingClassRule(Rule):
             )
 
         return findings
+
+    @staticmethod
+    def _is_bounded_persistence_coordinator(cls, deps: list[str], facts: Facts, metrics: dict[str, MethodMetrics]) -> bool:
+        """Recognize an intentional aggregate persistence/lifecycle boundary.
+
+        Such a boundary references many records because it must reset or move
+        an aggregate atomically. The safe shape is an implemented contract,
+        dependencies dominated by persistence models, few injected behavioral
+        collaborators, and a small set of bounded methods. This is based on the
+        collaboration graph, not on class or directory naming.
+        """
+        if not (cls.implements or []):
+            return False
+        persistence_deps = [dep for dep in deps if "\\Models\\" in f"\\{dep}\\"]
+        if not persistence_deps or len(persistence_deps) / len(deps) < 0.75:
+            return False
+
+        class_methods = [
+            method
+            for method in facts.methods
+            if (
+                (method.class_fqcn and method.class_fqcn == cls.fqcn)
+                or (method.file_path == cls.file_path and method.class_name == cls.name)
+            )
+        ]
+        constructor = next((method for method in class_methods if method.name == "__construct"), None)
+        injected = len(constructor.parameters or []) if constructor else 0
+        if injected > 2:
+            return False
+
+        public_methods = [
+            method
+            for method in class_methods
+            if str(method.visibility or "public").lower() == "public" and not method.name.startswith("__")
+        ]
+        if not public_methods or len(public_methods) > 12:
+            return False
+        locs = [
+            int(method.loc or max(0, int(method.line_end or 0) - int(method.line_start or 0) + 1))
+            for method in public_methods
+        ]
+        if max(locs, default=0) > 60 or sum(locs) / len(locs) > 28:
+            return False
+
+        complex_methods = 0
+        for method in public_methods:
+            mm = metrics.get(method.method_fqn)
+            if mm and (
+                int(getattr(mm, "cyclomatic_complexity", 0) or 0) > 10
+                or int(getattr(mm, "cognitive_complexity", 0) or 0) > 15
+            ):
+                complex_methods += 1
+        return complex_methods <= 1
 
     @classmethod
     def _is_passive_dependency(cls, fqcn: str) -> bool:

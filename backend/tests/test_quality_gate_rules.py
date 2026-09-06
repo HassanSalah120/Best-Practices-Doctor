@@ -26,7 +26,9 @@ def test_tests_missing_rule_positive_and_negative(fixture_path: Path):
     native_findings = _run_engine(native)
 
     assert not any(f.rule_id == "tests-missing" for f in sample_findings), "sample-lara should have tests"
-    assert any(f.rule_id == "tests-missing" for f in native_findings), "php-native-mini should trigger tests-missing"
+    assert not any(
+        f.rule_id == "tests-missing" for f in native_findings
+    ), "tiny native fixtures should not trigger a project-level missing-tests warning"
 
 
 def test_low_coverage_files_rule_positive_and_negative(fixture_path: Path):
@@ -38,4 +40,3 @@ def test_low_coverage_files_rule_positive_and_negative(fixture_path: Path):
 
     assert any(f.rule_id == "low-coverage-files" for f in sample_findings), "sample-lara should include clover.xml"
     assert not any(f.rule_id == "low-coverage-files" for f in native_findings), "no coverage artifacts expected"
-

@@ -114,13 +114,21 @@ export const RuntimeContractPanel: React.FC<RuntimeContractPanelProps> = ({ jobI
     scope: "all",
     routes_total: 0,
     static_checked: 0,
+    runtime_eligible: 0,
     runtime_probed: 0,
+    runtime_status: "not_requested",
     generated_tests: 0,
     skipped: {},
     warnings: [],
     issues: [],
     generated_test_items: [],
   };
+  const runtimeEligible =
+    summaryData.runtime_eligible ??
+    summaryData.runtime_probed + (summaryData.skipped.runtime_unavailable ?? 0) + (summaryData.skipped.probe_error ?? 0);
+  const runtimeStatus = resolveRuntimeStatus(summaryData, runtimeEligible);
+  const runtimeWasRequested = String(summaryData.mode).toLowerCase() === "hybrid";
+  const runtimeIncomplete = runtimeStatus === "unavailable" || runtimeStatus === "partial";
 
   return (
     <Card className="border-white/10">
@@ -135,16 +143,34 @@ export const RuntimeContractPanel: React.FC<RuntimeContractPanelProps> = ({ jobI
               Laravel route, request DTO, Inertia page, and safe runtime probe coverage.
             </CardDescription>
           </div>
-          <Badge variant="outline" className="border-cyan-300/25 bg-cyan-300/10 text-cyan-100">
-            {String(summaryData.mode)} / {String(summaryData.scope)}
-          </Badge>
+          <div className="flex flex-wrap gap-2">
+            <Badge variant="outline" className="border-cyan-300/25 bg-cyan-300/10 text-cyan-100">
+              {String(summaryData.mode)} / {String(summaryData.scope)}
+            </Badge>
+            {runtimeWasRequested ? (
+              <Badge
+                variant="outline"
+                className={cn(
+                  runtimeIncomplete
+                    ? "border-amber-300/25 bg-amber-300/10 text-amber-100"
+                    : "border-emerald-300/25 bg-emerald-300/10 text-emerald-100",
+                )}
+              >
+                Runtime {humanize(runtimeStatus)}
+              </Badge>
+            ) : null}
+          </div>
         </div>
       </CardHeader>
       <CardContent className="space-y-4">
         <div className="grid gap-2 sm:grid-cols-5">
           <Metric label="Routes" value={summaryData.routes_total} />
           <Metric label="Static" value={summaryData.static_checked} />
-          <Metric label="Probed" value={summaryData.runtime_probed} />
+          <Metric
+            label="Probed"
+            value={summaryData.runtime_probed}
+            detail={runtimeEligible > 0 ? `of ${runtimeEligible} eligible` : undefined}
+          />
           <Metric label="Issues" value={summaryData.issues.length} danger={summaryData.issues.length > 0} />
           <Metric label="Tests" value={tests.length || summaryData.generated_tests} />
         </div>
@@ -191,10 +217,22 @@ export const RuntimeContractPanel: React.FC<RuntimeContractPanelProps> = ({ jobI
               </div>
             ))}
           </div>
+        ) : runtimeIncomplete ? (
+          <div className="flex items-start gap-2 rounded-lg border border-amber-400/20 bg-amber-400/10 p-3 text-sm text-amber-50">
+            <TriangleAlert className="mt-0.5 h-4 w-4 shrink-0" />
+            <span>
+              No static contract gaps were detected. Runtime verification is {runtimeStatus}; {summaryData.runtime_probed} of{" "}
+              {runtimeEligible} eligible safe route(s) were probed, so this is not a clean runtime result.
+            </span>
+          </div>
         ) : (
           <div className="flex items-center gap-2 rounded-lg border border-emerald-400/20 bg-emerald-400/10 p-3 text-sm text-emerald-100">
             <CheckCircle2 className="h-4 w-4" />
-            No runtime contract gaps were detected in the checked route set.
+            {runtimeStatus === "verified"
+              ? `No contract gaps were detected across static checks and ${summaryData.runtime_probed} runtime probe(s).`
+              : runtimeStatus === "no_eligible_routes"
+                ? "No static contract gaps were detected; no safe unauthenticated routes were eligible for runtime probing."
+                : "No static contract gaps were detected in the checked route set."}
           </div>
         )}
 
@@ -210,7 +248,7 @@ export const RuntimeContractPanel: React.FC<RuntimeContractPanelProps> = ({ jobI
               </Badge>
             </div>
             <div className="space-y-2">
-              {tests.slice(0, 4).map((test) => (
+              {tests.map((test) => (
                 <div key={test.id} className="rounded-lg border border-white/10 bg-black/25">
                   <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 px-3 py-2">
                     <div className="min-w-0">
@@ -218,6 +256,8 @@ export const RuntimeContractPanel: React.FC<RuntimeContractPanelProps> = ({ jobI
                       <div className="truncate text-xs text-white/45">
                         {test.route_method} /{test.route_uri}
                       </div>
+                      <div className="mt-1 truncate font-mono text-[10px] text-cyan-100/45">{test.file_name}</div>
+                      {test.reason ? <div className="mt-1 text-xs leading-5 text-white/55">{test.reason}</div> : null}
                     </div>
                     <Button
                       variant="outline"
@@ -242,10 +282,11 @@ export const RuntimeContractPanel: React.FC<RuntimeContractPanelProps> = ({ jobI
   );
 };
 
-const Metric: React.FC<{ label: string; value: number; danger?: boolean }> = ({ label, value, danger }) => (
+const Metric: React.FC<{ label: string; value: number; detail?: string; danger?: boolean }> = ({ label, value, detail, danger }) => (
   <div className={cn("rounded-lg border p-3", danger ? "border-red-400/20 bg-red-400/10" : "border-white/10 bg-white/[0.035]")}>
     <div className="text-[10px] font-semibold uppercase tracking-[0.18em] text-white/45">{label}</div>
     <div className={cn("mt-1 text-xl font-semibold", danger ? "text-red-100" : "text-white")}>{value}</div>
+    {detail ? <div className="mt-0.5 text-[10px] text-white/40">{detail}</div> : null}
   </div>
 );
 
@@ -267,4 +308,16 @@ const IssueRow: React.FC<{ issue: RouteContractIssue }> = ({ issue }) => (
 
 function humanize(value: string): string {
   return value.replace(/_/g, " ").replace(/\b\w/g, (char) => char.toUpperCase());
+}
+
+function resolveRuntimeStatus(summary: RuntimeContractSummary, eligible: number): string {
+  if (String(summary.mode).toLowerCase() !== "hybrid") return "not_requested";
+  if (summary.runtime_status) return summary.runtime_status;
+  if (eligible === 0) {
+    return summary.warnings.some((warning) => /unreachable|no confirmed local|runtime probes skipped/i.test(warning))
+      ? "unavailable"
+      : "no_eligible_routes";
+  }
+  if (summary.runtime_probed === 0) return "unavailable";
+  return summary.runtime_probed < eligible ? "partial" : "verified";
 }

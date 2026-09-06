@@ -5,7 +5,7 @@ import sys
 
 import pytest
 
-from core.remediation.runner import run_verification
+from core.remediation.runner import classify_verification_command, run_verification
 from core.verification_helper import infer_verification_commands
 
 
@@ -42,6 +42,19 @@ def test_infer_verification_commands_detects_package_test(tmp_path):
     commands = infer_verification_commands(tmp_path)
     assert "npm run test" in commands
     assert "npm run lint" in commands
+
+
+def test_verification_policy_blocks_mutating_commands(tmp_path):
+    allowed, reason, _ = classify_verification_command("php artisan migrate", tmp_path)
+    assert not allowed
+    assert "verification-only" in reason
+
+
+def test_verification_policy_requires_no_install_for_npx(tmp_path):
+    allowed, _, _ = classify_verification_command("npx tsc --noEmit", tmp_path)
+    assert not allowed
+    allowed, _, _ = classify_verification_command("npx --no-install tsc --noEmit", tmp_path)
+    assert allowed
 
 
 @pytest.mark.asyncio

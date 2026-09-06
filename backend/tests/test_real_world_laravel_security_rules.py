@@ -13,7 +13,7 @@ from rules.laravel.tenant_scope_enforcement import TenantScopeEnforcementRule
 from rules.laravel.unsafe_redirect import UnsafeRedirectRule
 from rules.laravel.url_validation_protocol_bypass import UrlValidationProtocolBypassRule
 from rules.laravel.webhook_signature_parameter_unused import WebhookSignatureParameterUnusedRule
-from schemas.facts import Facts
+from schemas.facts import ClassInfo, Facts, RouteInfo
 
 
 def test_webhook_signature_parameter_unused_valid_invalid_fp() -> None:
@@ -135,6 +135,52 @@ class DemoController
 
     assert rule.analyze_regex("app/Http/Controllers/Auth/CreateClinicController.php", create_clinic, facts) == []
     assert rule.analyze_regex("app/Http/Controllers/DemoController.php", demo, facts) == []
+
+
+def test_forced_login_uses_sink_and_route_evidence_in_custom_layouts() -> None:
+    rule = ForcedLoginWithoutAuthorizationRule(RuleConfig())
+    file_path = "modules/Identity/AssumeIdentityEndpoint.php"
+    content = """
+<?php
+class AssumeIdentityEndpoint extends Controller
+{
+    public function assume(Request $request)
+    {
+        Auth::login(User::findOrFail($request->integer('user_id')));
+    }
+}
+"""
+    controller = ClassInfo(
+        name="AssumeIdentityEndpoint",
+        fqcn="Modules\\Identity\\AssumeIdentityEndpoint",
+        file_path=file_path,
+        file_hash="identity",
+        extends="Controller",
+    )
+    route = RouteInfo(
+        method="POST",
+        uri="/admin/assume/{user}",
+        controller="Modules\\Identity\\AssumeIdentityEndpoint",
+        action="assume",
+        middleware=["web", "auth", "can:impersonate,user"],
+        file_path="modules/Identity/routes.php",
+    )
+
+    assert len(rule.analyze_regex(file_path, content, Facts(project_path=".", controllers=[controller]))) == 1
+    protected = Facts(project_path=".", classes=[controller], controllers=[controller], routes=[route])
+    assert rule.analyze_regex(file_path, content, protected) == []
+
+    normal_entry = """
+<?php
+class SignInEndpoint extends Controller
+{
+    public function login(Request $request)
+    {
+        Auth::login($authenticatedUser);
+    }
+}
+"""
+    assert rule.analyze_regex("modules/Identity/SignInEndpoint.php", normal_entry, Facts(project_path=".")) == []
 
 
 def test_console_command_missing_tenant_scope_valid_invalid_fp() -> None:
@@ -319,6 +365,29 @@ class EmergencyAccessService
     assert rule.analyze_regex("app/Services/EmergencyAccessService.php", cleanup, facts) == []
 
 
+def test_high_privilege_rule_scans_custom_workflow_locations() -> None:
+    rule = HighPrivilegeActionMissingAuthorizationRule(RuleConfig())
+    content = """
+<?php
+class ElevateAccountWorkflow
+{
+    public function run(User $user): void
+    {
+        $user->assignRole('admin');
+    }
+}
+"""
+
+    findings = rule.analyze_regex(
+        "packages/Accounts/Workflows/ElevateAccount.php",
+        content,
+        Facts(project_path="."),
+    )
+
+    assert len(findings) == 1
+    assert "high_privilege_sink=true" in findings[0].evidence_signals
+
+
 def test_url_validation_protocol_bypass_valid_invalid_fp() -> None:
     rule = UrlValidationProtocolBypassRule(RuleConfig())
     facts = Facts(project_path=".")
@@ -413,7 +482,16 @@ class WebhookEventService
 
 def test_tenant_scope_enforcement_detects_unscoped_find_or_fail_extension() -> None:
     rule = TenantScopeEnforcementRule(RuleConfig())
-    facts = Facts(project_path=".")
+    facts = Facts(
+        project_path=".",
+        files=[
+            "modules/Tenancy/Domain/Tenant.php",
+            "modules/Tenancy/Infrastructure/TenantScope.php",
+            "modules/Clinics/Domain/Clinic.php",
+            "modules/Clinics/Application/ClinicContext.php",
+            "database/migrations/add_tenant_id_to_orders.php",
+        ],
+    )
 
     invalid = """
 <?php
@@ -436,8 +514,26 @@ class InventoryCountService
 }
 """
 
-    assert len(rule.analyze_regex("app/Services/InventoryCountService.php", invalid, facts)) == 1
-    assert rule.analyze_regex("app/Services/InventoryCountService.php", valid, facts) == []
+    relocated = "modules/Inventory/Application/InventoryCountService.php"
+    assert len(rule.analyze_regex(relocated, invalid, facts)) == 1
+    assert rule.analyze_regex(relocated, valid, facts) == []
+
+
+def test_tenant_scope_regex_fallback_does_not_infer_tenancy_from_service_path() -> None:
+    rule = TenantScopeEnforcementRule(RuleConfig())
+    facts = Facts(project_path=".", files=["src/Application/OrdersService.php"])
+    content = """
+<?php
+class OrdersService
+{
+    public function show(string $id): Order
+    {
+        return Order::findOrFail($id);
+    }
+}
+"""
+
+    assert rule.analyze_regex("src/Application/OrdersService.php", content, facts) == []
 
 
 def test_tenant_scope_enforcement_allows_global_legal_page_model() -> None:

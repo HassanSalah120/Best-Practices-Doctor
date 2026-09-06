@@ -1,6 +1,6 @@
 from core.ruleset import RuleConfig
 from rules.php.dry_violation import DryViolationRule
-from schemas.facts import DuplicateBlock, Facts
+from schemas.facts import ClassInfo, DuplicateBlock, Facts
 
 
 def test_dry_violation_collapses_repeated_hash_blocks():
@@ -68,6 +68,23 @@ def test_dry_violation_ignores_provider_binding_boilerplate_by_default():
     rule = DryViolationRule(RuleConfig())
     res = rule.run(facts, project_type="laravel_api")
     assert not res.findings
+
+
+def test_dry_violation_ignores_relocated_route_registrar_boilerplate():
+    facts = Facts(project_path=".")
+    facts.duplicates.append(
+        DuplicateBlock(
+            hash="relocated-route-hash",
+            token_count=180,
+            occurrences=[
+                ("modules/Admin/RouteRegistrars/A.php", 10, 35),
+                ("packages/Backoffice/RouteRegistrars/B.php", 12, 37),
+            ],
+            code_snippet="Route::middleware(['auth'])->prefix('admin')->group(function () {});",
+        ),
+    )
+
+    assert DryViolationRule(RuleConfig()).analyze(facts) == []
 
 
 def test_dry_violation_filters_short_span_blocks_unless_token_count_is_large():
@@ -138,6 +155,32 @@ def test_dry_violation_ignores_low_signal_data_mapping_duplicates():
     assert not res.findings
 
 
+def test_dry_violation_ignores_flat_mapping_in_custom_modules():
+    facts = Facts(project_path=".")
+    facts.duplicates.append(
+        DuplicateBlock(
+            hash="custom-serializer",
+            token_count=96,
+            occurrences=[
+                ("modules/Catalog/Http/TopicPresenter.php", 30, 52),
+                ("packages/PublicApi/TopicPayload.php", 40, 62),
+            ],
+            code_snippet=(
+                "return [\n"
+                "  'public_id' => $topic->public_id,\n"
+                "  'title' => $topic->title,\n"
+                "  'description' => $topic->description,\n"
+                "  'status' => $topic->status->value,\n"
+                "  'published_at' => $topic->published_at,\n"
+                "  'closed_at' => $topic->closed_at,\n"
+                "];"
+            ),
+        ),
+    )
+
+    assert DryViolationRule(RuleConfig()).analyze(facts) == []
+
+
 def test_dry_violation_ignores_action_extraction_duplicates_within_same_domain():
     facts = Facts(project_path=".")
     facts.duplicates.append(
@@ -159,3 +202,41 @@ def test_dry_violation_ignores_action_extraction_duplicates_within_same_domain()
     rule = DryViolationRule(RuleConfig())
     res = rule.run(facts, project_type="laravel_api")
     assert not res.findings
+
+
+def test_dry_violation_recognizes_relocated_action_service_pair_from_class_facts():
+    action_file = "modules/Lms/Workflows/AdvanceTurn.php"
+    service_file = "packages/Lms/Application/GameCoordinator.php"
+    facts = Facts(
+        project_path=".",
+        classes=[
+            ClassInfo(
+                name="AdvanceTurnAction",
+                fqcn="Modules\\Lms\\Workflows\\AdvanceTurnAction",
+                namespace="Modules\\Lms\\Workflows",
+                file_path=action_file,
+                file_hash="action",
+            ),
+            ClassInfo(
+                name="GameCoordinatorService",
+                fqcn="Packages\\Lms\\Application\\GameCoordinatorService",
+                namespace="Packages\\Lms\\Application",
+                file_path=service_file,
+                file_hash="service",
+            ),
+        ],
+        duplicates=[
+            DuplicateBlock(
+                hash="relocated-action-extraction",
+                token_count=136,
+                occurrences=[(action_file, 40, 68), (service_file, 80, 108)],
+                code_snippet=(
+                    "$next = $this->turns->advance($sessionId);\n"
+                    "$this->activity->record($sessionId, 'advance', $actorId);\n"
+                    "return ['current_player_id' => $next->id, 'session_id' => $sessionId];"
+                ),
+            ),
+        ],
+    )
+
+    assert DryViolationRule(RuleConfig()).analyze(facts) == []

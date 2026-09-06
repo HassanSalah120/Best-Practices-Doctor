@@ -1,5 +1,5 @@
 # -*- mode: python ; coding: utf-8 -*-
-from PyInstaller.utils.hooks import collect_all
+from PyInstaller.utils.hooks import collect_all, collect_submodules
 
 datas = []
 binaries = []
@@ -8,6 +8,9 @@ hiddenimports = ['uvicorn.logging', 'uvicorn.loops', 'uvicorn.loops.auto', 'uvic
 # Ship the packaged default ruleset so the sidecar can load ignore globs / thresholds even when
 # running from a PyInstaller extraction directory.
 datas += [('ruleset.default.yaml', '.')]
+# Rules are discovered with pkgutil at runtime. PyInstaller cannot infer those
+# imports from the package walk, so include every rule module explicitly.
+hiddenimports += collect_submodules('rules')
 tmp_ret = collect_all('tree_sitter')
 datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
 tmp_ret = collect_all('tree_sitter_php')

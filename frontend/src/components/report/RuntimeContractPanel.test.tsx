@@ -81,4 +81,28 @@ describe("RuntimeContractPanel", () => {
     expect(screen.getByText(/Mutating Generated Test Only/i)).toBeInTheDocument();
     expect(screen.getByText(/Contract regression test/i)).toBeInTheDocument();
   });
+
+  it("does not claim a clean runtime result when eligible probes were unavailable", async () => {
+    getRuntimeContractsMock.mockResolvedValue({
+      mode: "hybrid",
+      scope: "all",
+      routes_total: 46,
+      static_checked: 46,
+      runtime_eligible: 11,
+      runtime_probed: 0,
+      runtime_status: "unavailable",
+      generated_tests: 0,
+      skipped: { runtime_unavailable: 11 },
+      warnings: ["Runtime probes stopped because the local app was unreachable."],
+      issues: [],
+      generated_test_items: [],
+    });
+    getRuntimeContractTestsMock.mockResolvedValue({ total: 0, generated_tests: 0, tests: [] });
+
+    render(<RuntimeContractPanel jobId="scan_unavailable" />);
+
+    expect(await screen.findByText(/this is not a clean runtime result/i)).toBeInTheDocument();
+    expect(screen.queryByText(/No runtime contract gaps were detected/i)).not.toBeInTheDocument();
+    expect(screen.getAllByText(/Runtime Unavailable/i).length).toBeGreaterThan(0);
+  });
 });

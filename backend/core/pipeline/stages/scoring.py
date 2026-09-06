@@ -36,7 +36,7 @@ class ScoringStage:
             "ruleset_name": str(getattr(state.ruleset, "name", "") or ""),
             "ruleset_source": str(getattr(state.ruleset, "source_path", "") or ""),
             "project_type": str(getattr(getattr(state.project_info, "project_type", None), "value", "unknown") or "unknown"),
-            "runtime_contract_mode": str(context.request.runtime_contract_mode or "hybrid"),
+            "runtime_contract_mode": str(context.request.runtime_contract_mode or "static"),
             "runtime_route_scope": str(context.request.runtime_route_scope or "all"),
             "findings_sig": findings_sig,
             "files_count": len(getattr(state.facts, "files", []) or []),
@@ -89,11 +89,46 @@ class ScoringStage:
             state.report.analysis_debug["requested_project_context"] = dict(
                 context.request.project_context_overrides or {},
             )
+            state.report.analysis_debug["scan_contract"] = {
+                "schema_version": 1,
+                "profile": str(
+                    context.request.baseline_profile
+                    or getattr(state.ruleset, "name", "")
+                    or "balanced"
+                ),
+                "pr_gate_preset": str(context.request.pr_gate_preset or "balanced"),
+                "selected_rules": (
+                    sorted(str(rule_id) for rule_id in context.request.selected_rules)
+                    if context.request.selected_rules is not None
+                    else None
+                ),
+                "project_context_overrides": dict(context.request.project_context_overrides or {}),
+                "effective_ruleset": state.ruleset.model_dump(mode="json"),
+            }
             state.report.analysis_debug["analysis_performance"] = {
                 "facts": dict(getattr(state.facts, "analysis_stats", {}) or {}),
                 "rules": dict(getattr(state.engine_result, "analysis_stats", {}) or {}),
                 "rule_engine_ms": round(float(getattr(state.engine_result, "execution_time_ms", 0.0) or 0.0), 3),
             }
+            rule_execution = []
+            for rule_id, result in sorted(
+                (getattr(state.engine_result, "rule_results", {}) or {}).items(),
+                key=lambda item: str(item[0]),
+            ):
+                skipped = bool(getattr(result, "skipped", False))
+                rule_execution.append(
+                    {
+                        "id": str(rule_id),
+                        "status": "skipped" if skipped else "executed",
+                        "skip_reason": str(getattr(result, "skip_reason", "") or ""),
+                        "finding_count": len(getattr(result, "findings", []) or []),
+                        "execution_time_ms": round(float(getattr(result, "execution_time_ms", 0.0) or 0.0), 3),
+                    },
+                )
+            state.report.analysis_debug["rule_execution"] = rule_execution
+            state.report.rules_effective = [
+                item["id"] for item in rule_execution if item["status"] == "executed"
+            ]
             logger.info(
                 "[Pipeline] scoring complete",
                 extra={

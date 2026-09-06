@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import re
 
+from core.semantic_roles import is_controller_source
 from rules.base import Rule
 from schemas.facts import Facts
 from schemas.finding import Category, Finding, FindingClassification, Severity
@@ -45,8 +46,7 @@ class ApiResponseInconsistentShapeRule(Rule):
         facts: Facts,
         metrics: dict[str, MethodMetrics] | None = None,
     ) -> list[Finding]:
-        norm = (file_path or "").replace("\\", "/").lower()
-        if "controller" not in norm or not file_path.endswith(".php"):
+        if not file_path.lower().endswith(".php") or not is_controller_source(file_path, content, facts):
             return []
         kinds = self._response_kinds(content or "")
         if len(kinds) < 2:

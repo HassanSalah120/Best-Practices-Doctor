@@ -13,7 +13,13 @@ from __future__ import annotations
 
 import re
 
-from rules.laravel._inertia_helpers import is_inertia_project, is_web_route, route_targets_controller_file
+from core.source_scopes import iter_function_scopes
+from rules.laravel._inertia_helpers import (
+    is_inertia_project,
+    is_web_route,
+    route_action_name,
+    route_targets_controller_file,
+)
 from rules.base import Rule
 from schemas.facts import Facts
 from schemas.finding import Category, Finding, Severity
@@ -25,7 +31,7 @@ class InertiaRouteReturnsJsonResponseRule(Rule):
     name = "Inertia Route Returns JSON Response"
     description = "Detects web route controllers returning JSON instead of Inertia responses"
     category = Category.ARCHITECTURE
-    default_severity = Severity.HIGH
+    default_severity = Severity.MEDIUM
     type = "regex"
     applicable_project_types = ["laravel_inertia_react", "laravel_inertia_vue"]
     regex_file_extensions = [".php"]
@@ -143,62 +149,50 @@ class InertiaRouteReturnsJsonResponseRule(Rule):
         if not text.strip():
             return findings
 
-        # Skip if already caught by Rule 2 (wantsJson conditional mixing)
-        if self._WANTS_JSON.search(text):
+        page_routes = [
+            route
+            for route in facts.routes
+            if is_web_route(route)
+            and route_targets_controller_file(route, file_path, facts)
+            and self._is_page_navigation_route(route)
+        ]
+        if not page_routes:
             return findings
 
-        # Check for JSON return patterns
-        has_json_return = bool(
-            self._JSON_RETURN.search(text)
-            or self._JSON_ENCODE.search(text)
-            or self._JSON_RESOURCE.search(text)
+        scopes = iter_function_scopes(text, language="php")
+        candidates = sorted(
+            [
+                match
+                for pattern in (self._JSON_RETURN, self._JSON_ENCODE, self._JSON_RESOURCE)
+                for match in pattern.finditer(text)
+            ],
+            key=lambda item: item.start(),
         )
-        if not has_json_return:
-            return findings
-
-        # Skip controllers in Api namespace (API controllers SHOULD return JSON)
-        if "/api/" in norm_path:
-            return findings
-        if re.search(r"namespace\s+[^;]+\\\\api(\\\\|;)", content or "", re.IGNORECASE):
-            return findings
-
-        # Extract controller class name from file path
-        basename = (file_path or "").replace("\\", "/").rsplit("/", 1)[-1].rsplit(".", 1)[0]
-        if not basename.endswith("Controller"):
-            return findings
-
-        # Skip health check and similar controllers
-        controller_lower = basename.lower()
-        if any(skip in controller_lower for skip in self._SKIP_CONTROLLER_NAMES):
-            return findings
-
-        # Skip controllers that look like they're for realtime/game state updates
-        realtime_keywords = {"historie", "history", "game", "state", "realtime", "ajax", "api"}
-        if any(keyword in controller_lower for keyword in realtime_keywords):
-            return findings
-
-        # Check if any WEB routes point to this controller
-        has_web_route = False
-        for r in facts.routes:
-            if route_targets_controller_file(r, file_path, facts) and is_web_route(r):
-                has_web_route = True
+        match = None
+        matched_route = None
+        for candidate in candidates:
+            enclosing = [scope for scope in scopes if scope.contains(candidate.start())]
+            if not enclosing:
+                continue
+            scope = min(enclosing, key=lambda item: item.end - item.start)
+            if self._WANTS_JSON.search(text[scope.start:scope.end + 1]):
+                continue
+            matched_route = next(
+                (route for route in page_routes if route_action_name(route).lower() == scope.name.lower()),
+                None,
+            )
+            if matched_route is not None:
+                match = candidate
                 break
-
-        if not has_web_route:
+        if match is None or matched_route is None:
             return findings
 
-        # Find the first JSON pattern match for line number
-        match = self._JSON_RETURN.search(text)
-        if not match:
-            match = self._JSON_ENCODE.search(text)
-        if not match:
-            match = self._JSON_RESOURCE.search(text)
         line = text.count("\n", 0, match.start()) + 1
 
         return [
             self.create_finding(
                 title="Web route controller returning JSON instead of Inertia response",
-                context=text[:80].strip(),
+                context=f"{str(matched_route.method or '').upper()} {matched_route.uri}",
                 file=file_path,
                 line_start=line,
                 description=(
@@ -215,7 +209,23 @@ class InertiaRouteReturnsJsonResponseRule(Rule):
                     "- Creates confusion between web and API responsibilities"
                 ),
                 suggested_fix=self.fix_suggestion,
-                confidence=0.85,
+                confidence=0.78,
                 tags=["laravel", "inertia", "architecture"],
+                evidence_signals=[
+                    f"route={str(matched_route.method or '').upper()} {matched_route.uri}",
+                    f"action={route_action_name(matched_route)}",
+                    "page_navigation_intent=true",
+                    "method_scoped_json_return=true",
+                ],
             ),
         ]
+
+    def _is_page_navigation_route(self, route) -> bool:
+        if str(route.method or "").strip().upper() not in {"GET", "HEAD"}:
+            return False
+        segments = [segment for segment in str(route.uri or "").strip("/").lower().split("/") if segment]
+        if segments and segments[-1] in {"health", "status", "ping", "heartbeat"}:
+            return False
+        action = route_action_name(route).lower()
+        route_name = str(route.name or "").strip().lower().rsplit(".", 1)[-1]
+        return action in {"index", "show", "create", "edit"} or route_name in {"index", "show", "create", "edit"}

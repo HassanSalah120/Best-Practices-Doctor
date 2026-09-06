@@ -6,6 +6,7 @@ import re
 from pathlib import Path
 from typing import Iterator
 
+from core.source_store import read_text_cached
 from schemas.facts import Facts
 
 
@@ -158,8 +159,6 @@ def iter_project_texts(
             continue
         yielded.add(normalized)
         candidate = root / relative
-        try:
-            if candidate.is_file() and candidate.stat().st_size <= 2_000_000:
-                yield normalized, candidate.read_text(encoding="utf-8", errors="replace")
-        except OSError:
-            continue
+        text = read_text_cached(candidate, max_size_bytes=2_000_000)
+        if text:
+            yield normalized, text

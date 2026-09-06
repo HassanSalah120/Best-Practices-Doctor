@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { AlertTriangle, CheckCircle2, ChevronRight, Copy, Download, FileText, Loader2, RefreshCw, Sparkles } from "lucide-react";
+import { AlertTriangle, CheckCircle2, ChevronRight, Copy, Download, FileText, Loader2, RefreshCw, ShieldCheck, Sparkles } from "lucide-react";
 
 import { ApiClient } from "@/lib/api";
 import { copyTextToClipboard } from "@/lib/clipboard";
@@ -26,6 +26,7 @@ export function AgentRulesPanel({ jobId, autoStatus, defaultCollapsed = false }:
   const [copiedFile, setCopiedFile] = useState<string | null>(null);
   const [downloadedFile, setDownloadedFile] = useState<string | null>(null);
   const [downloadedPack, setDownloadedPack] = useState(false);
+  const [acceptingBaseline, setAcceptingBaseline] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -59,6 +60,7 @@ export function AgentRulesPanel({ jobId, autoStatus, defaultCollapsed = false }:
     "API only": signals.is_api_only,
   }).filter(([, enabled]) => Boolean(enabled));
   const falsePositiveCount = preview?.false_positive_count ?? dryRun?.false_positive_count ?? 0;
+  const baselineCurrent = Boolean(preview?.accepted_baseline?.matches_current_scan);
   const warnings = [...(preview?.warnings ?? [])];
   const autoWarnings = Array.isArray(autoStatus?.warnings) ? (autoStatus?.warnings as string[]) : [];
   for (const warning of autoWarnings) {
@@ -149,6 +151,23 @@ export function AgentRulesPanel({ jobId, autoStatus, defaultCollapsed = false }:
     }
   };
 
+  const acceptBaseline = async () => {
+    const confirmed = window.confirm(
+      "Accept every finding in this reviewed scan as the guard baseline? Future guard runs will block only new regressions.",
+    );
+    if (!confirmed) return;
+    setAcceptingBaseline(true);
+    setError(null);
+    try {
+      await ApiClient.acceptAgentRulesBaseline(jobId);
+      setPreview(await ApiClient.getAgentRules(jobId));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to accept the guard baseline");
+    } finally {
+      setAcceptingBaseline(false);
+    }
+  };
+
   return (
     <Card className="border-cyan-300/15 bg-cyan-300/[0.045]">
       <CardHeader>
@@ -159,7 +178,7 @@ export function AgentRulesPanel({ jobId, autoStatus, defaultCollapsed = false }:
               AI Agent Rules
             </CardTitle>
             <CardDescription>
-              Durable project instructions for Codex, Cursor, Claude, Windsurf, and Copilot.
+              Durable project instructions for Codex, Hermes, Cursor, Claude, Windsurf, and Copilot.
             </CardDescription>
           </div>
           <div className="flex items-center gap-2">
@@ -231,7 +250,11 @@ export function AgentRulesPanel({ jobId, autoStatus, defaultCollapsed = false }:
                     </Badge>
                   </div>
                   <div className="mt-2 flex items-center justify-between gap-2 text-[11px] text-white/40">
-                    <span>{file.owned ? "BPD-owned" : "Marker-managed"} / {Math.max(1, Math.round(file.size / 1024))} KB</span>
+                    <span>
+                      {file.owned ? "BPD-owned" : file.kind === "codex-hook" ? "JSON-merged" : "Marker-managed"}
+                      {" / "}
+                      {Math.max(1, Math.round(file.size / 1024))} KB
+                    </span>
                     <span className="flex items-center gap-1">
                       <Button
                         variant="ghost"
@@ -314,6 +337,21 @@ export function AgentRulesPanel({ jobId, autoStatus, defaultCollapsed = false }:
               </div>
             )}
 
+            {baselineCurrent ? (
+              <div className="flex items-center gap-2 rounded-lg border border-emerald-400/20 bg-emerald-400/10 p-3 text-sm text-emerald-100">
+                <ShieldCheck className="h-4 w-4" />
+                The current scan is the accepted guard baseline. New regressions can now block completion.
+              </div>
+            ) : (
+              <div className="flex items-start gap-2 rounded-lg border border-amber-400/20 bg-amber-400/10 p-3 text-sm text-amber-50/85">
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+                <span>
+                  Review the scan, then explicitly accept it as the guard baseline. Until then, the hook warns but
+                  does not trap an agent in a retry loop.
+                </span>
+              </div>
+            )}
+
             <div className="flex flex-wrap gap-2">
               <Button variant="outline" size="sm" onClick={regenerate} disabled={writing}>
                 {writing ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <RefreshCw className="mr-2 h-4 w-4" />}
@@ -330,6 +368,15 @@ export function AgentRulesPanel({ jobId, autoStatus, defaultCollapsed = false }:
               <Button variant="outline" size="sm" onClick={downloadPack} disabled={!preview}>
                 <Download className="mr-2 h-4 w-4" />
                 {downloadedPack ? "Downloaded" : "Download ZIP"}
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => void acceptBaseline()}
+                disabled={acceptingBaseline || baselineCurrent}
+              >
+                {acceptingBaseline ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <ShieldCheck className="mr-2 h-4 w-4" />}
+                {baselineCurrent ? "Baseline accepted" : "Accept current scan as baseline"}
               </Button>
             </div>
           </>

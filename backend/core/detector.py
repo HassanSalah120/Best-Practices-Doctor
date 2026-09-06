@@ -7,7 +7,7 @@ import re
 import time
 from pathlib import Path
 
-from core.project_inventory import discover_project_files, inventory_paths
+from core.project_inventory import DEFAULT_MAX_FILES, discover_project_files, inventory_paths
 from core.test_detection import is_test_like_path
 from schemas.project_type import ProjectInfo, ProjectType
 
@@ -78,6 +78,7 @@ class ProjectDetector:
         info.discovered_files = list(inventory)
         info.discovery_stats = {
             "files_discovered": len(inventory),
+            "inventory_limit_reached": len(inventory) >= DEFAULT_MAX_FILES,
             "inventory_ms": round((time.perf_counter() - discovery_start) * 1000.0, 3),
         }
 
@@ -117,11 +118,16 @@ class ProjectDetector:
         all_deps = {**npm.get("dependencies", {}), **npm.get("devDependencies", {})}
 
         # Check for Inertia
+        composer_packages = {
+            **(composer.get("require", {}) or {}),
+            **(composer.get("require-dev", {}) or {}),
+        }
+        # A frontend dependency alone does not make a Laravel backend an
+        # Inertia application in a monorepo. Require server-side integration
+        # or direct PHP usage before selecting an Inertia project variant.
         has_inertia = (
-            "inertia" in str(composer) or
-            "@inertiajs/react" in all_deps or
-            "@inertiajs/vue3" in all_deps or
-            "@inertiajs/inertia" in all_deps
+            "inertiajs/inertia-laravel" in composer_packages
+            or self._has_inertia_server_usage()
         )
 
         if has_inertia:
@@ -145,11 +151,9 @@ class ProjectDetector:
         """Detect Laravel and frontend features."""
         features = []
 
-        if not composer:
-            return features
-
-        require = composer.get("require", {})
-        require_dev = composer.get("require-dev", {})
+        composer = composer or {}
+        require = composer.get("require", {}) or {}
+        require_dev = composer.get("require-dev", {}) or {}
         all_packages = {**require, **require_dev}
 
         # Laravel packages
@@ -226,18 +230,19 @@ class ProjectDetector:
 
     def _is_laravel(self, composer: dict | None) -> bool:
         """Check if this is a Laravel project."""
-        if not composer:
-            return False
-
-        require = composer.get("require", {})
+        require = (composer or {}).get("require", {})
 
         # Check for Laravel framework
         if "laravel/framework" in require:
             return True
 
-        # Check for artisan
-        if self._exists("artisan"):
+        # Check a complete Laravel bootstrap pair rather than treating either
+        # filename or a conventional source folder as sufficient by itself.
+        if self._exists("artisan") and self._exists("bootstrap/app.php"):
             return True
+
+        if not composer:
+            return False
 
         # Check for app structure
         controller_exists = (
@@ -291,7 +296,23 @@ class ProjectDetector:
             selected = candidates[0]
         self._selected_manifest_paths[filename] = selected[0]
         self._roots_cache = None
-        return selected[1]
+        if filename != "package.json":
+            return selected[1]
+
+        # A workspace may split React, TypeScript, Tailwind and build tooling
+        # across package manifests. Merge dependency evidence while retaining
+        # the selected application's other package.json fields.
+        merged = dict(selected[1])
+        merged_dependencies: dict[str, object] = {}
+        merged_dev_dependencies: dict[str, object] = {}
+        for _path, payload in candidates:
+            merged_dependencies.update(payload.get("dependencies", {}) or {})
+            merged_dev_dependencies.update(payload.get("devDependencies", {}) or {})
+        merged_dependencies.update(selected[1].get("dependencies", {}) or {})
+        merged_dev_dependencies.update(selected[1].get("devDependencies", {}) or {})
+        merged["dependencies"] = merged_dependencies
+        merged["devDependencies"] = merged_dev_dependencies
+        return merged
 
     def _load_selected_manifest_payload(self, path: Path) -> dict:
         try:
@@ -312,8 +333,6 @@ class ProjectDetector:
             if any(part.lower() in self._IGNORED_DISCOVERY_PARTS for part in Path(rel_path).parts):
                 continue
             candidates.append(path)
-            if len(candidates) >= 256:
-                break
         candidates.sort(key=lambda p: (0 if p == direct else 1, len(p.parts), p.as_posix()))
         self._manifest_cache[filename] = list(candidates)
         return candidates
@@ -378,7 +397,11 @@ class ProjectDetector:
             except OSError:
                 continue
             low = content.lower()
-            if "route::" not in low and "->withrouting(" not in low:
+            if (
+                "route::" not in low
+                and "->withrouting(" not in low
+                and not re.search(r"\$(?:router|route)\s*->\s*(?:get|post|put|patch|delete|group)\s*\(", low)
+            ):
                 continue
             api_signal = bool(
                 re.search(r"route::\w+\s*\(\s*['\"]/?api(?:/|['\"])", low)
@@ -390,13 +413,66 @@ class ProjectDetector:
         self._route_roles_cache = set(roles)
         return roles
 
+    def _has_inertia_server_usage(self) -> bool:
+        """Detect Laravel-side Inertia wiring without assuming its location."""
+
+        checked = 0
+        for rel_path, candidate in self._inventory_paths():
+            if not rel_path.lower().endswith(".php"):
+                continue
+            try:
+                if candidate.stat().st_size > 512_000:
+                    continue
+                content = candidate.read_text(encoding="utf-8", errors="ignore")[:128_000]
+            except OSError:
+                continue
+            checked += 1
+            if re.search(
+                r"\bInertia\s*::\s*(?:render|share|location)\s*\(|\binertia\s*\(\s*['\"]|HandleInertiaRequests",
+                content,
+                re.IGNORECASE,
+            ):
+                return True
+            if checked >= 1024:
+                break
+        return False
+
     def _has_blade_views(self) -> bool:
         """Check if project has Blade views."""
         return any(rel_path.lower().endswith(".blade.php") for rel_path in self._inventory())
 
     def _has_react_components(self) -> bool:
-        """Check if project has React components."""
-        return any(Path(rel_path).suffix.lower() in {".jsx", ".tsx"} for rel_path in self._inventory())
+        """Detect React source by syntax/import evidence, not only JSX filenames."""
+        candidates: list[Path] = []
+        for rel_path, path in self._inventory_paths():
+            suffix = Path(rel_path).suffix.lower()
+            if suffix in {".jsx", ".tsx"}:
+                return True
+            if suffix in {".js", ".ts", ".mjs", ".cjs", ".mts", ".cts"}:
+                candidates.append(path)
+        if len(candidates) > 512:
+            step = len(candidates) / 512.0
+            candidates = [
+                candidates[min(len(candidates) - 1, int(index * step))]
+                for index in range(512)
+            ]
+        for path in candidates:
+            try:
+                if path.stat().st_size > 512_000:
+                    continue
+                content = path.read_text(encoding="utf-8", errors="ignore")[:96_000]
+            except OSError:
+                continue
+            if re.search(r"\bfrom\s+['\"]react(?:/[^'\"]*)?['\"]|\brequire\s*\(\s*['\"]react", content):
+                return True
+            if re.search(r"\bReact\s*\.\s*(?:createElement|Component|PureComponent)\b", content):
+                return True
+            if re.search(r"\b(?:useState|useEffect|useMemo|useCallback|useContext)\s*\(", content) and re.search(
+                r"\bexport\s+(?:default\s+)?(?:function|const|class)\b",
+                content,
+            ):
+                return True
+        return False
 
     def _has_vue_components(self) -> bool:
         """Check if project has Vue components."""

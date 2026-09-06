@@ -47,6 +47,14 @@ class DryViolationRule(Rule):
         "lang/**",
         "routes/**",
         "tests/**",
+        "**/RouteRegistrars/**",
+        "**/Providers/**",
+        "**/Requests/**",
+        "**/Resources/**",
+        "**/DTOs/**",
+        "**/Data/**",
+        "**/Constants/**",
+        "**/Enums/**",
         "app/**/RouteRegistrars/**",
         "app/Providers/**",
         "app/Http/Requests/**",
@@ -73,12 +81,6 @@ class DryViolationRule(Rule):
         "cache()->lock(",
         "cache()->remember(",
         "cache()->rememberforever(",
-    )
-    _LOW_SIGNAL_DATA_MAPPING_PATH_PREFIXES = (
-        "app/Http/Controllers/",
-        "app/Services/",
-        "app/Actions/",
-        "app/Http/Resources/",
     )
     _LOW_SIGNAL_DATA_MAPPING_CONTROL_FLOW = (
         "if (",
@@ -132,9 +134,9 @@ class DryViolationRule(Rule):
                 continue
             if self._is_low_signal_data_mapping_duplicate(duplicate, unique_files):
                 continue
-            if self._is_low_signal_controller_boundary_duplicate(duplicate, unique_files):
+            if self._is_low_signal_controller_boundary_duplicate(duplicate, unique_files, facts):
                 continue
-            if self._is_action_extraction_duplicate(duplicate, unique_files):
+            if self._is_action_extraction_duplicate(duplicate, unique_files, facts):
                 continue
 
             max_span = max((max(1, int(occ[2]) - int(occ[1]) + 1) for occ in occurrences), default=0)
@@ -305,10 +307,9 @@ class DryViolationRule(Rule):
             return False
         if int(getattr(duplicate, "token_count", 0) or 0) > 110:
             return False
-        return bool(unique_files) and all(
-            path.startswith("app/Actions/") or path.startswith("app/Services/")
-            for path in unique_files
-        )
+        # A short transaction wrapper is low-signal regardless of where a
+        # project places application services or actions.
+        return bool(unique_files)
 
     def _is_low_signal_cache_wrapper_duplicate(
         self,
@@ -322,12 +323,8 @@ class DryViolationRule(Rule):
             return False
         if int(getattr(duplicate, "token_count", 0) or 0) > 120:
             return False
-        if not unique_files:
-            return False
-        return all(
-            path.startswith(("app/Repositories/", "app/Services/"))
-            for path in unique_files
-        )
+        # Cache wrappers are framework boilerplate, not architectural evidence.
+        return bool(unique_files)
 
     def _is_low_signal_data_mapping_duplicate(
         self,
@@ -347,23 +344,34 @@ class DryViolationRule(Rule):
         if any(token in normalized for token in self._LOW_SIGNAL_DATA_MAPPING_CONTROL_FLOW):
             return False
 
-        if not unique_files:
-            return False
-
-        return all(path.startswith(self._LOW_SIGNAL_DATA_MAPPING_PATH_PREFIXES) for path in unique_files)
+        # A flat serializer/mapping array remains low-signal in custom module,
+        # package, or domain layouts. Control flow above keeps business logic
+        # duplicates actionable.
+        return bool(unique_files)
 
     def _is_action_extraction_duplicate(
         self,
         duplicate: DuplicateBlock,
         unique_files: set[str],
+        facts: Facts,
     ) -> bool:
         normalized_files = {self._normalize_path(path) for path in unique_files}
         lower_files = {path.lower() for path in normalized_files}
         if not lower_files:
             return False
-        if not any(path.startswith("app/actions/") for path in lower_files):
-            return False
-        if not all(path.startswith(("app/actions/", "app/services/")) for path in lower_files):
+        semantic_roles, semantic_domains = self._action_service_roles(facts, lower_files)
+        semantic_match = (
+            bool(semantic_roles)
+            and set(semantic_roles) == lower_files
+            and "action" in set(semantic_roles.values())
+            and set(semantic_roles.values()) <= {"action", "service"}
+            and len({domain for domain in semantic_domains.values() if domain}) <= 1
+        )
+        path_match = (
+            any(path.startswith("app/actions/") for path in lower_files)
+            and all(path.startswith(("app/actions/", "app/services/")) for path in lower_files)
+        )
+        if not semantic_match and not path_match:
             return False
         if len(lower_files) > 3 or len(list(duplicate.occurrences or [])) > 4:
             return False
@@ -379,21 +387,82 @@ class DryViolationRule(Rule):
         if max_span > 45:
             return False
 
-        domains = {
-            parts[2]
-            for path in lower_files
-            if (parts := path.split("/")) and len(parts) >= 4 and parts[0] == "app" and parts[1] in {"actions", "services"}
-        }
-        if not domains or len(domains) > 1:
-            return False
+        if not semantic_match:
+            domains = {
+                parts[2]
+                for path in lower_files
+                if (parts := path.split("/"))
+                and len(parts) >= 4
+                and parts[0] == "app"
+                and parts[1] in {"actions", "services"}
+            }
+            if not domains or len(domains) > 1:
+                return False
 
         snippet = str(getattr(duplicate, "code_snippet", "") or "").lower()
         return not any(token in snippet for token in ("route::", "schema::", "view(", "migration", "create table"))
+
+    def _action_service_roles(
+        self,
+        facts: Facts,
+        candidate_files: set[str],
+    ) -> tuple[dict[str, str], dict[str, tuple[str, ...]]]:
+        service_files = {
+            self._normalize_path(str(item.file_path or "")).lower()
+            for item in (getattr(facts, "services", []) or [])
+            if str(getattr(item, "file_path", "") or "")
+        }
+        roles: dict[str, str] = {}
+        domains: dict[str, tuple[str, ...]] = {}
+        ignored_namespace_segments = {
+            "app",
+            "src",
+            "domain",
+            "application",
+            "module",
+            "modules",
+            "package",
+            "packages",
+            "actions",
+            "action",
+            "usecases",
+            "usecase",
+            "services",
+            "service",
+            "handlers",
+            "handler",
+            "workflows",
+            "workflow",
+        }
+        for class_info in (getattr(facts, "classes", []) or []):
+            file_path = self._normalize_path(str(class_info.file_path or "")).lower()
+            if file_path not in candidate_files:
+                continue
+            name = str(class_info.name or "")
+            namespace = str(class_info.namespace or class_info.fqcn.rsplit("\\", 1)[0] or "")
+            namespace_parts = [part.lower() for part in namespace.split("\\") if part]
+            is_action = (
+                name.lower().endswith(("action", "usecase"))
+                or any(part in {"action", "actions", "usecase", "usecases"} for part in namespace_parts)
+            )
+            is_service = (
+                file_path in service_files
+                or name.lower().endswith(("service", "handler"))
+                or any(part in {"service", "services"} for part in namespace_parts)
+            )
+            if not is_action and not is_service:
+                continue
+            roles[file_path] = "action" if is_action else "service"
+            domains[file_path] = tuple(
+                part for part in namespace_parts if part not in ignored_namespace_segments
+            )
+        return roles, domains
 
     def _is_low_signal_controller_boundary_duplicate(
         self,
         duplicate: DuplicateBlock,
         unique_files: set[str],
+        facts: Facts,
     ) -> bool:
         """Ignore short, conventional HTTP boundary skeletons.
 
@@ -401,10 +470,17 @@ class DryViolationRule(Rule):
         clearer than hiding the request contract behind a generic helper. A
         larger block or one containing loops/branching remains actionable.
         """
-        if not unique_files or not all(
-            "/http/controllers/" in f"/{self._normalize_path(path).lower()}"
-            for path in unique_files
-        ):
+        controller_files = {
+            self._normalize_path(str(controller.file_path or "")).lower()
+            for controller in (getattr(facts, "controllers", []) or [])
+            if str(getattr(controller, "file_path", "") or "")
+        }
+        normalized_files = {self._normalize_path(path).lower() for path in unique_files}
+        semantic_match = bool(normalized_files) and normalized_files <= controller_files
+        path_fallback = bool(normalized_files) and all(
+            "/http/controllers/" in f"/{path}" for path in normalized_files
+        )
+        if not semantic_match and not path_fallback:
             return False
         if int(getattr(duplicate, "token_count", 0) or 0) > 100:
             return False

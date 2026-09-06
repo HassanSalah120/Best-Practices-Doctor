@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import re
 
+from analysis.call_graph_index import get_call_graph_index
 from rules.base import Rule
 from schemas.facts import Facts
 from schemas.finding import Category, Finding, FindingClassification, Severity
@@ -29,14 +30,10 @@ class WeakPasswordPolicyValidationRule(Rule):
         r"['\"]password['\"]\s*=>\s*(?P<rules>\[[^\]]+\]|['\"][^'\"]+['\"])",
         re.IGNORECASE | re.DOTALL,
     )
-    _STRONG_SIGNALS = (
-        "password::",
-        "rules\\password",
-        "mixedcase",
-        "letters()",
-        "numbers()",
-        "symbols()",
-        "uncompromised",
+    _CENTRAL_POLICY_SIGNALS = (
+        "password::defaults(",
+        "fortify::passwordrules",
+        "defaultpasswordrules(",
     )
     _AUTH_CONTEXT_HINTS = ("register", "password", "reset", "auth", "fortify", "sanctum")
     _AUTHENTICATION_ONLY_PATH_HINTS = (
@@ -124,14 +121,18 @@ class WeakPasswordPolicyValidationRule(Rule):
                 continue
             if self._is_authentication_only_password_check(low_path, text, rules_low, context_window):
                 continue
-            if any(signal in rules_low for signal in self._STRONG_SIGNALS):
+            if not self._is_password_creation_context(low_path, text, rules_low, context_window):
+                continue
+            if self._is_unreferenced_form_request(file_path, facts):
+                continue
+            if any(signal in rules_low for signal in self._CENTRAL_POLICY_SIGNALS):
                 continue
             min_len = self._extract_min_len(rules_low)
             has_confirmed = "confirmed" in rules_low
-            if min_len >= min_required_length and has_confirmed:
+            if min_len >= min_required_length:
                 continue
             line = text.count("\n", 0, match.start()) + 1
-            confidence = 0.8 if has_confirmed else 0.86
+            confidence = 0.94 if 0 < min_len < min_required_length else 0.84
             if confidence + 1e-9 < min_confidence:
                 continue
             findings.append(
@@ -141,14 +142,16 @@ class WeakPasswordPolicyValidationRule(Rule):
                     file=file_path,
                     line_start=line,
                     description=(
-                        "Detected password rules without strong complexity policy (and/or with short minimum length)."
+                        f"Detected a password creation/change rule with minimum length "
+                        f"{min_len if min_len else 'not specified'}; this profile requires at least {min_required_length}."
                     ),
                     why_it_matters=(
                         "Weak password validation increases account takeover risk through credential stuffing and brute-force reuse."
                     ),
                     suggested_fix=(
-                        "Use stronger password rules (for example `Password::min(12)->mixedCase()->numbers()->symbols()->uncompromised()`), "
-                        "and keep `confirmed` where applicable."
+                        "Use the project's centralized password policy or set an adequate minimum length "
+                        "(for example `Password::min(12)->uncompromised()`). Add `confirmed` only when the UX asks users "
+                        "to enter the new password twice; confirmation is not itself a strength control."
                     ),
                     tags=["laravel", "security", "password", "auth"],
                     confidence=confidence,
@@ -162,8 +165,35 @@ class WeakPasswordPolicyValidationRule(Rule):
             break
         return findings
 
+    @staticmethod
+    def _is_unreferenced_form_request(file_path: str, facts: Facts) -> bool:
+        """Exclude dormant Form Requests only when the shared graph proves it."""
+        normalized = str(file_path or "").replace("\\", "/").lower()
+        form_request = next(
+            (
+                cls
+                for cls in (getattr(facts, "form_requests", []) or [])
+                if str(cls.file_path or "").replace("\\", "/").lower() == normalized
+            ),
+            None,
+        )
+        if form_request is None:
+            return False
+
+        fqcn = str(form_request.fqcn or "").lstrip("\\")
+        if not fqcn:
+            return False
+        index = get_call_graph_index(facts)
+        return (
+            fqcn not in index.referenced_class_fqcns
+            and form_request.name not in index.referenced_class_basenames
+        )
+
     def _extract_min_len(self, rules_low: str) -> int:
-        match = re.search(r"min\s*:\s*(\d+)", rules_low)
+        match = re.search(
+            r"(?:\bmin\s*:\s*|\bpassword\s*::\s*min\s*\(\s*)(\d+)",
+            rules_low,
+        )
         if not match:
             return 0
         try:
@@ -182,6 +212,33 @@ class WeakPasswordPolicyValidationRule(Rule):
     def _is_non_validation_password_mapping(self, rules_low: str) -> bool:
         compact = rules_low.strip().strip("'\"")
         return compact in self._NON_VALIDATION_RULE_TOKENS
+
+    def _is_password_creation_context(
+        self,
+        low_path: str,
+        text: str,
+        rules_low: str,
+        context_window: str,
+    ) -> bool:
+        scope = f"{low_path}\n{text.lower()}\n{context_window}"
+        if any(hint in scope for hint in self._PASSWORD_CREATION_HINTS):
+            return True
+        if "confirmed" in rules_low:
+            return True
+        if any(
+            marker in scope
+            for marker in (
+                "hash::make(",
+                "bcrypt(",
+                "password_hash(",
+                "fortify::",
+                "password::defaults(",
+                "newpassword",
+                "new_password",
+            )
+        ):
+            return True
+        return False
 
     def _is_likely_validation_rules_string(self, rules_low: str, low_path: str) -> bool:
         auth_request_path = (

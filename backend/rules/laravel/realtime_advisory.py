@@ -4,6 +4,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+from core.source_store import read_text_cached
 from rules.base import Rule
 from schemas.facts import Facts, RouteInfo
 from schemas.finding import Category, Finding, FindingClassification, Severity
@@ -42,23 +43,27 @@ class _RealtimeAdvisoryRule(Rule):
     def _project_root(self, facts: Facts) -> Path:
         return Path(getattr(facts, "project_path", "") or ".")
 
+    def _file_lookup(self, facts: Facts) -> dict[str, str]:
+        raw_files = getattr(facts, "files", []) or []
+        signature = (id(facts), id(raw_files), len(raw_files))
+        cached = getattr(self, "_realtime_file_lookup_cache", None)
+        if cached is not None and cached[0] == signature:
+            return cached[1]
+        lookup = {
+            _norm(path): str(path or "").replace("\\", "/")
+            for path in raw_files
+            if str(path or "").strip()
+        }
+        self._realtime_file_lookup_cache = (signature, lookup)
+        return lookup
+
     def _files(self, facts: Facts) -> list[str]:
-        return [_norm(path) for path in (getattr(facts, "files", []) or [])]
+        return list(self._file_lookup(facts))
 
     def _read(self, facts: Facts, rel_path: str) -> str:
         normalized = _norm(rel_path)
-        original_path = next(
-            (
-                str(path or "").replace("\\", "/")
-                for path in (getattr(facts, "files", []) or [])
-                if _norm(path) == normalized
-            ),
-            rel_path,
-        )
-        try:
-            return (self._project_root(facts) / original_path).read_text(encoding="utf-8", errors="replace")
-        except Exception:
-            return ""
+        original_path = self._file_lookup(facts).get(normalized, rel_path)
+        return read_text_cached(self._project_root(facts) / original_path)
 
     def _read_any(self, facts: Facts, rel_paths: list[str]) -> str:
         chunks: list[str] = []
@@ -461,23 +466,39 @@ class PublicAnonymousMutationAbuseReadinessRule(_RealtimeAdvisoryRule):
     tags = {"domain": "laravel", "type": "security", "concern": "anonymous-mutation-abuse"}
 
     def analyze(self, facts: Facts, metrics: dict[str, MethodMetrics] | None = None) -> list[Finding]:
-        candidates = [route for route in getattr(facts, "routes", []) or [] if self._is_public_realtime_mutation(route)]
+        realtime_project = self._is_realtime_project(facts)
+        candidates = [
+            route
+            for route in getattr(facts, "routes", []) or []
+            if self._is_public_realtime_mutation(route, realtime_project=realtime_project)
+        ]
         if not candidates:
             return []
 
+        configured_limiters = self._configured_named_rate_limiters(facts)
+        csrf_context = self._build_csrf_context(facts)
         findings: list[Finding] = []
         for route in candidates:
             throttle_names = self._throttle_names(facts, route)
             has_throttle = bool(throttle_names) or self._has_middleware(route, ("throttle", "rate", "limiter"))
-            has_csrf = self._has_middleware(route, ("csrf",)) or self._web_route_has_csrf(facts, route)
+            has_csrf = self._has_middleware(route, ("csrf",)) or self._web_route_has_csrf(
+                facts,
+                route,
+                csrf_context=csrf_context,
+            )
             has_token_control = self._has_middleware(
                 route,
                 ("signed", "signature", "captcha", "turnstile", "internal-key", "api-key", "ip-restrict", "allowlist"),
             )
-            has_configured_named_limiter = any(self._named_rate_limiter_is_configured(facts, name) for name in throttle_names)
+            has_configured_named_limiter = any(
+                name.lower() in configured_limiters
+                for name in throttle_names
+            )
             if has_configured_named_limiter and (has_csrf or has_token_control):
                 continue
             if has_throttle and (has_csrf or has_token_control):
+                if not bool(self.get_threshold("report_controlled_endpoints", False)):
+                    continue
                 severity = Severity.LOW
                 confidence = 0.82
                 desc = (
@@ -525,17 +546,17 @@ class PublicAnonymousMutationAbuseReadinessRule(_RealtimeAdvisoryRule):
             )
         return findings
 
-    def _is_public_realtime_mutation(self, route: RouteInfo) -> bool:
+    def _is_public_realtime_mutation(self, route: RouteInfo, *, realtime_project: bool = False) -> bool:
         if not self._is_mutating(route):
             return False
         if self._has_middleware(route, ("auth", "sanctum", "verified", "can:", "policy")):
             return False
         uri = str(route.uri or "").strip("/").lower()
         controller = str(route.controller or "").lower()
-        return bool(
-            re.search(r"(^|/)(room|rooms|game|games|join|restore|session|sessions)(/|$)", uri)
-            or any(token in controller for token in ("room", "game", "socket", "realtime")),
-        )
+        domain_words = set(re.findall(r"[a-z]+", f"{uri} {controller}"))
+        if domain_words & {"room", "rooms", "game", "games", "socket", "realtime"}:
+            return True
+        return realtime_project and bool(domain_words & {"join", "restore", "session", "sessions"})
 
     def _is_mutating(self, route: RouteInfo) -> bool:
         method = str(route.method or "").strip().lower()
@@ -543,8 +564,17 @@ class PublicAnonymousMutationAbuseReadinessRule(_RealtimeAdvisoryRule):
         return any(part in _MUTATING_METHODS for part in parts)
 
     def _has_middleware(self, route: RouteInfo, tokens: tuple[str, ...]) -> bool:
-        payload = " ".join(str(item or "").lower() for item in (route.middleware or []))
-        return any(token in payload for token in tokens)
+        middleware = [str(item or "").strip().lower() for item in (route.middleware or []) if str(item or "").strip()]
+        removals = [item.split("without:", 1)[1] for item in middleware if item.startswith("without:")]
+        active = " ".join(item for item in middleware if not item.startswith("without:"))
+        for token in tokens:
+            normalized = str(token or "").lower()
+            if normalized not in active:
+                continue
+            if any(normalized in removal or removal in normalized for removal in removals):
+                continue
+            return True
+        return False
 
     def _throttle_names(self, facts: Facts, route: RouteInfo) -> list[str]:
         names: list[str] = []
@@ -566,9 +596,13 @@ class PublicAnonymousMutationAbuseReadinessRule(_RealtimeAdvisoryRule):
         return list(dict.fromkeys(names))
 
     def _named_rate_limiter_is_configured(self, facts: Facts, name: str) -> bool:
-        if not name:
-            return False
-        escaped = re.escape(name)
+        return bool(
+            name
+            and name.lower() in self._configured_named_rate_limiters(facts)
+        )
+
+    def _configured_named_rate_limiters(self, facts: Facts) -> set[str]:
+        configured: set[str] = set()
         candidates = [
             path
             for path in self._files(facts)
@@ -577,15 +611,47 @@ class PublicAnonymousMutationAbuseReadinessRule(_RealtimeAdvisoryRule):
         ]
         for path in candidates:
             source = self._read(facts, path)
-            if not source or not re.search(rf"RateLimiter::for\s*\(\s*['\"]{escaped}['\"]", source):
+            if "RateLimiter::for" not in source:
                 continue
-            if re.search(r"\bLimit::per(?:Minute|Second|Hour|Day)\s*\(", source):
-                return True
-        return False
+            if not re.search(r"\bLimit::per(?:Minute|Second|Hour|Day)\s*\(", source):
+                continue
+            configured.update(
+                match.group("name").lower()
+                for match in re.finditer(
+                    r"RateLimiter::for\s*\(\s*['\"](?P<name>[A-Za-z0-9_.-]+)['\"]",
+                    source,
+                    re.IGNORECASE,
+                )
+            )
+        return configured
 
-    def _web_route_has_csrf(self, facts: Facts, route: RouteInfo) -> bool:
-        from rules.laravel._route_helpers import is_web_route_file
-        if not is_web_route_file(route):
+    def _build_csrf_context(self, facts: Facts):
+        from rules.laravel.missing_csrf_token_verification import MissingCsrfTokenVerificationRule
+
+        resolver = MissingCsrfTokenVerificationRule()
+        sources = resolver._load_candidate_php_sources(facts)
+        exemptions = resolver._discover_csrf_exempt_patterns(facts, sources)
+        includes = resolver._discover_web_route_includes(facts, sources)
+        return resolver, exemptions, includes
+
+    def _web_route_has_csrf(
+        self,
+        facts: Facts,
+        route: RouteInfo,
+        *,
+        csrf_context=None,
+    ) -> bool:
+        resolver, exemptions, includes = (
+            csrf_context
+            if csrf_context is not None
+            else self._build_csrf_context(facts)
+        )
+        uri = str(route.uri or "").strip("/").lower()
+        middleware = [
+            str(item or "").strip().lower()
+            for item in (route.middleware or [])
+            if str(item or "").strip()
+        ]
+        if resolver._matches_exempt_pattern(uri, exemptions) or resolver._has_explicit_csrf_removal(middleware):
             return False
-        kernel = self._read(facts, "app/Http/Kernel.php") or self._read(facts, "src/Http/Kernel.php")
-        return "VerifyCsrfToken" in kernel or "verifycsrftoken" in kernel.lower()
+        return resolver._has_csrf_stack(route, middleware, includes)

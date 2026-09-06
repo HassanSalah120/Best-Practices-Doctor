@@ -42,7 +42,7 @@ class RepositorySuggestionRule(Rule):
     name = "Repository Pattern Suggestion"
     description = "Suggests extracting database queries to Repository classes"
     category = Category.ARCHITECTURE
-    default_severity = Severity.MEDIUM
+    default_severity = Severity.LOW
     applicable_project_types = ["laravel_api", "laravel_blade", "laravel_inertia_react", "laravel_inertia_vue"]
     _WRITE_QUERY_TOKENS = ("create", "insert", "update", "upsert", "delete", "save", "sync", "attach", "detach")
     _RESTFUL_READ_METHODS = {"index", "show", "list", "search", "create", "edit"}
@@ -69,6 +69,8 @@ class RepositorySuggestionRule(Rule):
         capabilities = enabled_capabilities(facts)
         team_standards = enabled_team_standards(facts)
         repositories_expected = "repositories_expected" in team_standards
+        if not repositories_expected:
+            return findings
 
         if architecture_style == "mvc" and not repositories_expected:
             min_query_count = max(int(min_query_count), 3)
@@ -129,7 +131,7 @@ class RepositorySuggestionRule(Rule):
             if query_count >= min_query_count and complexity >= min_complexity:
                 guidance = project_aware_guidance(facts, focus="service_boundaries")
                 findings.append(self.create_finding(
-                    title=f"Consider Repository Pattern for {method.method_fqn}",
+                    title=f"Controller query logic conflicts with the project's repository convention: {method.method_fqn}",
                     file=method.file_path,
                     line_start=method.line_start,
                     line_end=method.line_end,
@@ -139,8 +141,7 @@ class RepositorySuggestionRule(Rule):
                         f"Direct Eloquent usage in controllers makes testing harder and duplicates logic."
                     ),
                     why_it_matters=(
-                        "Repositories abstract data access, making the application easier to test, "
-                        "maintain, and change. They strictly separate business logic from data access logic."
+                        "This repository has already established repositories as an expected boundary; keeping equivalent controller queries outside it makes that convention inconsistent."
                     ),
                     suggested_fix=(
                         f"Extract queries to `{method.class_name.replace('Controller', '')}Repository` "

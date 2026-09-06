@@ -9,13 +9,17 @@ from __future__ import annotations
 
 import re
 
+from core.path_utils import normalize_rel_path
 from core.project_recommendations import (
     enabled_capabilities,
     enabled_team_standards,
     project_aware_guidance,
     recommendation_context_tags,
 )
+from core.semantic_tokens import contains_concept
 from rules.base import Rule
+from rules.laravel._inertia_helpers import index_routes_by_controller_method
+from rules.laravel._route_helpers import middleware_bases
 from schemas.facts import Facts, MethodInfo
 from schemas.finding import Category, Finding, Severity
 from schemas.metrics import MethodMetrics
@@ -26,7 +30,7 @@ class AuthorizationMissingOnSensitiveReadsRule(Rule):
     name = "Authorization Missing On Sensitive Reads"
     description = "Detects sensitive read flows without visible policy or ability checks"
     category = Category.SECURITY
-    default_severity = Severity.HIGH
+    default_severity = Severity.MEDIUM
     applicable_project_types = [
         "laravel_blade",
         "laravel_inertia_react",
@@ -74,7 +78,7 @@ class AuthorizationMissingOnSensitiveReadsRule(Rule):
         "attach",
         "detach",
     }
-    _AUTHZ_MIDDLEWARE_TOKENS = ("can:", "permission:", "role:")
+    _AUTHZ_MIDDLEWARE_TOKENS = ("can:", "permission:", "role:", "admin", "superadmin", "super-admin")
     _AUTH_MIDDLEWARE_TOKENS = ("auth", "sanctum", "passport", "verified")
     _PUBLIC_ACTION_NAMES = {"login", "register", "verify", "callback", "health", "status", "ping", "webhook"}
     _ALLOWLIST_PATH_MARKERS = ("/tests/", "/test/", "/vendor/", "/database/migrations/", "/database/factories/")
@@ -108,6 +112,12 @@ class AuthorizationMissingOnSensitiveReadsRule(Rule):
         re.compile(r"->\s*(can|cannot)\s*\(", re.IGNORECASE),
         re.compile(r"\babort\s*\(\s*(401|403)\b", re.IGNORECASE),
         re.compile(r"\babort_(if|unless)\s*\(", re.IGNORECASE),
+        re.compile(r"->\s*whereBelongsTo\s*\(", re.IGNORECASE),
+        re.compile(r"->\s*(?:ownedBy|forUser|visibleTo|accessibleBy|authorizedFor)\s*\(", re.IGNORECASE),
+        re.compile(
+            r"->\s*where\s*\(\s*['\"](?:user|owner|account|tenant|clinic)_id['\"]\s*,[^;\n]*(?:auth\s*\(|user\s*\(|Auth::id)",
+            re.IGNORECASE,
+        ),
     ]
     severity_weight = 0
     confidence = 'high'
@@ -134,19 +144,28 @@ class AuthorizationMissingOnSensitiveReadsRule(Rule):
         min_sensitive_score = int(self.get_threshold("min_sensitive_score", 3) or 3)
         capabilities = enabled_capabilities(facts)
         team_standards = enabled_team_standards(facts)
-        controller_names = {c.name for c in facts.controllers}
-        if not controller_names:
+        controller_files = {
+            normalize_rel_path(str(c.file_path or "")).lower()
+            for c in facts.controllers
+            if str(c.file_path or "")
+        }
+        if not controller_files:
             return findings
 
         queries_by_method: dict[tuple[str, str], list] = {}
         for q in facts.queries:
-            queries_by_method.setdefault((q.file_path, q.method_name), []).append(q)
+            key = (
+                normalize_rel_path(str(q.file_path or "")).lower(),
+                str(q.method_name or "").lower(),
+            )
+            queries_by_method.setdefault(key, []).append(q)
 
-        routes_by_target = self._routes_by_target(facts)
+        routes_by_target = index_routes_by_controller_method(facts)
         ctor_ability_map = self._controller_ctor_ability_map(facts)
 
         for method in facts.methods:
-            if method.class_name not in controller_names:
+            method_path = normalize_rel_path(str(method.file_path or "")).lower()
+            if method_path not in controller_files:
                 continue
             if method.name.startswith("__"):
                 continue
@@ -155,7 +174,7 @@ class AuthorizationMissingOnSensitiveReadsRule(Rule):
             if method.name.lower() in self._PUBLIC_ACTION_NAMES:
                 continue
 
-            qs = queries_by_method.get((method.file_path, method.name), [])
+            qs = queries_by_method.get((method_path, method.name.lower()), [])
             if not qs:
                 continue
             if any(self._is_write_query(q.method_chain or "") for q in qs):
@@ -167,14 +186,29 @@ class AuthorizationMissingOnSensitiveReadsRule(Rule):
             if len(read_qs) < min_read_queries:
                 continue
 
-            route_ctx = routes_by_target.get((method.class_name.lower(), method.name.lower()), [])
+            route_ctx = routes_by_target.get((method_path, method.name.lower()), [])
+            if not route_ctx or not self._routes_are_read_only(route_ctx):
+                continue
+            explicit_sensitive = self._has_explicit_sensitive_context(method, route_ctx, read_qs)
+            contextual_capability = bool(
+                capabilities
+                & {
+                    "multi_tenant",
+                    "multi_role_portal",
+                    "billing",
+                    "clinic_healthcare",
+                    "sensitive_records",
+                }
+            )
+            if not explicit_sensitive and not contextual_capability:
+                continue
             sensitivity_score = self._sensitivity_score(method, route_ctx, read_qs)
             if sensitivity_score < min_sensitive_score:
                 continue
 
             if self._method_has_authz_guard(method):
                 continue
-            if ctor_ability_map.get(method.class_name, False):
+            if ctor_ability_map.get(method_path, False):
                 continue
             if self._routes_have_ability_guard(route_ctx):
                 continue
@@ -196,6 +230,8 @@ class AuthorizationMissingOnSensitiveReadsRule(Rule):
                 f"read_queries={len(read_qs)}",
                 f"sensitivity_score={sensitivity_score}",
                 f"min_sensitive_score={min_sensitive_score}",
+                f"explicit_sensitive_context={'true' if explicit_sensitive else 'false'}",
+                f"contextual_capability={'true' if contextual_capability else 'false'}",
                 "authorization_guard_missing=true",
             ]
             if models:
@@ -258,20 +294,20 @@ class AuthorizationMissingOnSensitiveReadsRule(Rule):
 
         if low_name in self._SENSITIVE_METHOD_NAMES:
             score += 2
-        if any(marker in low_file for marker in self._SENSITIVE_MARKERS):
+        if contains_concept(low_file, self._SENSITIVE_MARKERS):
             score += 1
 
         for route in route_ctx:
             uri = str(getattr(route, "uri", "") or "").lower()
             if "{" in uri:
                 score += 1
-            if any(marker in uri for marker in self._SENSITIVE_MARKERS):
+            if contains_concept(uri, self._SENSITIVE_MARKERS):
                 score += 2
 
         if any(self._route_has_auth_middleware(r) for r in route_ctx):
             score += 1
 
-        if any(any(marker in str(q.model or "").lower() for marker in self._SENSITIVE_MARKERS) for q in queries):
+        if any(contains_concept(str(q.model or ""), self._SENSITIVE_MARKERS) for q in queries):
             score += 2
 
         return score
@@ -284,31 +320,43 @@ class AuthorizationMissingOnSensitiveReadsRule(Rule):
         if not routes:
             return False
         for route in routes:
-            txt = " ".join([str(x).lower() for x in (getattr(route, "middleware", []) or [])])
-            if any(tok in txt for tok in self._AUTHZ_MIDDLEWARE_TOKENS):
+            bases = middleware_bases(getattr(route, "middleware", []) or [])
+            if bases & {"can", "permission", "role", "admin"}:
                 return True
         return False
 
+    @staticmethod
+    def _routes_are_read_only(routes: list) -> bool:
+        methods = {
+            str(getattr(route, "method", "") or "").strip().upper()
+            for route in routes
+        }
+        return bool(methods) and methods.issubset({"GET", "HEAD"})
+
     def _route_has_auth_middleware(self, route) -> bool:
-        txt = " ".join([str(x).lower() for x in (getattr(route, "middleware", []) or [])])
-        return any(tok in txt for tok in self._AUTH_MIDDLEWARE_TOKENS)
+        return bool(middleware_bases(getattr(route, "middleware", []) or []) & {"auth", "sanctum", "passport", "verified"})
 
     def _controller_ctor_ability_map(self, facts: Facts) -> dict[str, bool]:
         out: dict[str, bool] = {}
-        controller_names = {c.name for c in facts.controllers}
+        controller_files = {
+            normalize_rel_path(str(c.file_path or "")).lower()
+            for c in facts.controllers
+            if str(c.file_path or "")
+        }
         for method in facts.methods:
-            if method.class_name not in controller_names:
+            method_path = normalize_rel_path(str(method.file_path or "")).lower()
+            if method_path not in controller_files:
                 continue
             if method.name != "__construct":
                 continue
             lc_calls = " ".join(method.call_sites or []).lower()
             if "authorizeresource(" in lc_calls:
-                out[method.class_name] = True
+                out[method_path] = True
                 continue
             if "middleware(" not in lc_calls:
                 continue
             if any(tok in lc_calls for tok in self._AUTHZ_MIDDLEWARE_TOKENS):
-                out[method.class_name] = True
+                out[method_path] = True
         return out
 
     def _is_read_query(self, chain: str) -> bool:
@@ -319,29 +367,12 @@ class AuthorizationMissingOnSensitiveReadsRule(Rule):
         tokens = [t.strip().lower() for t in (chain or "").split("->") if t.strip()]
         return any(t in self._WRITE_TOKENS for t in tokens)
 
-    def _routes_by_target(self, facts: Facts) -> dict[tuple[str, str], list]:
-        out: dict[tuple[str, str], list] = {}
-        for route in facts.routes or []:
-            controller = self._normalize_controller_name(route.controller or "")
-            action = str(route.action or "").strip().lower()
-            if not controller or not action:
-                continue
-            out.setdefault((controller.lower(), action), []).append(route)
-        return out
+    def _has_explicit_sensitive_context(self, method: MethodInfo, routes: list, queries: list) -> bool:
+        values = [method.file_path, method.name]
+        values.extend(str(getattr(route, "uri", "") or "") for route in routes)
+        values.extend(str(getattr(query, "model", "") or "") for query in queries)
+        return contains_concept(values, self._SENSITIVE_MARKERS)
 
     def _is_allowlisted_path(self, file_path: str) -> bool:
         low = (file_path or "").lower().replace("\\", "/")
         return any(marker in low for marker in self._ALLOWLIST_PATH_MARKERS)
-
-    @staticmethod
-    def _normalize_controller_name(controller: str) -> str:
-        s = str(controller or "").strip().replace("/", "\\")
-        if not s:
-            return ""
-        if "::" in s:
-            s = s.split("::", 1)[0]
-        while s.startswith("\\"):
-            s = s[1:]
-        if "\\" in s:
-            s = s.split("\\")[-1]
-        return s

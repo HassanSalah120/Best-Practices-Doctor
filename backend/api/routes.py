@@ -3,15 +3,26 @@ API Routes
 REST endpoints with SSE progress streaming.
 """
 import contextlib
+import asyncio
 import io
 import os
 import zipfile
 from pathlib import Path
+from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field
 
+from ai import (
+    AiAnalysisResponse,
+    AiAnalyzeRequest,
+    AiConfigurationError,
+    AiConsentRequired,
+    AiProviderFailure,
+    AiProviderStatus,
+    ai_analysis_service,
+)
 from api.remediation_routes import remediation_router
 from config import settings
 from core.detector import ProjectDetector
@@ -40,8 +51,8 @@ class ScanRequest(BaseModel):
     pr_gate_preset: str | None = None
     selected_rules: list[str] | None = None  # For advanced profile: only run these rules
     project_context_overrides: dict[str, object] | None = None
-    runtime_contract_mode: str = "hybrid"
-    runtime_route_scope: str = "all"
+    runtime_contract_mode: Literal["off", "static", "hybrid"] = "static"
+    runtime_route_scope: Literal["all", "changed_critical", "manual"] = "all"
     runtime_base_url: str | None = None
     runtime_allow_mutating_probes: bool = False
     runtime_manual_routes: list[str] | None = None
@@ -94,6 +105,26 @@ class BaselineCompareResponse(BaseModel):
 async def health_check():
     """Health check endpoint for Tauri/Frontend."""
     return {"status": "ok", "version": "1.0.0"}
+
+
+@router.get("/ai/status", response_model=AiProviderStatus)
+async def get_ai_provider_status():
+    """Return local AI configuration and privacy requirements without exposing credentials."""
+
+    return ai_analysis_service.status()
+
+
+@router.get("/ai/models")
+async def get_ai_models():
+    """Verify configured model availability against OpenCode's model catalogue."""
+
+    try:
+        models = await ai_analysis_service.list_models()
+    except AiConfigurationError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except AiProviderFailure as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    return {"models": models, "count": len(models)}
 
 
 def _suggest_overrides_from_context_payload(payload: dict[str, object]) -> dict[str, object]:
@@ -185,10 +216,12 @@ def _resolve_project_file(project_path: str, rel_path: str) -> Path:
 
 
 def _collect_project_files(project_path: Path) -> list[str]:
+    from core.project_inventory import discover_project_files
+
     try:
         import pathspec
 
-        spec = pathspec.PathSpec.from_lines("gitwildmatch", settings.default_ignore_patterns)
+        spec = pathspec.GitIgnoreSpec.from_lines(settings.default_ignore_patterns)
         should_ignore = lambda rel: spec.match_file(rel.replace("\\", "/"))  # noqa: E731
     except Exception:
         ignore_patterns = ("/vendor/", "/node_modules/", "/bower_components/", "/.git/", "/storage/", "/bootstrap/cache/", "/public/dist/assets/")
@@ -206,10 +239,7 @@ def _collect_project_files(project_path: Path) -> list[str]:
         ".blade.php",
     }
     files: list[str] = []
-    for path in project_path.rglob("*"):
-        if not path.is_file():
-            continue
-        rel = path.relative_to(project_path).as_posix()
+    for rel in discover_project_files(project_path):
         if should_ignore(rel):
             continue
         if not any(rel.endswith(suffix) for suffix in allowed_suffixes):
@@ -279,7 +309,7 @@ async def detect_project_changes(request: ProjectChangesRequest):
             files = _collect_project_files(project_path)
 
         manager = IncrementalScanManager(project_path)
-        changes = manager.detect_changes(files)
+        changes = await asyncio.to_thread(manager.detect_changes, files)
         stats = manager.get_stats()
         return {
             "project_path": str(project_path),
@@ -396,6 +426,35 @@ async def get_scan_status(job_id: str):
     return result
 
 
+@router.post("/scan/{job_id}/ai-analyze", response_model=AiAnalysisResponse)
+async def ai_analyze_scan(job_id: str, request: AiAnalyzeRequest):
+    """Run an explicit, consent-gated AI audit over a completed scan report."""
+
+    report = job_manager.get_report(job_id)
+    if not report:
+        raise HTTPException(status_code=404, detail=f"Completed report not found: {job_id}")
+    try:
+        return await ai_analysis_service.analyze(job_id, report, request)
+    except AiConsentRequired as exc:
+        raise HTTPException(status_code=428, detail=str(exc)) from exc
+    except AiConfigurationError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except AiProviderFailure as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+
+@router.get("/scan/{job_id}/ai-analysis", response_model=AiAnalysisResponse)
+async def get_latest_ai_analysis(job_id: str):
+    """Return the latest in-memory AI analysis for this scan without making a provider call."""
+
+    if not job_manager.get_report(job_id):
+        raise HTTPException(status_code=404, detail=f"Completed report not found: {job_id}")
+    result = await ai_analysis_service.latest(job_id)
+    if result is None:
+        raise HTTPException(status_code=404, detail=f"No AI analysis is available for scan: {job_id}")
+    return result
+
+
 @router.get("/scan/{job_id}/sarif")
 async def get_scan_sarif(job_id: str):
     """Get completed scan findings as SARIF 2.1.0 JSON."""
@@ -456,6 +515,19 @@ async def download_scan_agent_rules_zip(job_id: str):
         from core.agent_rules import AgentRulesGenerator
 
         preview = AgentRulesGenerator().preview(report)
+        blocked = [
+            str(file_info.get("path") or "")
+            for file_info in preview.get("files", [])
+            if file_info.get("status") == "blocked"
+        ]
+        if blocked:
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    "Agent rules ZIP was not created because existing files could not be merged safely: "
+                    + ", ".join(blocked)
+                ),
+            )
         archive = io.BytesIO()
         with zipfile.ZipFile(archive, mode="w", compression=zipfile.ZIP_DEFLATED) as zip_file:
             for file_info in preview.get("files", []):
@@ -474,6 +546,8 @@ async def download_scan_agent_rules_zip(job_id: str):
                 "Content-Disposition": f'attachment; filename="bpd-agent-rules-pack-{safe_job_id}.zip"',
             },
         )
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to build agent rules ZIP: {e}")
 
@@ -506,6 +580,42 @@ async def write_scan_agent_rules(
         return result
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to write agent rules: {e}")
+
+
+@router.post("/scan/{job_id}/agent-rules/accept-baseline")
+async def accept_scan_agent_rules_baseline(job_id: str):
+    """Explicitly accept this reviewed scan as the Codex guard baseline."""
+
+    report = job_manager.get_report(job_id)
+    if not report:
+        raise HTTPException(status_code=404, detail=f"Report not found: {job_id}")
+    try:
+        from core.baseline import save_accepted_baseline
+
+        profile = (
+            str(getattr(report, "baseline_profile", "") or "").strip()
+            or str(
+                (report.analysis_debug.get("scan_contract") or {}).get("profile", "")
+                if isinstance(report.analysis_debug, dict)
+                else ""
+            ).strip()
+            or "balanced"
+        )
+        snapshot = save_accepted_baseline(
+            report.project_path,
+            list(report.findings),
+            profile=profile,
+        )
+        return {
+            "accepted": True,
+            "scan_id": report.id,
+            "profile": snapshot.profile,
+            "finding_count": snapshot.finding_count,
+            "path": snapshot.path,
+            "report_hash": snapshot.report_hash,
+        }
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Failed to accept agent guard baseline: {e}")
 
 
 @router.get("/scan/{job_id}/pr-gate")
@@ -695,17 +805,18 @@ async def get_file_content(job_id: str, path: str = Query(..., description="File
         raise HTTPException(status_code=404, detail=f"Report not found: {job_id}")
 
     try:
-        file_path = Path(report.project_path) / path
-        if not file_path.exists():
+        file_path = _resolve_project_file(report.project_path, path)
+        if not file_path.is_file():
             raise HTTPException(status_code=404, detail=f"File not found: {path}")
 
-        # Security check - ensure file is within project
-        try:
-            file_path.resolve().relative_to(Path(report.project_path).resolve())
-        except ValueError:
-            raise HTTPException(status_code=403, detail="Access denied")
+        max_bytes = max(1, int(settings.max_file_size_kb or 500)) * 1024
+        if file_path.stat().st_size > max_bytes:
+            raise HTTPException(
+                status_code=413,
+                detail=f"File is larger than the code-view limit ({settings.max_file_size_kb} KB)",
+            )
 
-        content = file_path.read_text(encoding="utf-8", errors="replace")
+        content = await asyncio.to_thread(file_path.read_text, encoding="utf-8", errors="replace")
 
         return {
             "path": path,
@@ -1461,7 +1572,13 @@ async def get_file_fix_suggestions(job_id: str, file_path: str):
         if not file_content_path.exists():
             raise HTTPException(status_code=404, detail=f"File not found: {file_path}")
 
-        content = file_content_path.read_text(encoding="utf-8", errors="replace")
+        max_bytes = max(1, int(settings.max_file_size_kb or 500)) * 1024
+        if file_content_path.stat().st_size > max_bytes:
+            raise HTTPException(
+                status_code=413,
+                detail=f"File is larger than the auto-fix preview limit ({settings.max_file_size_kb} KB)",
+            )
+        content = await asyncio.to_thread(file_content_path.read_text, encoding="utf-8", errors="replace")
 
         fixes = []
         for finding in file_findings:
@@ -1499,7 +1616,13 @@ async def apply_fix(job_id: str, file_path: str, line_start: int = Query(...), d
         if not full_path.exists():
             raise HTTPException(status_code=404, detail=f"File not found: {file_path}")
 
-        content = full_path.read_text(encoding="utf-8", errors="replace")
+        max_bytes = max(1, int(settings.max_file_size_kb or 500)) * 1024
+        if full_path.stat().st_size > max_bytes:
+            raise HTTPException(
+                status_code=413,
+                detail=f"File is larger than the auto-fix preview limit ({settings.max_file_size_kb} KB)",
+            )
+        content = await asyncio.to_thread(full_path.read_text, encoding="utf-8", errors="replace")
 
         # Find the finding for this line
         finding = next(
@@ -1714,9 +1837,11 @@ async def detect_file_changes(job_id: str, files: str = Query("", description="C
 
         return {
             "project_path": report.project_path,
+            "files_considered": len(file_list),
             "changes": changes,
             "total_changed": len(changes["added"]) + len(changes["modified"]) + len(changes["deleted"]),
             "total_unchanged": len(changes["unchanged"]),
+            "detection_stats": dict(manager.last_detection_stats),
         }
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to detect changes: {e}")
@@ -1785,8 +1910,8 @@ async def get_ast_cache_stats(job_id: str):
     try:
         from core.ast_cache import ASTCacheManager
 
-        cache = ASTCacheManager(report.project_path)
-        return cache.get_stats()
+        with ASTCacheManager(report.project_path) as cache:
+            return cache.get_stats()
 
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to get AST cache stats: {e}")

@@ -4,7 +4,7 @@ from rules.laravel.api_endpoint_missing_idempotency_key import ApiEndpointMissin
 from rules.laravel.cache_missing_fallback import CacheMissingFallbackRule
 from rules.laravel.http_call_missing_fallback import HttpCallMissingFallbackRule
 from rules.laravel.queue_job_missing_failure_handling import QueueJobMissingFailureHandlingRule
-from schemas.facts import Facts
+from schemas.facts import Facts, RouteInfo
 
 
 def _facts() -> Facts:
@@ -33,6 +33,17 @@ class CheckoutController {
 
 def test_api_endpoint_missing_idempotency_key_invalid_mutating_endpoint():
     rule = ApiEndpointMissingIdempotencyKeyRule()
+    facts = _facts()
+    facts.routes.append(
+        RouteInfo(
+            method="POST",
+            uri="/api/checkout",
+            controller="CheckoutController",
+            action="store",
+            middleware=["api"],
+            file_path="routes/api.php",
+        ),
+    )
     content = _php(
         """
 class CheckoutController {
@@ -43,7 +54,7 @@ class CheckoutController {
 """,
     )
 
-    findings = rule.analyze_regex("app/Http/Controllers/CheckoutController.php", content, _facts())
+    findings = rule.analyze_regex("app/Http/Controllers/CheckoutController.php", content, facts)
     assert len(findings) == 1
     assert findings[0].rule_id == "api-endpoint-missing-idempotency-key"
 
@@ -61,6 +72,33 @@ class CheckoutController {
     )
 
     assert rule.analyze_regex("app/Http/Controllers/CheckoutController.php", content, _facts()) == []
+
+
+def test_api_endpoint_missing_idempotency_key_skips_normal_web_profile_update():
+    rule = ApiEndpointMissingIdempotencyKeyRule()
+    facts = _facts()
+    facts.routes.append(
+        RouteInfo(
+            method="PATCH",
+            uri="/profile",
+            controller="ProfileController",
+            action="update",
+            middleware=["web", "auth"],
+            file_path="routes/auth.php",
+        ),
+    )
+    content = _php(
+        """
+class ProfileController {
+    public function update(ProfileUpdateRequest $request) {
+        $request->user()->update($request->validated());
+        return back();
+    }
+}
+""",
+    )
+
+    assert rule.analyze_regex("app/Http/Controllers/ProfileController.php", content, facts) == []
 
 
 def test_http_call_missing_fallback_invalid_unassigned_call():

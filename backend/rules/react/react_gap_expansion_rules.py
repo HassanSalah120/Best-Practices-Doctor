@@ -1319,11 +1319,11 @@ class MissingEmptyStateRule(_ReactGapAstRuleBase):
         if inline_array_maps and len(inline_array_maps) == len(all_map_calls):
             return []
 
-        map_vars = {m.group("var") for m in self._MAP_VAR.finditer(text) if m.group("var")}
+        rendered_maps = self._rendered_map_vars(file_path, text)
+        map_vars = set(rendered_maps)
         if not map_vars:
-            # A method-chain or generated presentation map does not identify a
-            # page-owned result collection strongly enough to demand an empty
-            # state from this file.
+            # State-updater callbacks, memoization, and other non-render maps do
+            # not create a blank UI surface and must not drive this UX rule.
             return []
         guarded_vars: set[str] = set()
         for var in map_vars:
@@ -1342,13 +1342,7 @@ class MissingEmptyStateRule(_ReactGapAstRuleBase):
         if not dynamic_vars:
             return []
 
-        if self._EMPTY_SIGNAL.search(text):
-            return []
-        first_map = next(
-            (match for match in self._MAP_VAR.finditer(text) if match.group("var") in dynamic_vars),
-            None,
-        )
-        line = self._line_for_offset(text, first_map.start()) if first_map else 1
+        line = min(rendered_maps[var] for var in dynamic_vars)
         return [
             self.create_finding(
                 title="List rendering missing explicit empty state",
@@ -1371,6 +1365,38 @@ class MissingEmptyStateRule(_ReactGapAstRuleBase):
                 ],
             ),
         ]
+
+    def _rendered_map_vars(self, file_path: str, text: str) -> dict[str, int]:
+        tree = self._jsx.parse_tree(file_path, text)
+        if tree is None or not getattr(tree, "root_node", None):
+            return {}
+        content_bytes = self._content_bytes(text)
+        rendered: dict[str, int] = {}
+        for node in self._jsx.walk(tree.root_node):
+            if node.type != "call_expression":
+                continue
+            function = node.child_by_field_name("function")
+            if function is None:
+                continue
+            callee = self._node_text(function, content_bytes).strip()
+            match = re.fullmatch(r"(?P<var>[A-Za-z_]\w*)\s*(?:\?\.\s*|\.\s*)map", callee, re.IGNORECASE)
+            if not match or not self._has_jsx_expression_ancestor(node):
+                continue
+            rendered.setdefault(match.group("var"), node.start_point.row + 1)
+        return rendered
+
+    @staticmethod
+    def _has_jsx_expression_ancestor(node) -> bool:
+        current = getattr(node, "parent", None)
+        while current is not None:
+            if current.type == "jsx_expression":
+                return True
+            # Do not attribute a map inside a nested callback/function to the
+            # containing component's JSX unless the JSX expression was reached.
+            if current.type in {"function_declaration", "method_definition"}:
+                return False
+            current = getattr(current, "parent", None)
+        return False
 
 
 class RefAccessDuringRenderRule(_ReactGapAstRuleBase):

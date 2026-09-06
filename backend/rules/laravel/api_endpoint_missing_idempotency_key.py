@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import re
 
+from core.semantic_tokens import contains_concept
 from rules.base import Rule
+from rules.laravel._inertia_helpers import route_action_name, route_targets_controller_file
+from rules.laravel._route_helpers import is_api_route_file
 from schemas.facts import Facts
 from schemas.finding import Category, Finding, Severity
 from schemas.metrics import MethodMetrics
@@ -14,7 +17,7 @@ class ApiEndpointMissingIdempotencyKeyRule(Rule):
     id = "api-endpoint-missing-idempotency-key"
     name = "API Endpoint Missing Idempotency Key"
     description = "Detects mutating API handlers that create durable state without an idempotency key guard"
-    category = Category.SECURITY
+    category = Category.RELIABILITY
     default_severity = Severity.HIGH
     type = "regex"
     regex_file_extensions = [".php"]
@@ -42,7 +45,10 @@ class ApiEndpointMissingIdempotencyKeyRule(Rule):
     auto_fixable = False
     tags = {"domain": "laravel", "type": "security", "concern": "api-idempotency"}
 
-    _MUTATING_HANDLER = re.compile(r"function\s+(store|create|update|charge|checkout|pay|subscribe)\s*\(", re.IGNORECASE)
+    _MUTATING_HANDLER = re.compile(
+        r"function\s+(store|charge|checkout|pay|purchase|refund|subscribe)\s*\(",
+        re.IGNORECASE,
+    )
     _WRITE_SIGNAL = re.compile(
         r"(::create\s*\(|->create\s*\(|->save\s*\(|->update\s*\(|DB::transaction\s*\(|dispatch\s*\(|Http::(?:post|put|patch|send)\s*\()",
         re.IGNORECASE,
@@ -62,17 +68,20 @@ class ApiEndpointMissingIdempotencyKeyRule(Rule):
         facts: Facts,
         metrics: dict[str, MethodMetrics] | None = None,
     ) -> list[Finding]:
-        normalized = (file_path or "").replace("\\", "/").lower()
-        if "/controllers/" not in f"/{normalized}" and "/actions/" not in f"/{normalized}":
-            return []
         text = content or ""
-        if self._IDEMPOTENCY_SIGNAL.search(text):
-            return []
-
         findings: list[Finding] = []
         for match in self._MUTATING_HANDLER.finditer(text):
+            method_name = str(match.group(1) or "").lower()
             body, line = self._extract_method_body(text, match.start())
             if not body or not self._WRITE_SIGNAL.search(body):
+                continue
+            routes = self._matching_api_routes(file_path, method_name, facts)
+            if not routes:
+                continue
+            if not self._is_externally_retried_endpoint(method_name, routes):
+                continue
+            middleware = [str(item or "") for route in routes for item in (route.middleware or [])]
+            if self._IDEMPOTENCY_SIGNAL.search(body) or contains_concept(middleware, ("idempotency", "idempotent")):
                 continue
             findings.append(
                 self.create_finding(
@@ -92,6 +101,50 @@ class ApiEndpointMissingIdempotencyKeyRule(Rule):
                 ),
             )
         return findings
+
+    def _matching_api_routes(self, file_path: str, method_name: str, facts: Facts) -> list:
+        return [
+            route
+            for route in (facts.routes or [])
+            if is_api_route_file(route)
+            and route_action_name(route).lower() == method_name
+            and route_targets_controller_file(route, file_path, facts)
+        ]
+
+    def _is_externally_retried_endpoint(
+        self,
+        method_name: str,
+        routes: list,
+    ) -> bool:
+        descriptor = " ".join(
+            [
+                method_name,
+                *[
+                    " ".join(
+                        [
+                            str(route.uri or ""),
+                            str(route.name or ""),
+                            str(route.controller or ""),
+                            str(route.action or ""),
+                        ],
+                    )
+                    for route in routes
+                ],
+            ],
+        )
+        high_retry_risk = (
+            "checkout",
+            "payment",
+            "billing",
+            "charge",
+            "purchase",
+            "refund",
+            "subscription",
+            "payout",
+            "invoice",
+            "order",
+        )
+        return contains_concept(descriptor, high_retry_risk)
 
     def _extract_method_body(self, text: str, offset: int) -> tuple[str, int]:
         open_at = text.find("{", offset)

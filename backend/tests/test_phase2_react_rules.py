@@ -201,12 +201,10 @@ def test_page_title_missing_flags_generic_head_title():
     rule = PageTitleMissingRule(RuleConfig())
     facts = Facts(project_path="x")
     content = """
-import { Head } from "@inertiajs/react";
-
 export default function Dashboard() {
   return (
     <>
-      <Head title="Page" />
+      <title>Page</title>
       <div>Dashboard</div>
     </>
   );

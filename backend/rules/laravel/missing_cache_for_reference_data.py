@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from core.source_store import read_text_cached
 from rules.base import Rule
 from schemas.facts import Facts, QueryUsage
 from schemas.finding import Category, Finding, Severity
@@ -305,10 +306,10 @@ class MissingCacheForReferenceDataRule(Rule):
         if not source_path.exists():
             return ""
 
-        try:
-            lines = source_path.read_text(encoding="utf-8", errors="replace").splitlines()
-        except Exception:
+        text = read_text_cached(source_path)
+        if not text:
             return ""
+        lines = text.splitlines()
 
         line_index = max((query.line_number or 1) - 1, 0)
         start = max(0, line_index - before)

@@ -1,176 +1,81 @@
-"""
-PHI Encryption Missing Rule
-
-Detects patient health information (PHI) fields in Eloquent models that are
-not cast as `encrypted` or `encrypted:array`. In HIPAA-regulated applications,
-sensitive patient data fields should be encrypted at rest.
-
-Scans model `$casts` arrays and flags PHI-suggestive field names that lack
-encryption casts.
-"""
-
+"""Context-gated review of application-layer encryption for sensitive health fields."""
 from __future__ import annotations
 
 import re
 
 from rules.base import Rule
 from schemas.facts import Facts
-from schemas.finding import Category, Finding, Severity
+from schemas.finding import Category, Finding, FindingClassification, Severity
 from schemas.metrics import MethodMetrics
 
 
 class PhiEncryptionMissingRule(Rule):
     id = "phi-encryption-missing"
-    name = "PHI Encryption Missing"
-    description = "Detects patient health information fields in models that are not encrypted at rest"
+    name = "Sensitive Health Field Encryption Review"
+    description = "Reviews high-sensitivity health fields when the project is explicitly classified as healthcare"
     category = Category.SECURITY
-    default_severity = Severity.HIGH
+    default_severity = Severity.MEDIUM
+    default_classification = FindingClassification.ADVISORY
     type = "regex"
     regex_file_extensions = [".php"]
-    severity_weight = 8
+    severity_weight = 3
     confidence = "medium"
-    fix_suggestion = (
-        "Add `'encrypted'` cast to the PHI field in the model's `$casts` array. "
-        "For array-type fields use `'encrypted:array'`. "
-        "Example:\n"
-        "```php\n"
-        "protected $casts = [\n"
-        "    'ssn' => 'encrypted',\n"
-        "    'date_of_birth' => 'encrypted',\n"
-        "];\n"
-        "```"
-    )
-    examples = {
-        "bad": "protected $casts = ['ssn' => 'string'];",
-        "good": "protected $casts = ['ssn' => 'encrypted'];",
-    }
-    priority = 1
-    group = "Security Hardening"
+    fix_suggestion = "Verify the documented at-rest protection for this field. Use an encrypted/custom cast only when application-layer encryption is the chosen design."
+    examples = {}
+    priority = 2
+    group = "Sensitive Data"
     applies_to = ["model"]
-    references = [
-        "HIPAA Security Rule §164.312(a)(1)",
-        "OWASP Cryptographic Storage Cheat Sheet",
-    ]
-    related_rules = ["plain-text-sensitive-config"]
-    false_positive_notes = (
-        "May fire for projects that handle PHI at the database level (TDE, column-level "
-        "encryption via DBMS triggers) rather than at the application layer. "
-        "Verify your encryption strategy before suppressing."
-    )
+    references = ["OWASP Cryptographic Storage Cheat Sheet"]
+    related_rules = []
+    false_positive_notes = "This is never a compliance verdict. Database encryption, tokenization, custom casts, accessors, and external vault storage may satisfy the design."
     detection_type = "regex"
-    analysis_cost = "low"
+    analysis_cost = "medium"
     auto_fixable = False
     tags = {"domain": "laravel", "type": "security", "concern": "phi-encryption"}
 
-    _PHI_FIELDS = re.compile(
-        r"("
-        r"ssn|social_security|"
-        r"date_of_birth|dob|birth_date|birthdate|"
-        r"medical_record|mrn|patient_id|"
-        r"diagnosis|diagnoses|diagnosis_code|icd_code|"
-        r"medication|medications|prescription|"
-        r"treatment|procedure|procedure_code|cpt_code|"
-        r"lab_result|laboratory|test_result|"
-        r"insurance_id|insurance_number|policy_number|claim_id|"
-        r"national_id|national_identifier|passport_id|"
-        r"health_condition|condition_name|"
-        r"clinical_note|progress_note|physician_note|"
-        r"phi|protected_health|"
-        r"patient_email|patient_phone|patient_address"
-        r")",
-        re.IGNORECASE,
-    )
+    _HIGH_SENSITIVITY = re.compile(r"^(?:ssn|social_security(?:_number)?|medical_record(?:_number)?|mrn|diagnos(?:is|es)|clinical_note|progress_note|physician_note|lab_result|prescription|national_id|passport_id)$", re.IGNORECASE)
+    _CASTS_BLOCK = re.compile(r"(?:protected\s+)?\$casts\s*=\s*\[(?P<body>.*?)\];", re.DOTALL)
+    _CAST_ENTRY = re.compile(r"['\"](?P<field>\w+)['\"]\s*=>\s*(?P<cast>[^,\n]+)", re.IGNORECASE)
+    _PROTECTED_CAST = re.compile(r"encrypt|cipher|vault|token", re.IGNORECASE)
 
-    _CASTS_BLOCK = re.compile(
-        r"(?:protected\s+\$casts\s*=\s*\[)(.*?)(?:\];)",
-        re.DOTALL,
-    )
-
-    _CAST_ENTRY = re.compile(
-        r"['\"]\s*(?P<field>\w+)\s*['\"]\s*=>\s*['\"]"
-        r"(?P<cast>[\w:.-]+)"
-        r"['\"]",
-        re.IGNORECASE,
-    )
-
-    _MODEL_PATH_PATTERN = re.compile(r"/models/", re.IGNORECASE)
-
-    def analyze(
-        self,
-        facts: Facts,
-        metrics: dict[str, MethodMetrics] | None = None,
-    ) -> list[Finding]:
+    def analyze(self, facts: Facts, metrics: dict[str, MethodMetrics] | None = None) -> list[Finding]:
         return []
 
-    def analyze_regex(
-        self,
-        file_path: str,
-        content: str,
-        facts: Facts,
-        metrics: dict[str, MethodMetrics] | None = None,
-    ) -> list[Finding]:
-        norm = (file_path or "").replace("\\", "/").lower()
-        if not self._MODEL_PATH_PATTERN.search(norm) or not norm.endswith(".php"):
+    def analyze_regex(self, file_path: str, content: str, facts: Facts, metrics: dict[str, MethodMetrics] | None = None) -> list[Finding]:
+        if not self._healthcare_context(facts):
             return []
-        if "/tests/" in norm or "/vendor/" in norm:
+        normalized = file_path.replace("\\", "/").lower()
+        known_models = {str(model.file_path or "").replace("\\", "/").lower() for model in (facts.models or [])}
+        if normalized not in known_models or "/tests/" in f"/{normalized}":
             return []
-
-        casts_block = self._CASTS_BLOCK.search(content)
-        if not casts_block:
+        block = self._CASTS_BLOCK.search(content)
+        if not block:
             return []
-
-        casts_body = casts_block.group(1)
-
-        casted_fields: dict[str, str] = {}
-        for entry in self._CAST_ENTRY.finditer(casts_body):
+        exposed: list[str] = []
+        for entry in self._CAST_ENTRY.finditer(block.group("body")):
             field = entry.group("field")
             cast = entry.group("cast")
-            casted_fields[field.lower()] = cast.lower()
-
-        phi_found_in_casts: dict[str, str] = {}
-        for field_name in casted_fields:
-            if self._PHI_FIELDS.search(field_name):
-                cast_type = casted_fields[field_name]
-                phi_found_in_casts[field_name] = cast_type
-
-        if not phi_found_in_casts:
+            if self._HIGH_SENSITIVITY.match(field) and not self._PROTECTED_CAST.search(cast):
+                accessor = re.compile(rf"\b(?:get|set){re.sub(r'(^|_)([a-z])', lambda m: m.group(2).upper(), field)}Attribute\s*\(", re.IGNORECASE)
+                if not accessor.search(content):
+                    exposed.append(field)
+        if not exposed:
             return []
+        return [self.create_finding(
+            title="High-sensitivity health fields need an at-rest protection review",
+            context=f"{file_path}:{','.join(exposed)}",
+            file=file_path,
+            line_start=content.count("\n", 0, block.start()) + 1,
+            description=f"Healthcare context is explicit and these high-sensitivity fields use no locally visible protected cast/accessor: {', '.join(exposed)}.",
+            why_it_matters="The scanner cannot see database TDE, tokenization, external vaults, or operational controls, so this requires verification rather than an automatic compliance conclusion.",
+            suggested_fix=self.fix_suggestion,
+            confidence=0.76,
+            tags=["laravel", "security", "health-data", "encryption-review"],
+            evidence_signals=["healthcare_context=true", f"sensitive_fields={','.join(exposed)}", "application_protection_signal=false", "compliance_verdict=false"],
+        )]
 
-        unencrypted = {
-            field: cast
-            for field, cast in phi_found_in_casts.items()
-            if not cast.startswith("encrypted")
-        }
-
-        if not unencrypted:
-            return []
-
-        field_list = ", ".join(unencrypted.keys())
-        model_match = re.search(r"class\s+(\w+)\s+extends\s+\S*Model\b", content)
-        model_name = model_match.group(1) if model_match else file_path.rsplit("/", 1)[-1].replace(".php", "")
-
-        return [
-            self.create_finding(
-                title="PHI field missing encryption cast",
-                context=f"{model_name}::casts [{field_list}]",
-                file=file_path,
-                line_start=1,
-                description=(
-                    f"Model `{model_name}` declares PHI-suggestive fields (`{field_list}`) "
-                    f"in `$casts` but uses `{list(unencrypted.values())[0]}` cast instead of "
-                    f"`encrypted`. PHI data should be encrypted at rest."
-                ),
-                why_it_matters=(
-                    "HIPAA requires encryption of protected health information at rest. "
-                    "Plaintext PHI in the database is a compliance violation."
-                ),
-                suggested_fix=self.fix_suggestion,
-                confidence=0.78,
-                tags=["laravel", "security", "hipaa", "phi", "encryption"],
-                evidence_signals=[
-                    f"phi_fields={','.join(unencrypted.keys())}",
-                    f"model={model_name}",
-                    "encrypted_at_rest=false",
-                ],
-            ),
-        ]
+    @staticmethod
+    def _healthcare_context(facts: Facts) -> bool:
+        context = getattr(facts, "project_context", None)
+        values = " ".join(str(getattr(context, key, "") or "").lower() for key in ("project_type", "project_business_context", "industry")) if context else ""
+        return any(token in values for token in ("clinic", "health", "medical", "patient", "hospital"))

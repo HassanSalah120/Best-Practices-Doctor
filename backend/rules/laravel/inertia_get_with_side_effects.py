@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import re
 
-from rules.laravel._inertia_helpers import read_method_source, is_inertia_project
+from rules.laravel._inertia_helpers import is_api_route, is_inertia_project, read_method_source, resolve_route_method
 from rules.base import Rule
 from schemas.facts import Facts, MethodInfo
 from schemas.finding import Category, Finding, Severity
@@ -121,12 +121,10 @@ class InertiaGetWithSideEffectsRule(Rule):
             if route.method.upper() != "GET":
                 continue
 
-            uri = (route.uri or "").lower()
-            route_file = (route.file_path or "").replace("\\", "/").lower()
-            if "api/" in uri or "api" in route_file:
+            if is_api_route(route):
                 continue
 
-            method = self._resolve_method(facts, route)
+            method = resolve_route_method(route, facts)
             if method is None:
                 continue
 
@@ -137,14 +135,6 @@ class InertiaGetWithSideEffectsRule(Rule):
             findings.extend(self._analyze_method(method, facts))
 
         return findings
-
-    def _resolve_method(self, facts: Facts, route) -> MethodInfo | None:
-        controller = route.controller or ""
-        action = route.action or "__invoke"
-        for m in facts.methods:
-            if m.name == action and m.class_name == controller:
-                return m
-        return None
 
     def _analyze_method(self, method: MethodInfo, facts: Facts) -> list[Finding]:
         file_path = method.file_path

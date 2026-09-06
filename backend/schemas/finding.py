@@ -97,6 +97,33 @@ class Finding(BaseModel):
         content = f"{self.rule_id}:{self.file}:{self.context or self.title}"
         return hashlib.sha1(content.encode()).hexdigest()[:12]
 
+    def semantic_key(self) -> str:
+        """
+        Return a relocation-tolerant identity when the rule supplied a symbol
+        or other meaningful context.  The ordinary fingerprint intentionally
+        remains path-sensitive for exact deduplication; this key is only used
+        as a unique fallback by baseline comparison.
+        """
+        rule_id = str(self.rule_id or "").strip()
+        if not rule_id:
+            return ""
+        metadata = self.metadata if isinstance(self.metadata, dict) else {}
+        anchors = [
+            str(self.context or "").strip(),
+            str(metadata.get("symbol") or "").strip(),
+            str(metadata.get("method") or "").strip(),
+            str(metadata.get("class") or "").strip(),
+            str(metadata.get("route") or "").strip(),
+            str(metadata.get("component") or "").strip(),
+            str(metadata.get("selector") or "").strip(),
+            ",".join(sorted(str(item).strip() for item in (self.related_methods or []) if str(item).strip())),
+        ]
+        anchor = "|".join(item for item in anchors if item)
+        if not anchor:
+            return ""
+        content = f"{rule_id}:{anchor}"
+        return hashlib.sha1(content.encode("utf-8", errors="ignore")).hexdigest()[:16]
+
     def model_post_init(self, __context) -> None:
         """Auto-generate ID and fingerprint if not set."""
         if not self.fingerprint:

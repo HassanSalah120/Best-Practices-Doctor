@@ -407,6 +407,7 @@ $apiKey = 'sk-live-1234567890abcdefghijklmnopqrstuvwxyz';
     assert len(findings) == 1
     assert findings[0].rule_id == "hardcoded-secrets"
     assert findings[0].confidence >= 0.9
+    assert "1234567890abcdefghijklmnopqrstuvwxyz" not in findings[0].model_dump_json()
 
 
 def test_hardcoded_secrets_skips_example_token_strings():

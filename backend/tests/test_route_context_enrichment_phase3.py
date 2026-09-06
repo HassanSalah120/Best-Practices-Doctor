@@ -67,6 +67,24 @@ Route::group(['middleware' => ['auth:sanctum', 'can:update,patient'], 'prefix' =
     assert "can:update,patient" in route.middleware
 
 
+def test_phase3_route_context_does_not_turn_config_key_into_uri_prefix(tmp_path: Path):
+    routes_dir = tmp_path / "routes"
+    routes_dir.mkdir(parents=True, exist_ok=True)
+    (routes_dir / "web.php").write_text(
+        """<?php
+Route::prefix(config('app.route_prefix', 'imposter'))->group(function () {
+    Route::get('/play', [PortalController::class, 'index']);
+});
+""",
+        encoding="utf-8",
+    )
+
+    facts = _build_facts(tmp_path)
+    route = next(route for route in facts.routes if route.action == "index")
+    assert route.uri == "/play"
+    assert "app.route_prefix" not in route.uri
+
+
 def test_phase3_missing_auth_rule_uses_enriched_route_context(tmp_path: Path):
     routes_dir = tmp_path / "routes"
     routes_dir.mkdir(parents=True, exist_ok=True)

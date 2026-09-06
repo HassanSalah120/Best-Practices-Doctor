@@ -159,7 +159,7 @@ class HardcodedSecretsRule(Rule):
     group = 'Sensitive Data'
     applies_to = ['global']
     references = ['OWASP A02:2021 - Cryptographic Failures', 'CWE-798']
-    related_rules = []
+    related_rules = ["plain-text-sensitive-config"]
     false_positive_notes = ''
     detection_type = 'regex'
     analysis_cost = 'low'
@@ -302,11 +302,12 @@ class HardcodedSecretsRule(Rule):
                 findings.append(
                     self.create_finding(
                         title="Hardcoded secret detected",
-                        context=matched[:80],
+                        context=f"{key_name or 'sensitive-value'}:hardcoded-secret",
                         file=file_path,
                         line_start=i,
                         description=(
-                            f"Detected a hardcoded secret pattern: `{matched[:50]}...`. "
+                            f"Detected a hardcoded value assigned to sensitive key `{key_name or 'unknown'}`. "
+                            "The value is intentionally redacted from analyzer output. "
                             "Hardcoding secrets in source code is a security risk as they can be "
                             "committed to version control and exposed in logs or error traces."
                         ),
@@ -333,6 +334,11 @@ class HardcodedSecretsRule(Rule):
                         ),
                         confidence=confidence,
                         tags=["security", "secrets", "credentials", "owasp-a2"],
+                        evidence_signals=[
+                            "hardcoded_secret_assignment=true",
+                            f"secret_key={key_name or 'unknown'}",
+                            "secret_value_redacted=true",
+                        ],
                     ),
                 )
                 break  # One finding per line is enough

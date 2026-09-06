@@ -70,6 +70,44 @@ def test_api_resource_usage_positive_and_negative():
     assert not rule.analyze_regex("app/Http/Controllers/Api/UserController.php", neg, facts)
 
 
+def test_api_resource_usage_disambiguates_same_named_controllers_by_fqcn():
+    rule = ApiResourceUsageRule(RuleConfig())
+    api_file = "modules/Api/UserController.php"
+    web_file = "modules/Web/UserController.php"
+    api_controller = ClassInfo(
+        name="UserController",
+        fqcn="Modules\\Api\\UserController",
+        file_path=api_file,
+        file_hash="api",
+    )
+    web_controller = ClassInfo(
+        name="UserController",
+        fqcn="Modules\\Web\\UserController",
+        file_path=web_file,
+        file_hash="web",
+    )
+    facts = Facts(
+        project_path="x",
+        classes=[api_controller, web_controller],
+        controllers=[api_controller, web_controller],
+        routes=[
+            RouteInfo(
+                method="GET",
+                uri="/api/users",
+                controller="Modules\\Api\\UserController",
+                action="index",
+                middleware=["api"],
+                file_path="modules/Api/routes.php",
+                line_number=4,
+            ),
+        ],
+    )
+    content = "class UserController { public function index(){ return ['data' => User::query()->paginate()]; } }"
+
+    assert rule.analyze_regex(web_file, content, facts) == []
+    assert len(rule.analyze_regex(api_file, content, facts)) == 1
+
+
 def test_missing_throttle_on_auth_api_routes_positive_and_negative():
     rule = MissingThrottleOnAuthApiRoutesRule(RuleConfig())
     facts = Facts(project_path="x")

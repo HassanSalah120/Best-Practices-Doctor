@@ -7,6 +7,7 @@ import re
 from pathlib import Path
 
 from core.path_utils import normalize_rel_path
+from core.source_store import read_text_cached
 from rules.base import Rule
 from schemas.facts import Facts, ReactComponentInfo
 from schemas.finding import Category, Finding, Severity
@@ -205,10 +206,7 @@ class InlineLogicRule(Rule):
         if not rel_path:
             return ""
         root = Path(str(getattr(facts, "project_path", "") or "."))
-        try:
-            return (root / rel_path).read_text(encoding="utf-8", errors="replace")
-        except Exception:
-            return ""
+        return read_text_cached(root / rel_path)
 
     def _is_composed_shell(self, component: ReactComponentInfo, facts: Facts) -> bool:
         path = str(component.file_path or "").replace("\\", "/").lower()

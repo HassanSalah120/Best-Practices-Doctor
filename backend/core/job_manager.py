@@ -5,6 +5,7 @@ Manages scan jobs with proper cancellation tokens and streaming updates.
 import asyncio
 import contextlib
 import uuid
+from collections import deque
 from collections.abc import AsyncGenerator, Callable, Coroutine
 from datetime import datetime
 from typing import Any
@@ -45,12 +46,14 @@ class JobManager:
     - Job state persistence
     """
 
-    def __init__(self):
+    def __init__(self, max_retained_jobs: int = 32):
         self._jobs: dict[str, ScanJob] = {}
         self._tokens: dict[str, CancellationToken] = {}
         self._reports: dict[str, ScanReport] = {}
         self._tasks: dict[str, asyncio.Task] = {}
         self._subscribers: dict[str, list[asyncio.Queue]] = {}
+        self._terminal_order: deque[str] = deque()
+        self._max_retained_jobs = max(1, int(max_retained_jobs))
 
     def create_job(self, project_path: str) -> tuple[str, CancellationToken]:
         """Create a new scan job and return (job_id, cancellation_token)."""
@@ -115,13 +118,16 @@ class JobManager:
                 job.status = ScanStatus.CANCELLED
                 job.completed_at = datetime.now()
             except Exception as e:
-                import traceback
-                traceback.print_exc()
+                import logging
+                logging.getLogger(__name__).exception("Scan job %s failed", job_id)
                 job.status = ScanStatus.FAILED
-                job.error = str(e)
+                job.error = str(e)[:1_000]
                 job.completed_at = datetime.now()
             finally:
                 await self._notify_subscribers(job_id)
+                self._tasks.pop(job_id, None)
+                self._tokens.pop(job_id, None)
+                self._remember_terminal_job(job_id)
 
         task = asyncio.create_task(run_scan())
         self._tasks[job_id] = task
@@ -232,6 +238,14 @@ class JobManager:
         self._reports.pop(job_id, None)
         self._tasks.pop(job_id, None)
         self._subscribers.pop(job_id, None)
+        self._terminal_order = deque(item for item in self._terminal_order if item != job_id)
+
+    def _remember_terminal_job(self, job_id: str) -> None:
+        self._terminal_order = deque(item for item in self._terminal_order if item != job_id)
+        self._terminal_order.append(job_id)
+        while len(self._terminal_order) > self._max_retained_jobs:
+            stale_job_id = self._terminal_order.popleft()
+            self.cleanup_job(stale_job_id)
 
 
 # Global instance

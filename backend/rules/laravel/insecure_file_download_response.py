@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import re
 
+from core.source_scopes import shares_function_scope
 from rules.base import Rule
 from schemas.facts import Facts
 from schemas.finding import Category, Finding, FindingClassification, Severity
@@ -131,7 +132,10 @@ class InsecureFileDownloadResponseRule(Rule):
                 ]
             return []
 
-        request_vars = {str(match.group("var") or "").strip() for match in self._REQUEST_ASSIGN.finditer(text)}
+        request_vars = {
+            str(match.group("var") or "").strip(): match.start()
+            for match in self._REQUEST_ASSIGN.finditer(text)
+        }
         if not request_vars:
             return []
 
@@ -139,6 +143,13 @@ class InsecureFileDownloadResponseRule(Rule):
         for sink in self._DOWNLOAD_VAR.finditer(text):
             var_name = str(sink.group("var") or "").strip()
             if not var_name or var_name not in request_vars:
+                continue
+            if not shares_function_scope(
+                text,
+                request_vars[var_name],
+                sink.start(),
+                language="php",
+            ):
                 continue
             window = self._window(text, sink.start(), before=28, after=14).lower()
             has_path_guard = any(sig in window for sig in self._PATH_SAFETY_SIGNALS)

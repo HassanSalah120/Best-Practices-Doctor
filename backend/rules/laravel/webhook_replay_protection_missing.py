@@ -8,7 +8,9 @@ from __future__ import annotations
 
 import re
 
+from core.semantic_tokens import contains_concept
 from rules.base import Rule
+from rules.laravel._inertia_helpers import resolve_route_method
 from schemas.facts import Facts, MethodInfo, RouteInfo
 from schemas.finding import Category, Finding, FindingClassification, Severity
 from schemas.metrics import MethodMetrics
@@ -23,9 +25,10 @@ class WebhookReplayProtectionMissingRule(Rule):
     default_classification = FindingClassification.RISK
     type = "ast"
 
-    _WEBHOOK_TOKENS = ("webhook", "callback", "stripe", "twilio", "paymob")
+    _WEBHOOK_TOKENS = ("webhook", "stripe", "twilio", "paymob")
     _SIGNATURE_SIGNALS = ("validatesignature", "verifysignature", "hmac", "constructevent")
-    _REPLAY_SIGNALS = ("timestamp", "nonce", "replay", "cache::add(", "isrecent", "withinwindow")
+    _REPLAY_SIGNALS = ("timestamp", "nonce", "replay", "cache::add(", "isrecent", "withinwindow", "constructevent", "event_id", "eventid", "firstorcreate", "updateorcreate")
+    _MUTATION_SIGNALS = ("create(", "update(", "delete(", "save(", "insert(", "dispatch(", "sync(")
     _REPLAY_MIDDLEWARE_TOKENS = (
         "webhook_replay_guard",
         "webhook.replay.guard",
@@ -56,31 +59,35 @@ class WebhookReplayProtectionMissingRule(Rule):
         metrics: dict[str, MethodMetrics] | None = None,
     ) -> list[Finding]:
         findings: list[Finding] = []
+        if bool(self.get_threshold("require_external_integrations_capability", False)) and not self._capability_enabled(
+            facts,
+            "external_integrations_heavy",
+        ):
+            return findings
         min_confidence = float(self.get_threshold("min_confidence", 0.0) or 0.0)
-        require_integrations = bool(self.get_threshold("require_external_integrations_capability", False))
-        if require_integrations and not self._capability_enabled(facts, "external_integrations_heavy"):
-            return []
-
         for route in facts.routes or []:
             if not self._looks_like_webhook(route):
                 continue
-            method = self._resolve_method(route, facts.methods or [])
+            method = resolve_route_method(route, facts)
             if method is None:
                 continue
             if not self._has_signature_validation(method):
                 continue
             if self._has_replay_guard(method, route.middleware or []):
                 continue
+            calls = [str(call or "").lower() for call in (method.call_sites or [])]
+            if not any(any(signal in call for signal in self._MUTATION_SIGNALS) for call in calls):
+                continue
             confidence = 0.84
             if confidence + 1e-9 < min_confidence:
                 continue
             findings.append(
                 self.create_finding(
-                    title="Webhook handler missing explicit replay protection",
+                    title="State-changing webhook needs replay-protection review",
                     context=f"{route.method.upper()} {route.uri}",
                     file=route.file_path or method.file_path,
                     line_start=int(route.line_number or method.line_start or 1),
-                    description="Webhook signature checks exist, but no timestamp/nonce replay-window checks were detected.",
+                    description="A state-changing webhook has a visible signature check, but no visible provider tolerance, event-ID deduplication, timestamp, or nonce signal.",
                     why_it_matters="Signed payloads can still be replayed if freshness/nonces are not enforced.",
                     suggested_fix=(
                         "Validate provider timestamp tolerance and enforce nonce/event-id deduplication "
@@ -89,7 +96,7 @@ class WebhookReplayProtectionMissingRule(Rule):
                     related_methods=[method.method_fqn],
                     confidence=confidence,
                     tags=["laravel", "security", "webhook", "replay"],
-                    evidence_signals=["signature_validation=true", "replay_guard=false"],
+                    evidence_signals=["signature_validation=true", "state_change=true", "replay_guard=false"],
                 ),
             )
         return findings
@@ -106,23 +113,9 @@ class WebhookReplayProtectionMissingRule(Rule):
                 str(route.action or "").lower(),
             ],
         )
-        return any(token in payload for token in self._WEBHOOK_TOKENS)
-
-    def _resolve_method(self, route: RouteInfo, methods: list[MethodInfo]) -> MethodInfo | None:
-        target_action = str(route.action or "").strip()
-        if "@" in target_action:
-            target_action = target_action.rsplit("@", 1)[-1]
-        target_action_low = target_action.lower()
-        target_controller = str(route.controller or "").strip().split("\\")[-1].replace("Controller", "").lower()
-        for method in methods:
-            if str(method.name or "").lower() != target_action_low:
-                continue
-            class_name = str(method.class_name or "").replace("Controller", "").lower()
-            class_fqcn = str(method.class_fqcn or "").replace("Controller", "").lower()
-            if target_controller and target_controller not in class_name and target_controller not in class_fqcn:
-                continue
-            return method
-        return None
+        if contains_concept(payload, ("webhook",)):
+            return True
+        return contains_concept(payload, (token for token in self._WEBHOOK_TOKENS if token != "webhook")) and contains_concept(payload, ("event", "notification", "hook"))
 
     def _has_signature_validation(self, method: MethodInfo) -> bool:
         calls = [str(c or "").lower() for c in (method.call_sites or [])]

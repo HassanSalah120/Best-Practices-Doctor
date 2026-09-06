@@ -123,7 +123,6 @@ from .realtime_advisory import (
 )
 from .registration_missing_registered_event import RegistrationMissingRegisteredEventRule
 from .repository_suggestion import RepositorySuggestionRule
-from .sanctum_token_scope_missing import SanctumTokenScopeMissingRule
 # Inventory/dataflow rules
 from .missing_inventory_lock_on_decrement import MissingInventoryLockOnDecrementRule
 from .negative_stock_not_guarded import NegativeStockNotGuardedRule

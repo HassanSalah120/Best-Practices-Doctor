@@ -9,7 +9,7 @@ import os
 import pkgutil
 import re
 from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from dataclasses import dataclass, field
 from datetime import date
 from importlib import import_module
@@ -24,10 +24,14 @@ from core.context_profiles import (
 )
 from core.path_utils import normalize_rel_path
 from core.ruleset import RuleConfig, Ruleset
-from core.source_store import SourceFileStore, normalize_extensions
+from core.source_store import SourceFileStore, normalize_extensions, read_text_cached
 from rules.base import Rule, RuleResult
 
-from core.rule_registry import ALL_RULES, WRAPPED_INTERNAL_RULES
+from core.rule_registry import (
+    ALL_RULES,
+    DISCOVERED_RULES as SHARED_DISCOVERED_RULES,
+    WRAPPED_INTERNAL_RULES,
+)
 
 
 from schemas.facts import Facts
@@ -215,7 +219,10 @@ def _validate_rule_registry(registry: dict[str, type[Rule]]) -> None:
             raise ValueError(f"Rule class {rule_cls.__name__} has invalid default severity")
 
 
-DISCOVERED_RULES: dict[str, type[Rule]] = discover_rules()
+# `core.rule_registry` performs the package walk once at import time. Reuse
+# that immutable snapshot here instead of importing every rule module a second
+# time for every analyzer process.
+DISCOVERED_RULES: dict[str, type[Rule]] = dict(SHARED_DISCOVERED_RULES)
 REGISTERED_RULES: dict[str, type[Rule]] = build_rule_registry(ALL_RULES, DISCOVERED_RULES)
 RUNTIME_RULES: dict[str, type[Rule]] = dict(ALL_RULES)
 UNACCOUNTED_DISCOVERED_RULE_IDS: list[str] = get_unaccounted_discovered_rule_ids(
@@ -241,6 +248,7 @@ class RuleEngine:
     def __init__(self, ruleset: Ruleset, selected_rules: list[str] | None = None):
         self.ruleset = ruleset
         self.rules: list[Rule] = []
+        self._load_failures: dict[str, str] = {}
         self.selected_rules = (
             {resolve_rule_alias(rule_id) for rule_id in selected_rules}
             if selected_rules
@@ -272,6 +280,7 @@ class RuleEngine:
                     logger.debug(f"Loaded rule: {rule_id}")
                 except Exception as e:
                     logger.warning(f"Failed to load rule {rule_id}: {e}")
+                    self._load_failures[rule_id] = str(e)[:240]
 
     def _resolve_rule_config(self, rule_id: str) -> RuleConfig:
         """Resolve config by canonical id with legacy alias fallback."""
@@ -295,7 +304,7 @@ class RuleEngine:
         cancellation_check: Callable[[], bool] | None = None,
         differential_mode: bool = False,
         changed_files: set[str] | list[str] | tuple[str, ...] | None = None,
-        progress_callback: Callable[[float, int, int], None] | None = None,
+        progress_callback: Callable[..., None] | None = None,
     ) -> EngineResult:
         """
         Execute all applicable rules against the codebase facts.
@@ -309,9 +318,18 @@ class RuleEngine:
         Returns:
             EngineResult with all findings and execution metadata
         """
+        import inspect
+        import threading
         import time
 
         result = EngineResult()
+        for rule_id, error in sorted(self._load_failures.items()):
+            result.rule_results[rule_id] = RuleResult(
+                rule_id=rule_id,
+                skipped=True,
+                skip_reason=f"Error: {error}",
+            )
+        result.rules_skipped = len(self._load_failures)
         start = time.perf_counter()
         self._apply_context_calibration(facts)
 
@@ -351,15 +369,84 @@ class RuleEngine:
         phase_timings: dict[str, float] = {}
         regex_rule_file_pairs = 0
         ast_rule_file_pairs = 0
+        regex_file_errors = 0
+        ast_file_errors = 0
+        call_once_rule_errors = 0
+        rule_setup_errors = 0
+        rules_with_errors: set[str] = set()
+        file_error_samples: list[dict[str, str]] = []
+        for rule_id, error in sorted(self._load_failures.items()):
+            rules_with_errors.add(rule_id)
+            if len(file_error_samples) < 20:
+                file_error_samples.append(
+                    {
+                        "phase": "rule_load",
+                        "rule_id": rule_id,
+                        "file": "<project>",
+                        "error": error,
+                    },
+                )
+
+        active_rule_started: dict[str, float] = {}
+        active_rule_lock = threading.Lock()
 
         def _run_call_once_rule(rule: Rule) -> tuple[str, RuleResult]:
             """Execute a single analyze()-based rule and return (rule_id, result)."""
-            rule_result = rule.run(facts, project_type, metrics)
-            return (rule.id, rule_result)
+            with active_rule_lock:
+                active_rule_started[rule.id] = time.perf_counter()
+            try:
+                rule_result = rule.run(facts, project_type, metrics)
+                return (rule.id, rule_result)
+            finally:
+                with active_rule_lock:
+                    active_rule_started.pop(rule.id, None)
 
         max_workers = min(8, len(call_once_rules)) if call_once_rules else 1
         total_rules = len(call_once_rules) + len(file_based_ast_rules) + len(regex_scan_rules)
         rules_completed = 0
+        callback_supports_detail = False
+        if progress_callback is not None:
+            with contextlib.suppress(TypeError, ValueError):
+                callback_signature = inspect.signature(progress_callback)
+                positional = [
+                    parameter
+                    for parameter in callback_signature.parameters.values()
+                    if parameter.kind
+                    in {
+                        inspect.Parameter.POSITIONAL_ONLY,
+                        inspect.Parameter.POSITIONAL_OR_KEYWORD,
+                    }
+                ]
+                callback_supports_detail = (
+                    len(positional) >= 4
+                    or any(
+                        parameter.kind == inspect.Parameter.VAR_POSITIONAL
+                        for parameter in callback_signature.parameters.values()
+                    )
+                )
+
+        def _emit_progress(detail: str | None = None) -> None:
+            if progress_callback is None or total_rules <= 0:
+                return
+            args = (
+                rules_completed / total_rules,
+                rules_completed,
+                total_rules,
+            )
+            if callback_supports_detail:
+                progress_callback(*args, detail)
+            else:
+                progress_callback(*args)
+
+        def _active_rule_detail() -> str | None:
+            with active_rule_lock:
+                active = list(active_rule_started.items())
+            if not active:
+                return None
+            rule_id, started_at = min(active, key=lambda item: item[1])
+            elapsed = max(0, int(time.perf_counter() - started_at))
+            concurrent_suffix = f" | {len(active)} active" if len(active) > 1 else ""
+            return f"{rule_id} | {elapsed}s{concurrent_suffix}"
 
         call_once_start = time.perf_counter()
         if call_once_rules:
@@ -369,37 +456,79 @@ class RuleEngine:
                     for rule in call_once_rules
                 }
 
-                # Collect results as they complete
-                for future in as_completed(future_to_rule):
+                pending = set(future_to_rule)
+                last_heartbeat = 0.0
+                while pending:
+                    completed, pending = wait(
+                        pending,
+                        timeout=1.0,
+                        return_when=FIRST_COMPLETED,
+                    )
+
                     # Check for cancellation
                     if cancellation_check and cancellation_check():
                         logger.info("Rule engine cancelled")
                         executor.shutdown(wait=False, cancel_futures=True)
                         break
 
-                    try:
-                        rule_id, rule_result = future.result()
-                        result.rule_results[rule_id] = rule_result
+                    now = time.perf_counter()
+                    if not completed:
+                        if now - last_heartbeat >= 1.0:
+                            _emit_progress(_active_rule_detail())
+                            last_heartbeat = now
+                        continue
 
-                        if rule_result.skipped:
-                            result.rules_skipped += 1
-                            logger.debug(f"Skipped rule {rule_id}: {rule_result.skip_reason}")
-                        else:
-                            result.rules_run += 1
-                            result.findings.extend(rule_result.findings)
-                            logger.debug(
-                                f"Rule {rule_id}: {len(rule_result.findings)} findings "
-                                f"({rule_result.execution_time_ms:.1f}ms)",
+                    for future in completed:
+                        try:
+                            rule_id, rule_result = future.result()
+                            result.rule_results[rule_id] = rule_result
+
+                            if rule_result.skipped:
+                                result.rules_skipped += 1
+                                if str(rule_result.skip_reason or "").startswith("Error:"):
+                                    call_once_rule_errors += 1
+                                    rules_with_errors.add(rule_id)
+                                    if len(file_error_samples) < 20:
+                                        file_error_samples.append(
+                                            {
+                                                "phase": "call_once",
+                                                "rule_id": rule_id,
+                                                "file": "<project>",
+                                                "error": str(rule_result.skip_reason)[len("Error:") :].strip()[:240],
+                                            },
+                                        )
+                                logger.debug(f"Skipped rule {rule_id}: {rule_result.skip_reason}")
+                            else:
+                                result.rules_run += 1
+                                result.findings.extend(rule_result.findings)
+                                logger.debug(
+                                    f"Rule {rule_id}: {len(rule_result.findings)} findings "
+                                    f"({rule_result.execution_time_ms:.1f}ms)",
+                                )
+                        except Exception as e:
+                            rule = future_to_rule[future]
+                            call_once_rule_errors += 1
+                            rules_with_errors.add(rule.id)
+                            if len(file_error_samples) < 20:
+                                file_error_samples.append(
+                                    {
+                                        "phase": "call_once",
+                                        "rule_id": rule.id,
+                                        "file": "<project>",
+                                        "error": str(e)[:240],
+                                    },
+                                )
+                            logger.warning(f"Rule {rule.id} failed: {e}")
+                            result.rule_results[rule.id] = RuleResult(
+                                rule_id=rule.id,
+                                skipped=True,
+                                skip_reason=f"Error: {str(e)[:240]}",
                             )
-                    except Exception as e:
-                        rule = future_to_rule[future]
-                        logger.warning(f"Rule {rule.id} failed: {e}")
-                        result.rules_skipped += 1
+                            result.rules_skipped += 1
 
-                    # Update progress
-                    rules_completed += 1
-                    if progress_callback and total_rules > 0:
-                        progress_callback(rules_completed / total_rules, rules_completed, total_rules)
+                        rules_completed += 1
+                        _emit_progress(_active_rule_detail())
+                    last_heartbeat = now
         phase_timings["call_once_rules_ms"] = round((time.perf_counter() - call_once_start) * 1000.0, 3)
 
         # Regex rules plus supplemental regex passes are lightweight and run directly on file contents.
@@ -410,6 +539,7 @@ class RuleEngine:
                 if cancellation_check and cancellation_check():
                     logger.info("Rule engine cancelled")
                     break
+                _emit_progress(f"{rule.id} | starting")
 
                 existing_rr = result.rule_results.get(rule.id)
                 rr = existing_rr or RuleResult(rule_id=rule.id)
@@ -420,8 +550,7 @@ class RuleEngine:
                         result.rule_results[rule.id] = rr
                         result.rules_skipped += 1
                     rules_completed += 1
-                    if progress_callback and total_rules > 0:
-                        progress_callback(rules_completed / total_rules, rules_completed, total_rules)
+                    _emit_progress()
                     continue
 
                 t0 = _time.perf_counter()
@@ -436,12 +565,51 @@ class RuleEngine:
                         include_tests=bool(getattr(rule, "include_test_files", False)),
                     )
                     regex_rule_file_pairs += len(scan_paths)
-                    for rel_path in scan_paths:
+                    file_heartbeat = _time.perf_counter()
+                    for file_index, rel_path in enumerate(scan_paths, start=1):
+                        if cancellation_check and cancellation_check():
+                            break
+                        now = _time.perf_counter()
+                        if now - file_heartbeat >= 1.0:
+                            _emit_progress(
+                                f"{rule.id} | file {file_index}/{len(scan_paths)}",
+                            )
+                            file_heartbeat = now
                         content = source_store.read(rel_path)
                         if not content:
                             continue
-                        findings.extend(rule.analyze_regex(rel_path, content, facts, metrics))
+                        try:
+                            findings.extend(rule.analyze_regex(rel_path, content, facts, metrics))
+                        except Exception as file_exc:
+                            regex_file_errors += 1
+                            rules_with_errors.add(rule.id)
+                            if len(file_error_samples) < 20:
+                                file_error_samples.append(
+                                    {
+                                        "phase": "regex",
+                                        "rule_id": rule.id,
+                                        "file": rel_path,
+                                        "error": str(file_exc)[:240],
+                                    },
+                                )
+                            logger.debug(
+                                "Regex rule %s failed for %s: %s",
+                                rule.id,
+                                rel_path,
+                                file_exc,
+                            )
                 except Exception as e:
+                    rule_setup_errors += 1
+                    rules_with_errors.add(rule.id)
+                    if len(file_error_samples) < 20:
+                        file_error_samples.append(
+                            {
+                                "phase": "regex_setup",
+                                "rule_id": rule.id,
+                                "file": "<project>",
+                                "error": str(e)[:240],
+                            },
+                        )
                     if existing_rr is None:
                         rr.skipped = True
                         rr.skip_reason = f"Error: {str(e)}"
@@ -469,8 +637,7 @@ class RuleEngine:
 
                 # Update progress after each regex rule
                 rules_completed += 1
-                if progress_callback and total_rules > 0:
-                    progress_callback(rules_completed / total_rules, rules_completed, total_rules)
+                _emit_progress()
         phase_timings["regex_rules_ms"] = round((time.perf_counter() - regex_start) * 1000.0, 3)
 
         # File-based AST rules (analyze_ast) - run on each file
@@ -481,6 +648,7 @@ class RuleEngine:
                 if cancellation_check and cancellation_check():
                     logger.info("Rule engine cancelled")
                     break
+                _emit_progress(f"{rule.id} | starting")
 
                 rr = RuleResult(rule_id=rule.id)
                 if not rule.is_applicable(facts, project_type):
@@ -489,8 +657,7 @@ class RuleEngine:
                     result.rule_results[rule.id] = rr
                     result.rules_skipped += 1
                     rules_completed += 1
-                    if progress_callback and total_rules > 0:
-                        progress_callback(rules_completed / total_rules, rules_completed, total_rules)
+                    _emit_progress()
                     continue
 
                 t0 = _time_ast.perf_counter()
@@ -502,13 +669,52 @@ class RuleEngine:
                     )
                     scan_paths = source_store.paths_for_extensions(allowed_exts)
                     ast_rule_file_pairs += len(scan_paths)
-                    for rel_path in scan_paths:
+                    file_heartbeat = _time_ast.perf_counter()
+                    for file_index, rel_path in enumerate(scan_paths, start=1):
+                        if cancellation_check and cancellation_check():
+                            break
+                        now = _time_ast.perf_counter()
+                        if now - file_heartbeat >= 1.0:
+                            _emit_progress(
+                                f"{rule.id} | file {file_index}/{len(scan_paths)}",
+                            )
+                            file_heartbeat = now
                         content = source_store.read(rel_path)
                         if not content:
                             continue
-                        findings.extend(rule.analyze_ast(rel_path, content, facts, metrics))
+                        try:
+                            findings.extend(rule.analyze_ast(rel_path, content, facts, metrics))
+                        except Exception as file_exc:
+                            ast_file_errors += 1
+                            rules_with_errors.add(rule.id)
+                            if len(file_error_samples) < 20:
+                                file_error_samples.append(
+                                    {
+                                        "phase": "ast",
+                                        "rule_id": rule.id,
+                                        "file": rel_path,
+                                        "error": str(file_exc)[:240],
+                                    },
+                                )
+                            logger.debug(
+                                "AST rule %s failed for %s: %s",
+                                rule.id,
+                                rel_path,
+                                file_exc,
+                            )
                     rr.findings = findings
                 except Exception as e:
+                    rule_setup_errors += 1
+                    rules_with_errors.add(rule.id)
+                    if len(file_error_samples) < 20:
+                        file_error_samples.append(
+                            {
+                                "phase": "ast_setup",
+                                "rule_id": rule.id,
+                                "file": "<project>",
+                                "error": str(e)[:240],
+                            },
+                        )
                     rr.skipped = True
                     rr.skip_reason = f"Error: {str(e)}"
                 finally:
@@ -528,8 +734,7 @@ class RuleEngine:
 
                 # Update progress after each AST rule
                 rules_completed += 1
-                if progress_callback and total_rules > 0:
-                    progress_callback(rules_completed / total_rules, rules_completed, total_rules)
+                _emit_progress()
         phase_timings["ast_rules_ms"] = round((time.perf_counter() - ast_start) * 1000.0, 3)
 
         before_conf = len(result.findings)
@@ -540,9 +745,16 @@ class RuleEngine:
         result.findings = self._apply_suppressions(result.findings, facts)
         result.suppressed_count = max(0, before_suppression - len(result.findings))
 
+        before_exact = len(result.findings)
+        result.findings = self._apply_exact_dedupe(result.findings)
+        deduped_exact_count = max(0, before_exact - len(result.findings))
+
         before_overlap = len(result.findings)
         result.findings = self._apply_overlap_dedupe(result.findings)
-        result.deduped_overlap_count = max(0, before_overlap - len(result.findings))
+        result.deduped_overlap_count = deduped_exact_count + max(
+            0,
+            before_overlap - len(result.findings),
+        )
 
         mode = differential_mode or (os.environ.get("BPD_DIFFERENTIAL_MODE", "").strip() == "1")
         if mode:
@@ -571,6 +783,14 @@ class RuleEngine:
             "source_store": source_store.stats(),
             "regex_rule_file_pairs": regex_rule_file_pairs,
             "ast_rule_file_pairs": ast_rule_file_pairs,
+            "regex_file_errors": regex_file_errors,
+            "ast_file_errors": ast_file_errors,
+            "call_once_rule_errors": call_once_rule_errors,
+            "rule_load_errors": len(self._load_failures),
+            "rule_setup_errors": rule_setup_errors,
+            "rules_with_errors": sorted(rules_with_errors),
+            "file_error_samples": file_error_samples,
+            "deduped_exact_findings": deduped_exact_count,
             "slowest_rules": slowest_rules,
         }
 
@@ -978,6 +1198,27 @@ class RuleEngine:
             out.append(primary)
         return out
 
+    def _apply_exact_dedupe(self, findings: list[Finding]) -> list[Finding]:
+        """Collapse duplicate emissions from combined AST/regex rule passes."""
+        selected: dict[tuple[str, str, int, int, str, str], Finding] = {}
+        order: list[tuple[str, str, int, int, str, str]] = []
+        for finding in findings:
+            key = (
+                str(getattr(finding, "rule_id", "") or ""),
+                normalize_rel_path(str(getattr(finding, "file", "") or "")).lower(),
+                int(getattr(finding, "line_start", 0) or 0),
+                int(getattr(finding, "line_end", 0) or 0),
+                str(getattr(finding, "context", "") or "").strip(),
+                str(getattr(finding, "title", "") or "").strip(),
+            )
+            existing = selected.get(key)
+            if existing is None:
+                selected[key] = finding
+                order.append(key)
+            elif self._overlap_sort_key(finding) > self._overlap_sort_key(existing):
+                selected[key] = finding
+        return [selected[key] for key in order]
+
     def _overlap_sort_key(self, finding: Finding) -> tuple[int, int, int, float, int]:
         metadata = getattr(finding, "metadata", {}) or {}
         overlap_rank = int(metadata.get("overlap_rank", 0) or 0)
@@ -1018,9 +1259,11 @@ class RuleEngine:
         else:
             try:
                 p = (root / rel).resolve()
-                lines = p.read_text(encoding="utf-8", errors="replace").splitlines()
-            except Exception:
+                p.relative_to(root)
+            except ValueError:
                 lines = []
+            else:
+                lines = read_text_cached(p).splitlines()
             cache[rel] = lines
 
         if not lines:
@@ -1089,11 +1332,9 @@ class RuleEngine:
 
             env_file = os.environ.get("BPD_CHANGED_FILES_FILE", "").strip()
             if env_file:
-                try:
-                    txt = Path(env_file).read_text(encoding="utf-8", errors="replace")
+                txt = read_text_cached(env_file)
+                if txt:
                     src.extend(re.split(r"[\r\n]+", txt))
-                except Exception:
-                    pass
 
         out: set[str] = set()
         for p in src:

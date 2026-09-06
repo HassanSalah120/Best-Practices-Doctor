@@ -69,7 +69,10 @@ function Get-LatestDiscoveryFile() {
 
 function Get-RunIdFromTauriLogs([string]$LogPath, [datetime]$StartTime, [int]$MaxWaitSeconds = 15) {
     $deadline = (Get-Date).AddSeconds($MaxWaitSeconds)
-    $rx = [regex]"bpd-discovery-([0-9a-fA-F-]{36})\\.json"
+    # Match the literal discovery-file suffix.  A doubled backslash here
+    # searches for a backslash character and silently prevents run-id
+    # discovery, which makes the launcher select an unrelated stale file.
+    $rx = [regex]"bpd-discovery-([0-9a-fA-F-]{36})\.json"
     while ((Get-Date) -lt $deadline) {
         try {
             if (Test-Path $LogPath) {
@@ -137,31 +140,6 @@ function Test-BackendHealth([string]$Url) {
         return $response.status -eq "ok"
     } catch {
         return $false
-    }
-}
-
-function Extract-BackendFromLogs([string]$LogPath) {
-    try {
-        if (-not (Test-Path $LogPath)) { return $null }
-        $content = Get-Content -Path $LogPath -Raw -ErrorAction SilentlyContinue
-        if (-not $content) { return $null }
-        
-        # Look for Python fallback backend info
-        if ($content -match "Backend info loaded \(python fallback\): Port (\d+), Token found") {
-            $port = $matches[1]
-            # Look for token in the same area
-            if ($content -match "Uvicorn running on http://127\.0\.0\.1:(\d+)") {
-                $port = $matches[1]
-                return @{
-                    Port = [int]$port
-                    Host = "127.0.0.1"
-                    Token = "python-fallback-token"  # We'll need to extract this differently
-                }
-            }
-        }
-        return $null
-    } catch {
-        return $null
     }
 }
 
@@ -293,6 +271,8 @@ Write-Status "Waiting for backend discovery..." "INFO"
 $deadline = (Get-Date).AddSeconds($DiscoveryWaitSeconds)
 $discoveryPath = $null
 $backendUrl = $null
+$backendHealthy = $false
+$backendStartupFailure = $null
 $staleDiscoveryWarned = $false
 
 # Prefer the discovery file for THIS Tauri run (avoids stale ports/tokens).
@@ -304,10 +284,23 @@ if ($runId) {
 }
 
 while ((Get-Date) -lt $deadline) {
+    if (-not (Get-Process -Id $tauriProc.Id -ErrorAction SilentlyContinue)) {
+        $backendStartupFailure = "Tauri process exited before backend discovery completed."
+        break
+    }
+    try {
+        if (Test-Path $tauriOut) {
+            $tauriLog = Get-Content -Raw -Path $tauriOut -ErrorAction SilentlyContinue
+            if ($tauriLog -match 'Backend Terminated:.*code:\s*Some\(([1-9][0-9]*)\)') {
+                $backendStartupFailure = "Python backend exited with code $($matches[1])."
+                break
+            }
+        }
+    } catch {}
+
     if ($runId) {
         $discoveryPath = Get-DiscoveryFileForRunId $runId
-    }
-    if (-not $discoveryPath) {
+    } else {
         $discoveryPath = Get-LatestDiscoveryFile
     }
     $backendInfo = $null
@@ -324,37 +317,23 @@ while ((Get-Date) -lt $deadline) {
                 }
             } else {
                 $disc = Read-JsonFile $discoveryPath
-                $backendInfo = @{
-                    Host = if ($disc.host) { $disc.host } else { "127.0.0.1" }
-                    Port = $disc.port
-                    Token = $disc.token
+                if ($disc.port -and -not [string]::IsNullOrWhiteSpace([string]$disc.token)) {
+                    $backendInfo = @{
+                        Host = if ($disc.host) { $disc.host } else { "127.0.0.1" }
+                        Port = $disc.port
+                        Token = $disc.token
+                    }
+                } else {
+                    Write-Status "Discovery file is missing its port or authentication token, retrying..." "WARNING"
                 }
             }
         } catch {
             Write-Status "Discovery file found but invalid, retrying..." "WARNING"
         }
     }
-    
-    # If no discovery file, try extracting from Tauri logs (Python fallback)
-    if (-not $backendInfo) {
-        $backendInfo = Extract-BackendFromLogs $tauriOut
-        if ($backendInfo) {
-            Write-Status "Found Python fallback backend in logs" "INFO"
-        }
-    }
 
-    # Final fallback: fixed port health probe (works even if discovery file is missing/stale).
-    if (-not $backendInfo) {
-        $fixedUrl = "http://127.0.0.1:$BackendPort"
-        if (Test-BackendHealth $fixedUrl) {
-            $backendInfo = @{
-                Host = "127.0.0.1"
-                Port = $BackendPort
-                Token = ""
-            }
-            Write-Status "Backend detected via fixed-port health probe: $fixedUrl" "SUCCESS"
-        }
-    }
+    # A health response alone is insufficient: desktop launches enforce the
+    # per-run discovery token, so MCP must wait for authenticated discovery.
     
     if ($backendInfo) {
         $apiHost = $backendInfo.Host
@@ -365,6 +344,7 @@ while ((Get-Date) -lt $deadline) {
         # Test backend health
         if (Test-BackendHealth $backendUrl) {
             Write-Status "Backend discovered and healthy: $backendUrl" "SUCCESS"
+            $backendHealthy = $true
             break
         } else {
             Write-Status "Backend found but not healthy yet, retrying..." "WARNING"
@@ -377,10 +357,17 @@ while ((Get-Date) -lt $deadline) {
     Start-Sleep -Milliseconds 500
 }
 
-if (-not $backendUrl) {
+if (-not $backendHealthy) {
     Write-Host "`r"
-    Write-Status "No healthy backend discovered within $DiscoveryWaitSeconds seconds" "ERROR"
-    Write-Status "Check the Tauri logs for backend startup issues" "WARNING"
+    if ($backendStartupFailure) {
+        Write-Status $backendStartupFailure "ERROR"
+    } else {
+        Write-Status "No healthy backend discovered within $DiscoveryWaitSeconds seconds" "ERROR"
+    }
+    Write-Status "Recent Tauri backend output:" "WARNING"
+    if (Test-Path $tauriOut) {
+        Get-Content -Tail 35 $tauriOut | ForEach-Object { Write-Host "  $_" }
+    }
     Write-Status "Tauri PID: $($tauriProc.Id)" "INFO"
     Write-Host "Logs:"
     Write-Host "  Get-Content -Wait $tauriOut"

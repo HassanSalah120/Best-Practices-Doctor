@@ -81,7 +81,7 @@ rules:
     version: 1
   unused-service-class:
     category: maintainability
-    enabled: true
+    enabled: false
     severity: low
     thresholds: {}
     version: 1
@@ -98,7 +98,7 @@ rules:
     enabled: true
     severity: medium
     thresholds:
-      min_test_files: 3
+      min_source_files: 10
     version: 1
   low-coverage-files:
     category: maintainability
@@ -142,21 +142,41 @@ rules:
     version: 1
   exhaustive-deps-ast:
     category: react_best_practice
-    enabled: true
+    enabled: false
     severity: medium
     thresholds: {}
     version: 1
   usecallback-ast:
     category: react_best_practice
-    enabled: true
+    enabled: false
     severity: medium
     thresholds: {}
     version: 1
   usememo-ast:
     category: react_best_practice
-    enabled: true
+    enabled: false
     severity: medium
     thresholds: {}
+    version: 1
+  missing-usecallback-for-event-handlers:
+    category: react_best_practice
+    enabled: false
+    severity: low
+    thresholds:
+      max_findings_per_file: 2
+      min_handler_complexity_score: 2
+      require_memoized_child_context: true
+      require_nontrivial_handler: true
+    version: 1
+  missing-usememo-for-expensive-calc:
+    category: react_best_practice
+    enabled: false
+    severity: low
+    thresholds:
+      max_findings_per_file: 2
+      min_chain_ops: 2
+      min_complexity_score: 3
+      require_assignment_or_return_context: true
     version: 1
   react-no-array-index-key:
     category: react_best_practice
@@ -220,7 +240,7 @@ rules:
     enabled: true
     severity: medium
     thresholds:
-      min_touch_target_px: 44
+      min_touch_target_px: 24
       max_findings_per_file: 3
     version: 1
   semantic-wrapper-breakage:
@@ -578,7 +598,7 @@ rules:
     version: 1
   css-color-only-state-indicator:
     category: accessibility
-    enabled: true
+    enabled: false
     severity: medium
     thresholds:
       max_findings_per_file: 2
@@ -666,6 +686,8 @@ rules:
     thresholds:
       allow_entrypoint_import: true
       max_findings_per_file: 3
+      require_feature_boundary_convention: true
+      min_feature_entrypoints: 2
     version: 1
   query-key-instability:
     category: performance
@@ -794,7 +816,9 @@ rules:
     version: 1
   typescript-type-check:
     category: maintainability
-    enabled: true
+    # External compiler execution is an explicit strict-profile check. Normal
+    # scans remain self-contained and do not require Node.js in target projects.
+    enabled: false
     severity: high
     thresholds: {}
     version: 1
@@ -852,13 +876,13 @@ rules:
   user-model-missing-must-verify-email:
     category: security
     enabled: true
-    severity: high
+    severity: medium
     thresholds: {}
     version: 1
   registration-missing-registered-event:
     category: security
     enabled: true
-    severity: high
+    severity: medium
     thresholds: {}
     version: 1
   missing-foreign-key-in-migration:
@@ -899,7 +923,7 @@ rules:
   sensitive-routes-missing-verified-middleware:
     category: security
     enabled: true
-    severity: high
+    severity: medium
     thresholds: {}
     version: 1
   tenant-access-middleware-missing:
@@ -1076,7 +1100,7 @@ rules:
   authorization-missing-on-sensitive-reads:
     category: security
     enabled: true
-    severity: high
+    severity: medium
     thresholds: {}
     version: 1
   insecure-session-cookie-config:
@@ -1089,7 +1113,8 @@ rules:
     category: security
     enabled: true
     severity: high
-    thresholds: {}
+    thresholds:
+      report_style_inline: false
     version: 1
   job-missing-idempotency-guard:
     category: security
@@ -1156,6 +1181,13 @@ rules:
     thresholds:
       min_confidence: 0.82
     version: 1
+  synchronous-mail-in-request:
+    category: performance
+    enabled: true
+    severity: medium
+    thresholds:
+      include_unproven_services: false
+    version: 1
   broadcast-channel-authorization-missing:
     category: security
     enabled: true
@@ -1211,7 +1243,7 @@ rules:
     version: 1
   no-log-debug-in-app:
     category: maintainability
-    enabled: true
+    enabled: false
     severity: low
     thresholds: {}
     version: 1
@@ -1289,7 +1321,7 @@ rules:
     version: 1
   action-class-naming-consistency:
     category: architecture
-    enabled: true
+    enabled: false
     severity: low
     thresholds:
       max_findings_per_file: 20
@@ -1333,10 +1365,11 @@ rules:
       max_dependencies: 5
     version: 1
   raw-sql:
-    category: security
-    enabled: true
-    severity: high
-    thresholds: {}
+    category: maintainability
+    enabled: false
+    severity: low
+    thresholds:
+      max_findings_per_file: 3
     version: 1
   unsafe-eval:
     category: security

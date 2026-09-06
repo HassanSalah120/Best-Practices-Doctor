@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import re
 
+from core.test_detection import is_test_like_path
 from rules.base import Rule
 from rules.react._error_boundary_helpers import global_error_boundary_file
 from schemas.facts import Facts
@@ -34,8 +35,24 @@ class MissingErrorBoundaryGeneralRule(Rule):
     tags = {"domain": "react", "type": "quality", "concern": "error-boundary"}
     def analyze(self, facts: Facts, metrics: dict[str, MethodMetrics] | None = None) -> list[Finding]: return []
     def analyze_regex(self, file_path: str, content: str, facts: Facts, metrics: dict[str, MethodMetrics] | None = None) -> list[Finding]:
-        norm=file_path.replace('\\','/').lower()
-        if '/tests/' in '/' + norm or 'ErrorBoundary' in content or len(content.splitlines()) < 50: return []
+        if is_test_like_path(file_path) or 'ErrorBoundary' in content or len(content.splitlines()) < 50: return []
         if global_error_boundary_file(facts): return []
         if not re.search(r"\b(useQuery|fetch\s*\(|axios\.|DataGrid|Chart|<table)\b", content): return []
-        return [self.create_finding("Large feature tree has no ErrorBoundary", file_path, 1, "This large data-heavy component has no visible ErrorBoundary wrapper.", "Render errors in independent widgets should be contained so the entire page does not crash.", self.fix_suggestion, context=file_path, confidence=0.60, tags=["react", "stability", "error-boundary"])]
+        return [
+            self.create_finding(
+                "Large feature tree has no ErrorBoundary",
+                file_path,
+                1,
+                "This large data-heavy component has no visible ErrorBoundary wrapper.",
+                "Render errors in independent widgets should be contained so the entire page does not crash.",
+                self.fix_suggestion,
+                context=file_path,
+                confidence=0.60,
+                tags=["react", "stability", "error-boundary"],
+                metadata={
+                    "overlap_group": "react-error-boundary",
+                    "overlap_scope": file_path,
+                    "overlap_rank": 60,
+                },
+            ),
+        ]

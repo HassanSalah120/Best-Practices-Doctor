@@ -10,6 +10,7 @@ from __future__ import annotations
 import re
 
 from core.regex_scan import regex_scan
+from core.semantic_roles import is_route_source
 from rules.base import Rule
 from schemas.facts import Facts
 from schemas.finding import Category, Finding, Severity
@@ -55,8 +56,7 @@ class NoClosureRoutesRule(Rule):
         facts: Facts,
         metrics: dict[str, MethodMetrics] | None = None,
     ) -> list[Finding]:
-        fp = (file_path or "").replace("\\", "/")
-        if not fp.startswith("routes/"):
+        if not is_route_source(file_path, content, facts):
             return []
 
         # Matches actual closure route handlers only:

@@ -99,7 +99,7 @@ rules:
     category: maintainability
     version: 1
     thresholds:
-      min_test_files: 3
+      min_source_files: 10
   low-coverage-files:
     enabled: true
     severity: medium
@@ -141,19 +141,19 @@ rules:
     version: 1
     thresholds: {}
   exhaustive-deps-ast:
-    enabled: true
+    enabled: false
     severity: medium
     category: react_best_practice
     version: 1
     thresholds: {}
   usecallback-ast:
-    enabled: true
+    enabled: false
     severity: medium
     category: react_best_practice
     version: 1
     thresholds: {}
   usememo-ast:
-    enabled: true
+    enabled: false
     severity: medium
     category: react_best_practice
     version: 1
@@ -483,7 +483,7 @@ rules:
       - xl
       - 2xl
   css-font-size-px:
-    enabled: true
+    enabled: false
     severity: medium
     category: react_best_practice
     version: 1
@@ -491,7 +491,7 @@ rules:
       min_px: 12
       max_findings_per_file: 3
   css-spacing-px:
-    enabled: true
+    enabled: false
     severity: medium
     category: react_best_practice
     version: 1
@@ -499,7 +499,7 @@ rules:
       min_px: 8
       max_findings_per_file: 4
   css-fixed-layout-px:
-    enabled: true
+    enabled: false
     severity: low
     category: react_best_practice
     version: 1
@@ -572,7 +572,7 @@ rules:
     thresholds:
       max_findings_per_file: 2
   css-color-only-state-indicator:
-    enabled: true
+    enabled: false
     severity: medium
     category: accessibility
     version: 1
@@ -623,7 +623,7 @@ rules:
     thresholds: {}
   no-direct-useeffect:
     enabled: true
-    severity: high
+    severity: low
     category: react_best_practice
     version: 1
     thresholds:
@@ -662,6 +662,8 @@ rules:
     thresholds:
       allow_entrypoint_import: true
       max_findings_per_file: 3
+      require_feature_boundary_convention: true
+      min_feature_entrypoints: 1
   query-key-instability:
     enabled: true
     severity: medium
@@ -1043,7 +1045,7 @@ rules:
       min_confidence: 0.8
   sensitive-response-cache-control-missing:
     enabled: true
-    severity: medium
+    severity: low
     category: security
     version: 1
     thresholds:
@@ -1065,12 +1067,12 @@ rules:
   api-endpoint-missing-idempotency-key:
     enabled: true
     severity: high
-    category: security
+    category: reliability
     version: 1
     thresholds: {}
   webhook-replay-protection-missing:
     enabled: true
-    severity: high
+    severity: medium
     category: security
     version: 1
     thresholds:
@@ -1093,7 +1095,8 @@ rules:
     severity: high
     category: security
     version: 1
-    thresholds: {}
+    thresholds:
+      report_style_inline: true
   job-missing-idempotency-guard:
     enabled: true
     severity: medium
@@ -1188,7 +1191,7 @@ rules:
     thresholds: {}
   error-pages-missing:
     enabled: true
-    severity: medium
+    severity: low
     category: laravel_best_practice
     version: 1
     thresholds:
@@ -1337,10 +1340,11 @@ rules:
       max_dependencies: 5
   raw-sql:
     enabled: true
-    severity: high
-    category: security
+    severity: low
+    category: maintainability
     version: 1
-    thresholds: {}
+    thresholds:
+      max_findings_per_file: 3
   unsafe-eval:
     enabled: true
     severity: high
@@ -1417,7 +1421,9 @@ rules:
     severity: medium
     category: accessibility
     version: 1
-    thresholds: {}
+    thresholds:
+      min_touch_target_px: 44
+      max_findings_per_file: 3
   placeholder-as-label:
     enabled: true
     severity: medium
@@ -1487,7 +1493,7 @@ rules:
   # --- WCAG-based UX Rules (Phase 5) ---
   page-title-missing:
     enabled: true
-    severity: high
+    severity: medium
     category: accessibility
     version: 1
     thresholds: {}
@@ -1664,7 +1670,7 @@ rules:
     version: 1
     thresholds: {}
   column-selection-suggestion:
-    enabled: true
+    enabled: false
     severity: low
     category: performance
     version: 1
@@ -1684,7 +1690,7 @@ rules:
     thresholds: {}
   cookie-samesite-missing:
     enabled: true
-    severity: high
+    severity: medium
     category: security
     version: 1
     thresholds: {}
@@ -1901,7 +1907,7 @@ rules:
     thresholds: {}
   bulk-insert-missing:
     enabled: true
-    severity: high
+    severity: medium
     category: performance
     version: 1
     thresholds: {}
@@ -1922,7 +1928,8 @@ rules:
     severity: high
     category: performance
     version: 1
-    thresholds: {}
+    thresholds:
+      include_unproven_services: true
   service-provider-heavy-boot:
     enabled: true
     severity: high
@@ -1969,6 +1976,7 @@ rules:
     version: 1
     thresholds:
       min_confidence: 0.78
+      report_controlled_endpoints: true
   missing-model-factory:
     enabled: true
     severity: medium
@@ -2001,7 +2009,7 @@ rules:
     thresholds: {}
   chunk-missing-for-large-datasets:
     enabled: true
-    severity: high
+    severity: medium
     category: performance
     version: 1
     thresholds: {}
@@ -2031,19 +2039,19 @@ rules:
     thresholds: {}
   missing-list-virtualization:
     enabled: true
-    severity: high
+    severity: medium
     category: performance
     version: 1
     thresholds: {}
   input-debounce-missing:
     enabled: true
-    severity: high
+    severity: medium
     category: performance
     version: 1
     thresholds: {}
   missing-route-code-splitting:
     enabled: true
-    severity: high
+    severity: medium
     category: performance
     version: 1
     thresholds: {}
@@ -2133,7 +2141,7 @@ rules:
     thresholds: {}
   env-example-missing-or-out-of-sync:
     enabled: true
-    severity: high
+    severity: medium
     category: security
     version: 1
     thresholds: {}
@@ -2157,7 +2165,7 @@ rules:
     thresholds: {}
   missing-queue-worker-supervision:
     enabled: true
-    severity: high
+    severity: medium
     category: performance
     version: 1
     thresholds: {}
@@ -2204,7 +2212,7 @@ rules:
     version: 1
     thresholds: {}
   no-pagination-on-relationship:
-    enabled: true
+    enabled: false
     severity: medium
     category: performance
     version: 1

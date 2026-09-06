@@ -475,7 +475,7 @@ export function Dashboard() {
 """,
         """
 export function Dashboard() {
-  return <div className="animate-spin">Spin</div>;
+  return <div className="animate-wiggle">Animated status</div>;
 }
 """,
     ),
@@ -526,11 +526,11 @@ export function SelectInput() {
 .btn { color: #111; }
 """,
         """
-.btn:hover { color: #111; }
-.btn:focus-visible { color: #111; }
+button:hover { opacity: 0.7; }
+button:focus-visible { opacity: 0.7; }
 """,
         """
-.btn:hover { color: #111; }
+button:hover { opacity: 0.7; }
 """,
     ),
     (
@@ -585,13 +585,41 @@ def test_wcag_apg_regex_rules_valid_near_invalid(
     near: str,
     invalid: str,
 ) -> None:
-    rule = rule_cls(RuleConfig())
+    thresholds = {}
+    if rule_id == "css-color-only-state-indicator":
+        thresholds["review_color_only_css_states"] = True
+    if rule_id == "touch-target-size":
+        thresholds["min_touch_target_px"] = 44
+    rule = rule_cls(RuleConfig(thresholds=thresholds))
     facts = Facts(project_path=".")
     assert rule.analyze_regex(file_path, valid, facts) == []
     assert rule.analyze_regex(file_path, near, facts) == []
     findings = rule.analyze_regex(file_path, invalid, facts)
     assert findings, f"{rule_id} should fire on invalid sample"
     assert any(f.rule_id == rule_id for f in findings)
+
+
+def test_touch_target_uses_wcag_minimum_and_ignores_native_input_size_attribute() -> None:
+    rule = TouchTargetSizeRule(RuleConfig(thresholds={"min_touch_target_px": 24}))
+    facts = Facts(project_path=".")
+
+    assert rule.analyze_regex(
+        "resources/js/components/Search.tsx",
+        '<input size="10" aria-label="Search" />',
+        facts,
+    ) == []
+    assert rule.analyze_regex(
+        "resources/js/components/IconButton.tsx",
+        '<button className="w-6 h-6">+</button>',
+        facts,
+    ) == []
+    assert len(
+        rule.analyze_regex(
+            "resources/js/components/IconButton.tsx",
+            '<button className="w-4 h-4">+</button>',
+            facts,
+        ),
+    ) == 1
 
 
 @pytest.mark.skipif(not AST_READY, reason="Tree-sitter JSX parser is unavailable")
@@ -690,12 +718,15 @@ def test_wcag_apg_rules_enabled_in_all_profiles() -> None:
         "css-color-only-state-indicator",
     }
     strict_only_advisory_ids = {"tailwind-motion-reduce-missing", "tailwind-appearance-none-risk"}
+    opt_in_advisory_ids = {"css-color-only-state-indicator"}
     backend_root = Path(__file__).resolve().parents[1]
     for profile_name in ("startup", "balanced", "strict"):
         ruleset = Ruleset.load(backend_root / "rulesets" / f"{profile_name}.yaml")
         for rule_id in required_ids:
             assert rule_id in ruleset.rules, f"{rule_id} missing in {profile_name}"
-            if rule_id in strict_only_advisory_ids and profile_name != "strict":
+            if rule_id in opt_in_advisory_ids:
+                assert ruleset.rules[rule_id].enabled is False
+            elif rule_id in strict_only_advisory_ids and profile_name != "strict":
                 assert ruleset.rules[rule_id].enabled is False
             else:
                 assert ruleset.rules[rule_id].enabled is True

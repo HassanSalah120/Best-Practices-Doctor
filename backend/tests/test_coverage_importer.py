@@ -50,3 +50,23 @@ def test_load_coverage_parses_jest_coverage_summary(tmp_path: Path):
     assert "resources/js/App.tsx" in cov
     assert abs(cov["resources/js/App.tsx"].pct - 40.0) < 0.001
 
+
+def test_load_coverage_discovers_workspace_report_outside_default_paths(tmp_path: Path):
+    project = tmp_path / "proj"
+    (project / "packages" / "web" / "src").mkdir(parents=True)
+    (project / "packages" / "web" / "reports" / "unit").mkdir(parents=True)
+    (project / "packages" / "web" / "src" / "App.tsx").write_text(
+        "export const App = () => null;\n",
+        encoding="utf-8",
+    )
+    (project / "packages" / "web" / "reports" / "unit" / "coverage-summary.json").write_text(
+        """{
+  "packages/web/src/App.tsx": {"lines": {"total": 8, "covered": 6, "pct": 75}}
+}
+""",
+        encoding="utf-8",
+    )
+
+    cov = load_coverage(project)
+
+    assert cov["packages/web/src/App.tsx"].pct == 75.0

@@ -117,8 +117,8 @@ def test_sensitive_response_cache_control_missing_ast():
     rule = SensitiveResponseCacheControlMissingRule(RuleConfig())
     facts = Facts(project_path=".")
     facts.routes = [
-        _route("GET", "/portal/account", "AccountController", "showSafe", ["web", "auth"]),
-        _route("GET", "/portal/account", "AccountController", "showUnsafe", ["web", "auth"]),
+        _route("GET", "/portal/billing", "AccountController", "showSafe", ["web", "auth"]),
+        _route("GET", "/portal/billing", "AccountController", "showUnsafe", ["web", "auth"]),
     ]
     facts.methods = [
         _method(
@@ -130,7 +130,7 @@ def test_sensitive_response_cache_control_missing_ast():
     ]
     findings = rule.run(facts, project_type="laravel_inertia_react").findings
     assert len(findings) == 1
-    assert findings[0].context == "GET /portal/account"
+    assert findings[0].context == "GET /portal/billing"
 
 
 def test_sensitive_response_cache_control_missing_skips_no_store_middleware():
@@ -229,6 +229,8 @@ def test_password_reset_token_hardening_missing_ast():
                 "$token = $request->input('token');",
                 "$email = $request->input('email');",
                 "$password = $request->input('password');",
+                "$record = DB::table('password_reset_tokens')->where('token', $token)->first();",
+                "$user->update(['password' => Hash::make($password)]);",
             ],
         ),
     ]
@@ -293,7 +295,7 @@ def test_webhook_replay_protection_missing_ast():
         _method(
             "StripeWebhookController",
             "unsafe",
-            ["$this->validateSignature($payload);", "$this->processWebhook($payload);"],
+            ["$this->validateSignature($payload);", "$order->update($payload);"],
         ),
     ]
     findings = rule.run(facts, project_type="laravel_blade").findings

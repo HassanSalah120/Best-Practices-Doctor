@@ -12,6 +12,7 @@ from core.project_recommendations import (
     project_aware_guidance,
     recommendation_context_tags,
 )
+from core.semantic_tokens import contains_concept, matched_concepts
 from rules.base import Rule
 from schemas.facts import Facts
 from schemas.finding import Category, Finding, Severity
@@ -23,7 +24,7 @@ class SensitiveRoutesMissingVerifiedMiddlewareRule(Rule):
     name = "Sensitive Routes Missing Verified Middleware"
     description = "Detects sensitive web routes missing verified middleware"
     category = Category.SECURITY
-    default_severity = Severity.HIGH
+    default_severity = Severity.MEDIUM
     applicable_project_types = [
         "laravel_blade",
         "laravel_inertia_react",
@@ -34,19 +35,12 @@ class SensitiveRoutesMissingVerifiedMiddlewareRule(Rule):
     _SENSITIVE_TOKENS = (
         "billing",
         "subscription",
-        "portal",
-        "account",
-        "profile",
-        "settings",
+        "payment",
+        "checkout",
         "clinic",
         "patient",
         "claim",
-        "survey",
-        "message",
-        "campaign",
-        "inventory",
         "lab",
-        "order",
     )
     _PUBLIC_TOKENS = ("login", "register", "password", "reset", "verification", "verify", "webhook")
     severity_weight = 0
@@ -73,10 +67,10 @@ class SensitiveRoutesMissingVerifiedMiddlewareRule(Rule):
         capabilities = enabled_capabilities(facts)
         team_standards = enabled_team_standards(facts)
         for route in facts.routes or []:
-            if not self._is_web_route(route.file_path or ""):
+            if not self._is_web_route(route):
                 continue
             uri = str(route.uri or "").strip().lower()
-            if not uri or any(tok in uri for tok in self._PUBLIC_TOKENS):
+            if not uri or contains_concept(uri, self._PUBLIC_TOKENS):
                 continue
 
             descriptor = " ".join(
@@ -87,13 +81,17 @@ class SensitiveRoutesMissingVerifiedMiddlewareRule(Rule):
                     str(route.name or "").lower(),
                 ],
             )
-            if not any(tok in descriptor for tok in self._SENSITIVE_TOKENS):
+            matched_tokens = self._matched_sensitive_tokens(descriptor)
+            if not matched_tokens:
                 continue
 
             mw_text = self._mw_text(route.middleware or [])
-            if "auth" not in mw_text:
+            from rules.laravel._route_helpers import middleware_bases
+
+            bases = middleware_bases(route.middleware or [])
+            if not (bases & {"auth", "sanctum", "passport"}):
                 continue
-            if "verified" in mw_text:
+            if "verified" in bases:
                 continue
             guidance = project_aware_guidance(facts, focus="orchestration_boundaries")
 
@@ -130,7 +128,7 @@ class SensitiveRoutesMissingVerifiedMiddlewareRule(Rule):
                             "team_standards": sorted(team_standards),
                             "decision_summary": "Sensitive account/billing route requires verified middleware under current project context.",
                             "decision_reasons": [
-                                f"descriptor_sensitive={int(any(tok in descriptor for tok in self._SENSITIVE_TOKENS))}",
+                                f"sensitive_tokens={','.join(matched_tokens)}",
                                 "verified_middleware_missing=true",
                             ],
                         },
@@ -139,10 +137,13 @@ class SensitiveRoutesMissingVerifiedMiddlewareRule(Rule):
             )
         return findings
 
-    def _is_web_route(self, file_path: str) -> bool:
+    def _is_web_route(self, route_or_path) -> bool:
         from rules.laravel._route_helpers import is_web_route_file
-        return is_web_route_file(file_path)
+        return is_web_route_file(route_or_path)
 
     @staticmethod
     def _mw_text(middleware: list[str]) -> str:
         return " ".join(str(x).lower() for x in middleware)
+
+    def _matched_sensitive_tokens(self, descriptor: str) -> list[str]:
+        return matched_concepts(descriptor, self._SENSITIVE_TOKENS)

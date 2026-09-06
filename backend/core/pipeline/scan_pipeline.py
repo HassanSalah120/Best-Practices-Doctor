@@ -69,6 +69,14 @@ class ScanPipeline:
             )
         if self.context.stage_cache is not None:
             self.state.cache_stats = self.context.stage_cache.get_stats()
+        if not isinstance(self.state.report.analysis_debug, dict):
+            self.state.report.analysis_debug = {}
+        self.state.report.analysis_debug["pipeline_stages"] = {
+            "timings_ms": dict(self.state.stage_timings_ms),
+            "status": dict(self.state.stage_status),
+            "warnings": list(self.state.warnings),
+            "warning_details": dict(self.state.warning_details),
+        }
         return self.state.report
 
     async def _run_stage(
@@ -79,17 +87,23 @@ class ScanPipeline:
         critical: bool,
     ) -> None:
         logger.info("[Pipeline] Running %s", name)
+        started = time.perf_counter()
         try:
             self.context.check_cancelled()
             await stage_runner(self.context, self.state)
-        except ScanError:
+            self.state.stage_status[name] = "completed"
+        except ScanError as exc:
+            self.state.stage_status[name] = "failed"
             if critical:
                 raise
             logger.exception("[Pipeline] Non-critical stage error in %s", name)
             self.state.warnings.append(name)
+            self.state.warning_details[name] = str(exc)[:500]
         except asyncio.CancelledError:
+            self.state.stage_status[name] = "cancelled"
             raise
         except Exception as exc:
+            self.state.stage_status[name] = "failed"
             logger.exception("[Pipeline] Unexpected stage error in %s", name)
             wrapped = ScanError(
                 f"Unexpected stage error: {exc}",
@@ -99,6 +113,12 @@ class ScanPipeline:
             if critical:
                 raise wrapped from exc
             self.state.warnings.append(name)
+            self.state.warning_details[name] = str(exc)[:500]
+        finally:
+            self.state.stage_timings_ms[name] = round(
+                (time.perf_counter() - started) * 1000.0,
+                3,
+            )
 
 
 async def run_scan_pipeline(

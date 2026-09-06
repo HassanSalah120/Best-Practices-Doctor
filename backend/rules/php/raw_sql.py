@@ -1,36 +1,47 @@
-"""
-Raw SQL Rule
+"""Strict-mode advisory for raw SQL boundaries.
 
-Detects raw SQL usage via DB::select/statement/raw (risk: SQL injection, portability, and readability).
-Uses QueryUsage facts extracted from AST (Tree-sitter primary).
+Raw SQL is not inherently unsafe. Injection defects belong to the separate
+``sql-injection-risk`` rule, which requires evidence that dynamic values affect
+SQL structure. This rule exists only to make deliberate raw-query boundaries
+visible during a strict maintainability review.
 """
+
+from collections import defaultdict
+
 from rules.base import Rule
 from schemas.facts import Facts
-from schemas.finding import Category, Finding, Severity
+from schemas.finding import Category, Finding, FindingClassification, Severity
 from schemas.metrics import MethodMetrics
 
 
 class RawSqlRule(Rule):
     id = "raw-sql"
-    name = "Raw SQL Usage"
-    description = "Detects DB::select/statement/raw usage (prefer query builder with bindings)"
-    category = Category.SECURITY
-    default_severity = Severity.HIGH
+    name = "Raw SQL Boundary"
+    description = "Identifies raw query boundaries for portability and maintainability review"
+    category = Category.MAINTAINABILITY
+    default_severity = Severity.LOW
+    default_classification = FindingClassification.ADVISORY
     applicable_project_types: list[str] = []  # all
     severity_weight = 0
-    confidence = 'high'
-    fix_suggestion = 'Remove the raw sql usage risk and enforce the relevant Laravel/React security control at the boundary. Add a regression test that proves unsafe input or configuration is rejected.'
+    confidence = "medium"
+    fix_suggestion = (
+        "Keep justified raw SQL parameterized, isolated behind a query/repository boundary, "
+        "and covered by integration tests. Use the query builder when it improves clarity or portability."
+    )
     examples = {}
-    priority = 1
-    group = 'Injection Risks'
-    applies_to = ['php-class', 'php-function']
-    references = ['OWASP A03:2021 - Injection', 'CWE-89']
-    related_rules = ['sql-injection-risk']
-    false_positive_notes = ''
-    detection_type = 'ast'
-    analysis_cost = 'medium'
+    priority = 4
+    group = "Data Access"
+    applies_to = ["php-class", "php-function"]
+    references = []
+    related_rules = ["sql-injection-risk"]
+    false_positive_notes = (
+        "Parameterized raw SQL is not a vulnerability. This low-priority advisory is intended for strict "
+        "architecture reviews; the security rule separately reports proven dynamic SQL construction."
+    )
+    detection_type = "ast"
+    analysis_cost = "low"
     auto_fixable = False
-    tags = {'domain': 'php', 'type': 'security', 'concern': 'raw-sql'}
+    tags = {"domain": "php", "type": "quality", "concern": "raw-sql-boundary"}
 
     def analyze(
         self,
@@ -38,6 +49,9 @@ class RawSqlRule(Rule):
         metrics: dict[str, MethodMetrics] | None = None,
     ) -> list[Finding]:
         findings: list[Finding] = []
+        findings_per_file: dict[str, int] = defaultdict(int)
+        seen: set[tuple[str, int, str]] = set()
+        max_per_file = max(1, int(self.get_threshold("max_findings_per_file", 3) or 3))
 
         for q in facts.queries:
             chain = (q.method_chain or "").lower()
@@ -48,28 +62,40 @@ class RawSqlRule(Rule):
             # Only flag truly raw-ish DB calls; query builder `DB::table()` alone isn't raw SQL.
             if chain.startswith("table") and not q.is_raw:
                 continue
+            key = (q.file_path, q.line_number, chain)
+            if key in seen or findings_per_file[q.file_path] >= max_per_file:
+                continue
+            seen.add(key)
+            findings_per_file[q.file_path] += 1
 
             ctx = f"{q.method_name}:{q.model or 'DB'}:{q.method_chain or ''}"
             findings.append(
                 self.create_finding(
-                    title="Avoid raw SQL; prefer query builder with bindings",
+                    title="Review raw SQL boundary",
                     context=ctx,
                     file=q.file_path,
                     line_start=q.line_number,
                     description=(
                         f"Detected raw SQL usage: `{q.model or 'DB'}::{q.method_chain}`. "
-                        "Raw SQL increases injection risk and reduces portability."
+                        "This is an architecture review signal, not evidence of SQL injection."
                     ),
                     why_it_matters=(
-                        "Raw SQL can introduce SQL injection vulnerabilities if values are interpolated. "
-                        "The query builder/ORM encourages parameter binding, composability, and clearer intent."
+                        "Raw queries can be harder to compose, port, and test than query-builder code. "
+                        "They can still be the clearest or fastest implementation when deliberately isolated."
                     ),
                     suggested_fix=(
-                        "1. Use Eloquent/query builder (`Model::query()->where(...)->get()`)\n"
-                        "2. If raw SQL is necessary, use parameter binding (`DB::select($sql, [$bindings])`)\n"
-                        "3. Centralize raw SQL in a repository/query object and add tests"
+                        "1. Keep all dynamic values parameterized\n"
+                        "2. Retain the raw query when it is clearer or required for database-specific behavior\n"
+                        "3. Otherwise prefer Eloquent/query builder for composability\n"
+                        "4. Isolate intentional raw SQL in a repository/query object and add integration tests"
                     ),
-                    tags=["security", "sql", "injection", "database"],
+                    tags=["maintainability", "sql", "database", "portability"],
+                    confidence=0.72,
+                    evidence_signals=[
+                        f"query_kind={q.method_chain or 'raw'}",
+                        "dynamic_input_proven=false",
+                        "security_classification=false",
+                    ],
                 ),
             )
 

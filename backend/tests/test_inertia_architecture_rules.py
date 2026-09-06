@@ -142,7 +142,7 @@ def test_route_returns_json_response_near_miss_no_json():
 def test_route_returns_json_response_invalid():
     rule = InertiaRouteReturnsJsonResponseRule(RuleConfig(thresholds={}))
     facts = _facts(routes=[_route("GET", "users", "UserController", "index")])
-    invalid = "<?php $users = User::all(); return response()->json($users);"
+    invalid = "<?php public function index() { $users = User::all(); return response()->json($users); }"
     findings = rule.analyze_regex("app/Http/Controllers/UserController.php", invalid, facts)
     assert len(findings) == 1
     assert findings[0].rule_id == "inertia-route-returns-json-response"
@@ -195,7 +195,7 @@ def test_api_route_returns_inertia_near_miss_no_inertia():
 def test_api_route_returns_inertia_invalid():
     rule = InertiaApiRouteReturnsInertiaRule(RuleConfig(thresholds={}))
     facts = _facts(routes=[_route("GET", "api/users", "UserController", "index")])
-    invalid = "<?php $users = User::all(); return Inertia::render('Users/Index', ['users' => $users]);"
+    invalid = "<?php public function index() { $users = User::all(); return Inertia::render('Users/Index', ['users' => $users]); }"
     findings = rule.analyze_regex("app/Http/Controllers/UserController.php", invalid, facts)
     assert len(findings) == 1
     assert findings[0].rule_id == "inertia-api-route-returns-inertia"
@@ -417,7 +417,7 @@ def test_post_returns_render_skips_api_route():
         os.rmdir(os.path.dirname(filepath))
 
 
-def test_post_returns_render_skips_api_method_name():
+def test_post_returns_render_uses_route_contract_not_api_method_name():
     rule = InertiaPostReturnsRenderRule(RuleConfig(thresholds={}))
     facts = _facts(routes=[_route("POST", "users", "UserController", "apiStore")])
     content = "<?php public function apiStore() { return Inertia::render('Users/Show'); }"
@@ -425,7 +425,7 @@ def test_post_returns_render_skips_api_method_name():
     facts.methods = [_method_with_file("UserController", "apiStore", filepath, content=content)]
     try:
         findings = rule.analyze(facts)
-        assert len(findings) == 0
+        assert len(findings) == 1
     finally:
         os.remove(filepath)
         os.rmdir(os.path.dirname(filepath))

@@ -120,9 +120,10 @@ class SanctumTokenScopeMissingRule(Rule):
         low = text.lower()
         if any(signal in low for signal in self._SANCTUM_SIGNALS):
             return True
+        from rules.laravel._route_helpers import middleware_bases
+
         for route in facts.routes or []:
-            middleware_text = " ".join(str(item or "").lower() for item in (route.middleware or []))
-            if "sanctum" in middleware_text:
+            if "sanctum" in middleware_bases(route.middleware or []):
                 return True
         return False
 

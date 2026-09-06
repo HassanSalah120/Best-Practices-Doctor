@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import re
 
+from core.semantic_roles import is_inertia_react_project, is_react_page_source
 from rules.base import Rule
 from schemas.facts import Facts
 from schemas.finding import Category, Finding, Severity
@@ -19,7 +20,7 @@ class PageTitleMissingRule(Rule):
     name = "Page Title Missing"
     description = "Detects pages without descriptive title element"
     category = Category.ACCESSIBILITY
-    default_severity = Severity.HIGH
+    default_severity = Severity.MEDIUM
     type = "regex"
     applicable_project_types: list[str] = []
     regex_file_extensions = [".js", ".jsx", ".ts", ".tsx"]
@@ -203,15 +204,10 @@ class PageTitleMissingRule(Rule):
         if self._is_allowlisted_path(file_path):
             return []
 
-        # First, exclude non-page files (types, hooks, utils, components, etc.)
-        if any(p.search(file_path) for p in self._NON_PAGE_PATTERNS):
+        # Inertia has a dedicated rule that understands Head/layout conventions.
+        if is_inertia_react_project(facts, content):
             return []
-
-        # Check if this is a page-like file (in pages/screens/views folder OR has page file name)
-        is_in_page_folder = any(p.search(file_path) for p in self._PAGE_PATTERNS)
-        is_page_file_name = any(p.search(file_path) for p in self._PAGE_FILE_PATTERNS)
-
-        if not (is_in_page_folder or is_page_file_name):
+        if not is_react_page_source(file_path, content, facts):
             return []
         if not self._looks_like_page_component(content):
             return []

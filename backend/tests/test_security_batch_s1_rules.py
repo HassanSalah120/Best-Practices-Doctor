@@ -18,7 +18,7 @@ from rules.react.client_open_redirect_unvalidated_navigation import (
 )
 from rules.react.insecure_postmessage_origin_wildcard import InsecurePostMessageOriginWildcardRule
 from rules.react.token_storage_insecure_localstorage import TokenStorageInsecureLocalStorageRule
-from schemas.facts import Facts, MethodInfo, QueryUsage, RouteInfo
+from schemas.facts import ClassInfo, Facts, MethodInfo, QueryUsage, RouteInfo
 
 
 def _facts_with_capabilities(**flags: bool) -> Facts:
@@ -188,6 +188,71 @@ def test_idor_risk_missing_ownership_check_valid_near_invalid():
     assert findings[0].context.endswith("::showUnsafe")
 
 
+def test_idor_route_mapping_disambiguates_same_named_controllers():
+    rule = IdorRiskMissingOwnershipCheckRule(
+        RuleConfig(thresholds={"require_multi_role_portal_capability": True, "min_confidence": 0.75}),
+    )
+    facts = _facts_with_capabilities(multi_role_portal=True)
+    guarded_file = "modules/Admin/InvoicesController.php"
+    unsafe_file = "modules/Portal/InvoicesController.php"
+    guarded = ClassInfo(
+        name="InvoicesController",
+        fqcn="Modules\\Admin\\InvoicesController",
+        file_path=guarded_file,
+        file_hash="admin",
+    )
+    unsafe = ClassInfo(
+        name="InvoicesController",
+        fqcn="Modules\\Portal\\InvoicesController",
+        file_path=unsafe_file,
+        file_hash="portal",
+    )
+    facts.classes.extend([guarded, unsafe])
+    facts.controllers.extend([guarded, unsafe])
+    facts.routes = [
+        RouteInfo(
+            method="GET",
+            uri="/admin/invoices/{invoice}",
+            controller="Modules\\Admin\\InvoicesController",
+            action="show",
+            middleware=["web", "auth", "can:view,invoice"],
+            file_path="modules/Admin/routes.php",
+        ),
+        RouteInfo(
+            method="GET",
+            uri="/portal/invoices/{invoice}",
+            controller="Modules\\Portal\\InvoicesController",
+            action="show",
+            middleware=["web", "auth"],
+            file_path="modules/Portal/routes.php",
+        ),
+    ]
+    facts.methods = [
+        MethodInfo(
+            name="show",
+            class_name="InvoicesController",
+            class_fqcn="Modules\\Portal\\InvoicesController",
+            file_path=unsafe_file,
+            file_hash="portal",
+            line_start=20,
+            line_end=40,
+        ),
+    ]
+    facts.queries = [
+        QueryUsage(
+            file_path=unsafe_file,
+            line_number=24,
+            method_name="show",
+            model="Invoice",
+            method_chain="findOrFail",
+        ),
+    ]
+
+    findings = rule.analyze(facts)
+    assert len(findings) == 1
+    assert findings[0].file == unsafe_file
+
+
 def test_sensitive_route_rate_limit_missing_valid_near_invalid():
     rule = SensitiveRouteRateLimitMissingRule(
         RuleConfig(thresholds={"require_public_surface_capability": True, "min_confidence": 0.75}),
@@ -251,10 +316,37 @@ def test_weak_password_policy_validation_valid_near_invalid():
     valid = "<?php 'password' => ['required', Password::min(12)->mixedCase()->numbers()->symbols()->uncompromised()]"
     near_miss = "<?php 'password' => 'required|string|min:8|confirmed'"
     invalid = "<?php 'password' => 'required|string|min:6|confirmed'"
+    strong_without_confirmation = "<?php 'password' => 'required|string|min:12'"
+    fluent_but_short = "<?php 'password' => ['required', Password::min(5)->mixedCase()->numbers()]"
 
     assert rule.analyze_regex(file_path, valid, facts) == []
     assert rule.analyze_regex(file_path, near_miss, facts) == []
+    assert rule.analyze_regex(file_path, strong_without_confirmation, facts) == []
+    assert len(rule.analyze_regex(file_path, fluent_but_short, facts)) == 1
     assert len(rule.analyze_regex(file_path, invalid, facts)) == 1
+
+
+def test_weak_password_policy_requires_account_password_context():
+    rule = WeakPasswordPolicyValidationRule(
+        RuleConfig(thresholds={"min_required_length": 8, "min_confidence": 0.7}),
+    )
+    facts = Facts(project_path=".")
+    integration_credentials = """
+<?php
+class IntegrationCredentialRequest extends FormRequest
+{
+    public function rules(): array
+    {
+        return ['password' => ['required', 'string', 'min:5']];
+    }
+}
+"""
+
+    assert rule.analyze_regex(
+        "modules/Integrations/IntegrationCredentialRequest.php",
+        integration_credentials,
+        facts,
+    ) == []
 
 
 def test_weak_password_policy_validation_ignores_model_cast_and_current_password():

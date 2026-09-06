@@ -6,7 +6,9 @@ Detects custom password reset handlers without obvious token hardening flow.
 
 from __future__ import annotations
 
+from core.semantic_tokens import contains_concept
 from rules.base import Rule
+from rules.laravel._inertia_helpers import resolve_route_method
 from schemas.facts import Facts, MethodInfo, RouteInfo
 from schemas.finding import Category, Finding, FindingClassification, Severity
 from schemas.metrics import MethodMetrics
@@ -21,9 +23,8 @@ class PasswordResetTokenHardeningMissingRule(Rule):
     default_classification = FindingClassification.RISK
     type = "ast"
 
-    _RESET_URI_TOKENS = ("reset-password", "password/reset", "forgot-password", "password.update")
+    _RESET_URI_TOKENS = ("reset password", "password reset", "forgot password", "password update")
     _SAFE_FLOW_SIGNALS = ("password::reset(", "broker()->reset(", "passwordbroker", "resettokens")
-    _TOKEN_USAGE_SIGNALS = ("token", "password", "email")
     severity_weight = 0
     confidence = 'high'
     fix_suggestion = 'Remove the password reset token hardening missing risk and enforce the relevant Laravel/React security control at the boundary. Add a regression test that proves unsafe input or configuration is rejected.'
@@ -50,7 +51,7 @@ class PasswordResetTokenHardeningMissingRule(Rule):
         for route in facts.routes or []:
             if not self._is_reset_route(route):
                 continue
-            method = self._resolve_method(route, facts.methods or [])
+            method = resolve_route_method(route, facts)
             if method is None:
                 continue
             if self._has_safe_reset_flow(method):
@@ -91,23 +92,7 @@ class PasswordResetTokenHardeningMissingRule(Rule):
                 str(route.controller or "").lower(),
             ],
         )
-        return any(token in payload for token in self._RESET_URI_TOKENS)
-
-    def _resolve_method(self, route: RouteInfo, methods: list[MethodInfo]) -> MethodInfo | None:
-        target_action = str(route.action or "").strip()
-        if "@" in target_action:
-            target_action = target_action.rsplit("@", 1)[-1]
-        target_action_low = target_action.lower()
-        target_controller = str(route.controller or "").strip().split("\\")[-1].replace("Controller", "").lower()
-        for method in methods:
-            if str(method.name or "").lower() != target_action_low:
-                continue
-            class_name = str(method.class_name or "").replace("Controller", "").lower()
-            class_fqcn = str(method.class_fqcn or "").replace("Controller", "").lower()
-            if target_controller and target_controller not in class_name and target_controller not in class_fqcn:
-                continue
-            return method
-        return None
+        return contains_concept(payload, self._RESET_URI_TOKENS)
 
     def _has_safe_reset_flow(self, method: MethodInfo) -> bool:
         calls = [str(c or "").lower() for c in (method.call_sites or [])]
@@ -116,5 +101,20 @@ class PasswordResetTokenHardeningMissingRule(Rule):
     def _appears_to_handle_reset_token(self, method: MethodInfo) -> bool:
         calls = [str(c or "").lower() for c in (method.call_sites or [])]
         joined = " ".join(calls)
-        return all(sig in joined for sig in self._TOKEN_USAGE_SIGNALS)
+        token_lookup = any(
+            signal in joined
+            for signal in (
+                "password_reset_tokens",
+                "password_resets",
+                "hash::check",
+                "hasher->check",
+                "->where('token'",
+                '->where("token"',
+            )
+        )
+        password_write = any(
+            signal in joined
+            for signal in ("hash::make", "hasher->make", "->forcefill", "->update", "->save")
+        )
+        return token_lookup and password_write
 

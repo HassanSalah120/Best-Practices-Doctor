@@ -317,6 +317,27 @@ def test_action_class_naming_consistency_valid_near_invalid():
     assert len(findings) == 2
     assert all(f.rule_id == "action-class-naming-consistency" for f in findings)
 
+    relocated = Facts(project_path=".")
+    relocated.classes.extend(
+        [
+            ClassInfo(
+                name="CreateInvoiceAction",
+                fqcn="Domain\\Billing\\Workflows\\CreateInvoiceAction",
+                file_path="modules/Billing/Workflows/CreateInvoiceAction.php",
+                file_hash="a7",
+            ),
+            ClassInfo(
+                name="CancelInvoice",
+                fqcn="Domain\\Billing\\Workflows\\CancelInvoice",
+                file_path="modules/Billing/Workflows/CancelInvoice.php",
+                file_hash="a8",
+            ),
+        ],
+    )
+    relocated_findings = rule.analyze(relocated)
+    assert len(relocated_findings) == 1
+    assert "domain\\billing\\workflows" in relocated_findings[0].evidence_signals[1]
+
 
 def test_g1_matrix_entries_are_active():
     matrix = ContextProfileMatrix.load_default()
@@ -342,7 +363,7 @@ def test_g1_matrix_entries_are_active():
     assert matrix.calibrate_rule("action-class-naming-consistency", layered_ctx)["severity"] == "medium"
 
 
-def test_g1_rules_are_registered_and_enabled_in_profiles():
+def test_g1_rules_are_registered_and_calibrated_by_profile():
     assert set(G1_RULES).issubset(set(ALL_RULES.keys()))
 
     backend_root = Path(__file__).resolve().parents[1]
@@ -350,10 +371,13 @@ def test_g1_rules_are_registered_and_enabled_in_profiles():
     balanced = Ruleset.load(backend_root / "rulesets" / "balanced.yaml")
     strict = Ruleset.load(backend_root / "rulesets" / "strict.yaml")
 
-    for rule_id in G1_RULES:
+    for rule_id in {"controller-index-filter-duplication", "model-cross-model-query"}:
         assert startup.get_rule_config(rule_id).enabled is True
         assert balanced.get_rule_config(rule_id).enabled is True
         assert strict.get_rule_config(rule_id).enabled is True
+    assert startup.get_rule_config("action-class-naming-consistency").enabled is False
+    assert balanced.get_rule_config("action-class-naming-consistency").enabled is False
+    assert strict.get_rule_config("action-class-naming-consistency").enabled is True
 
 
 def test_g1_rules_detect_rankingduel_like_fixture(fixture_path: Path):

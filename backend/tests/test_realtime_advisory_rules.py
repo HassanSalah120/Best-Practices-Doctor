@@ -2,7 +2,9 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from core.ruleset import Ruleset
+from analysis.facts_builder import FactsBuilder
+from core.detector import ProjectDetector
+from core.ruleset import RuleConfig, Ruleset
 from rules.laravel.realtime_advisory import (
     PublicAnonymousMutationAbuseReadinessRule,
     RealtimeConfigOutsideLaravelConfigRule,
@@ -236,12 +238,39 @@ def test_public_anonymous_mutation_abuse_readiness_keeps_generic_csrf_and_thrott
         middleware=["throttle:rooms"],
     )
 
-    findings = PublicAnonymousMutationAbuseReadinessRule().analyze(_facts(tmp_path, [route]))
+    findings = PublicAnonymousMutationAbuseReadinessRule(
+        RuleConfig(thresholds={"report_controlled_endpoints": True}),
+    ).analyze(_facts(tmp_path, [route]))
 
     assert len(findings) == 1
     assert findings[0].classification is FindingClassification.ADVISORY
     assert findings[0].severity is Severity.LOW
     assert "baseline_controls_present=true" in findings[0].evidence_signals
+
+
+def test_public_anonymous_mutation_abuse_readiness_omits_controlled_endpoint_by_default(tmp_path: Path):
+    route = RouteInfo(
+        method="POST",
+        uri="rooms",
+        file_path="routes/web.php",
+        line_number=10,
+        middleware=["throttle:rooms"],
+    )
+
+    assert PublicAnonymousMutationAbuseReadinessRule().analyze(_facts(tmp_path, [route])) == []
+
+
+def test_public_anonymous_mutation_does_not_treat_generic_session_route_as_realtime(tmp_path: Path):
+    route = RouteInfo(
+        method="POST",
+        uri="sessions",
+        controller="SessionController",
+        file_path="routes/web.php",
+        line_number=10,
+        middleware=[],
+    )
+
+    assert PublicAnonymousMutationAbuseReadinessRule().analyze(_facts(tmp_path, [route])) == []
 
 
 def test_public_anonymous_mutation_abuse_readiness_suppresses_named_limiter_with_csrf(tmp_path: Path):
@@ -280,6 +309,50 @@ def test_public_anonymous_mutation_abuse_readiness_skips_authenticated_mutation(
     findings = PublicAnonymousMutationAbuseReadinessRule().analyze(_facts(tmp_path, [route]))
 
     assert findings == []
+
+
+def test_public_anonymous_mutation_resolves_nested_group_middleware(tmp_path: Path):
+    _write(
+        tmp_path,
+        "composer.json",
+        '{"require":{"laravel/framework":"^11.0"}}',
+    )
+    _write(
+        tmp_path,
+        "routes/web.php",
+        """<?php
+use App\\Http\\Controllers\\GameController;
+
+Route::middleware(['web', 'auth', 'verified', 'admin'])->group(function () {
+    Route::prefix('games')->group(function () {
+        Route::post('/{session}/vote', [GameController::class, 'vote'])
+            ->middleware('throttle:600,1');
+    });
+});
+""",
+    )
+    facts = FactsBuilder(ProjectDetector(tmp_path).detect()).build()
+
+    route = next(route for route in facts.routes if route.action == "vote")
+    assert route.uri == "/games/{session}/vote"
+    assert {"web", "auth", "verified", "admin", "throttle:600,1"}.issubset(set(route.middleware))
+    assert PublicAnonymousMutationAbuseReadinessRule().analyze(facts) == []
+
+
+def test_public_anonymous_mutation_honors_explicit_auth_middleware_removal():
+    route = RouteInfo(
+        method="POST",
+        uri="games/{session}/vote",
+        file_path="routes/web.php",
+        line_number=20,
+        middleware=["web", "auth", "without:auth", "throttle:600,1"],
+    )
+
+    findings = PublicAnonymousMutationAbuseReadinessRule(
+        RuleConfig(thresholds={"report_controlled_endpoints": True}),
+    ).analyze(Facts(project_path=".", routes=[route]))
+
+    assert len(findings) == 1
 
 
 def test_realtime_advisory_profile_placement():

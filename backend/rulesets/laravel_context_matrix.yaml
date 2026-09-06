@@ -988,7 +988,7 @@ rule_behavior:
   error-pages-missing:
     defaults:
       enabled: true
-      severity: medium
+      severity: low
       thresholds:
         core_4xx_codes: ["404"]
         core_5xx_codes: ["500"]
@@ -1095,6 +1095,7 @@ rule_behavior:
         min_confidence: 0.72
         min_self_service_signals: 1
         require_self_service_context: true
+        require_verification_workflow: true
         suppress_admin_only_flows: true
     by_project_type:
       saas_platform:
@@ -1126,6 +1127,7 @@ rule_behavior:
       severity: medium
       thresholds:
         min_confidence: 0.78
+        require_verification_signal: true
         skip_for_token_api_only: true
     by_profile:
       api-first:
@@ -1686,7 +1688,7 @@ rule_behavior:
 
   css-font-size-px:
     defaults:
-      enabled: true
+      enabled: false
       severity: medium
       thresholds:
         min_px: 12
@@ -1706,7 +1708,7 @@ rule_behavior:
 
   css-spacing-px:
     defaults:
-      enabled: true
+      enabled: false
       severity: medium
       thresholds:
         min_px: 8
@@ -1726,7 +1728,7 @@ rule_behavior:
 
   css-fixed-layout-px:
     defaults:
-      enabled: true
+      enabled: false
       severity: low
       thresholds:
         min_px: 240
@@ -2611,7 +2613,7 @@ rule_behavior:
 
   css-color-only-state-indicator:
     defaults:
-      enabled: true
+      enabled: false
       severity: low
       thresholds:
         max_findings_per_file: 2
@@ -2973,7 +2975,7 @@ rule_behavior:
   sensitive-response-cache-control-missing:
     defaults:
       enabled: true
-      severity: medium
+      severity: low
       thresholds:
         min_confidence: 0.76
     by_capability:
@@ -3019,7 +3021,7 @@ rule_behavior:
   webhook-replay-protection-missing:
     defaults:
       enabled: false
-      severity: high
+      severity: medium
       thresholds:
         require_external_integrations_capability: true
         min_confidence: 0.82

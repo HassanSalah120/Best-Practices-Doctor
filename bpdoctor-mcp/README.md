@@ -30,7 +30,7 @@ Environment variables:
 Local state file (per-user):
 
 - `~/.bpdoctor-mcp/state.json`
-  - Tracks `active_job_id`, per-finding statuses, and an optional baseline.
+  - Tracks `active_job_id`, the last scan request, project-scoped finding statuses, and an optional baseline.
 
 ## Run
 
@@ -44,13 +44,11 @@ This starts the MCP server over stdio (for Cursor/Windsurf/Codex MCP).
 
 ## Tools
 
-Current tool count: `21`
-
 Scan tools:
 
 - `bpdoctor.health()`
-- `bpdoctor.start_scan(path)`
-- `bpdoctor.get_scan(job_id)`
+- `bpdoctor.start_scan(path, profile?, runtime_contract_mode?)`
+- `bpdoctor.get_scan(job_id, include_report?)`
 - `bpdoctor.wait_scan(job_id?, timeout_s?, poll_ms?)`
 - `bpdoctor.set_active_scan(job_id)`
 - `bpdoctor.get_active_scan()`
@@ -71,6 +69,14 @@ Findings queue:
 - `bpdoctor.set_baseline_from_active_scan()`
 - `bpdoctor.clear_baseline()`
 
+AI audit:
+
+- `bpdoctor.ai_status()`
+- `bpdoctor.run_ai_analysis(job_id?, goal?, detect_false_positives?, include_source?, approve_data_upload?, approve_source_upload?, model?, max_findings?, force?)`
+- `bpdoctor.get_ai_analysis(job_id?)`
+
+AI calls always require `approve_data_upload=true` because finding metadata leaves the machine. `include_source` defaults to `false`; if enabled, `approve_source_upload=true` must also be supplied explicitly after reviewing `bpdoctor.ai_status()`. The backend performs the same fingerprint validation, redaction, coverage reporting, model allow-list validation, and error handling used by the desktop UI.
+
 Context helpers (read-only):
 
 - `repo.snippet(path, start_line, end_line)`
@@ -78,10 +84,10 @@ Context helpers (read-only):
 
 ## Example "Agent Loop"
 
-1. Set active scan:
+1. Start a scan (the returned job is made active automatically), or select an existing scan:
 
 ```json
-{ "tool": "bpdoctor.set_active_scan", "args": { "job_id": "scan_123" } }
+{ "tool": "bpdoctor.start_scan", "args": { "path": "/project", "profile": "startup", "runtime_contract_mode": "static" } }
 ```
 
 2. Pull the next highest-priority finding (critical/high first):
@@ -128,11 +134,11 @@ Notes:
 
 Typical flow:
 
-1. `bpdoctor.start_scan(path)` then `bpdoctor.set_active_scan(job_id)`
+1. `bpdoctor.start_scan(path)` (it stores the job as the active scan)
 2. `bpdoctor.wait_scan()` until the report is ready
 3. Fix findings using `bpdoctor.next_finding({ group_by_rule: true, limit: 5 })`
 4. After a batch of fixes, run:
-   - `bpdoctor.rescan_last_path()`
+   - `bpdoctor.rescan_last_path()` (preserves the previous profile and runtime mode)
    - `bpdoctor.wait_scan()`
 5. Repeat until `bpdoctor.next_finding()` returns `{ "items": [] }`
 

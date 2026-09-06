@@ -119,6 +119,13 @@ def test_agent_rules_preview_contains_all_targets(tmp_path: Path) -> None:
         ".bpdoctor/agent/SKILL.md",
         ".bpdoctor/agent/RULE_CATALOG.md",
         ".bpdoctor/agent/manifest.json",
+        ".bpdoctor/effective-ruleset.json",
+        ".bpdoctor/effective-policy.json",
+        ".bpdoctor/guard.json",
+        ".codex/hooks.json",
+        ".agents/skills/bpdoctor-remediation/SKILL.md",
+        ".bpdoctor/hermes/bpdoctor-remediation/SKILL.md",
+        ".hermes.md",
         "AGENTS.md",
         "RULES.md",
         "SKILLS.md",
@@ -133,8 +140,10 @@ def test_agent_rules_preview_contains_all_targets(tmp_path: Path) -> None:
     }.issubset(paths)
     rules_file = next(item for item in preview["files"] if item["path"] == ".bpdoctor/agent/RULES.md")
     skill_body = next(item for item in preview["files"] if item["path"] == ".bpdoctor/agent/SKILL.md")
+    hermes_skill = next(item for item in preview["files"] if item["path"] == ".bpdoctor/hermes/bpdoctor-remediation/SKILL.md")
     skills_file = next(item for item in preview["files"] if item["path"] == "SKILLS.md")
     claude_file = next(item for item in preview["files"] if item["path"] == "CLAUDE.md")
+    hermes_file = next(item for item in preview["files"] if item["path"] == ".hermes.md")
     catalog_file = next(item for item in preview["files"] if item["path"] == ".bpdoctor/agent/RULE_CATALOG.md")
     windsurf_file = next(item for item in preview["files"] if item["path"] == ".windsurf/rules/bpd-project-guardrails.md")
     assert "False Positive Protocol" in rules_file["content"]
@@ -146,7 +155,10 @@ def test_agent_rules_preview_contains_all_targets(tmp_path: Path) -> None:
     assert "BPD Project Verification" in skills_file["content"]
     assert "verifiable goal" in skills_file["content"]
     assert "Define the verifiable goal" in skill_body["content"]
+    assert "metadata:\n  hermes:" in hermes_skill["content"]
     assert "Claude Project Context" in claude_file["content"]
+    assert "BPD Hermes Project Context" in hermes_file["content"]
+    assert "takes precedence over `AGENTS.md` in Hermes" in hermes_file["content"]
     assert "BPD Rule Catalog" in catalog_file["content"]
     assert "Total enabled rules:" in catalog_file["content"]
     assert "trigger: always_on" in windsurf_file["content"]
@@ -418,6 +430,117 @@ def test_agent_rules_replaces_existing_managed_block_cleanly(tmp_path: Path) -> 
     assert content.count(MANAGED_END) == 1
 
 
+def test_agent_rules_preserves_unrelated_codex_hooks_and_refreshes_bpd_hooks(tmp_path: Path) -> None:
+    _write_project_markers(tmp_path)
+    hooks_path = tmp_path / ".codex" / "hooks.json"
+    hooks_path.parent.mkdir(parents=True)
+    custom_group = {
+        "matcher": "^Bash$",
+        "hooks": [
+            {
+                "type": "command",
+                "command": "custom-project-check",
+                "timeout": 15,
+            },
+        ],
+    }
+    hooks_path.write_text(
+        json.dumps(
+            {
+                "description": "User-owned hooks",
+                "customSetting": True,
+                "hooks": {"PreToolUse": [custom_group]},
+            },
+        ),
+        encoding="utf-8",
+    )
+
+    generator = AgentRulesGenerator()
+    report = _sample_report(tmp_path)
+    generator.write(report)
+    generator.write(report)
+
+    payload = json.loads(hooks_path.read_text(encoding="utf-8"))
+    pre_tool_groups = payload["hooks"]["PreToolUse"]
+    stop_groups = payload["hooks"]["Stop"]
+    assert payload["description"] == "User-owned hooks"
+    assert payload["customSetting"] is True
+    assert custom_group in pre_tool_groups
+    assert sum(
+        any(handler.get("statusMessage") == "Protecting BPD control files" for handler in group["hooks"])
+        for group in pre_tool_groups
+    ) == 1
+    assert sum(
+        any(handler.get("statusMessage") == "Checking BPD regressions" for handler in group["hooks"])
+        for group in stop_groups
+    ) == 1
+
+
+def test_agent_rules_refuses_to_overwrite_invalid_codex_hooks(tmp_path: Path) -> None:
+    _write_project_markers(tmp_path)
+    hooks_path = tmp_path / ".codex" / "hooks.json"
+    hooks_path.parent.mkdir(parents=True)
+    invalid = '{"hooks": ['
+    hooks_path.write_text(invalid, encoding="utf-8")
+
+    result = AgentRulesGenerator().write(_sample_report(tmp_path))
+
+    assert hooks_path.read_text(encoding="utf-8") == invalid
+    assert result["write_status"] == "partial"
+    assert any(row["path"] == ".codex/hooks.json" for row in result["failed"])
+    assert any(".codex/hooks.json" in warning for warning in result["warnings"])
+
+
+def test_agent_rules_guard_commands_are_root_aware_and_invoke_guard_subcommand(tmp_path: Path) -> None:
+    preview = AgentRulesGenerator().preview(_sample_report(tmp_path))
+    config = json.loads(_content(preview, ".bpdoctor/guard.json"))
+    hooks = json.loads(_content(preview, ".codex/hooks.json"))
+
+    assert " guard --git-root " in f" {config['command']} "
+    assert " guard --git-root " in f" {config['command_windows']} "
+    pre_tool = hooks["hooks"]["PreToolUse"][0]["hooks"][0]
+    stop = hooks["hooks"]["Stop"][0]["hooks"][0]
+    assert " guard --git-root " in f" {pre_tool['command']} "
+    assert "--format codex-hook" in stop["command"]
+    assert stop["timeout"] >= 300
+
+
+def test_agent_rules_snapshots_scan_profile_selected_rules_and_thresholds(tmp_path: Path) -> None:
+    report = _sample_report(tmp_path)
+    report.baseline_profile = "strict"
+    report.analysis_debug["scan_contract"] = {
+        "schema_version": 1,
+        "profile": "strict",
+        "pr_gate_preset": "strict",
+        "selected_rules": ["fat-controller"],
+        "project_context_overrides": {"capabilities": {"api": {"enabled": True}}},
+        "effective_ruleset": {
+            "schema_version": 1,
+            "name": "strict",
+            "rules": {
+                "fat-controller": {
+                    "enabled": True,
+                    "severity": "high",
+                    "thresholds": {"max_method_loc": 45},
+                },
+            },
+        },
+    }
+
+    preview = AgentRulesGenerator().preview(report)
+    policy = json.loads(_content(preview, ".bpdoctor/effective-policy.json"))
+    ruleset = json.loads(_content(preview, ".bpdoctor/effective-ruleset.json"))
+    guard = json.loads(_content(preview, ".bpdoctor/guard.json"))
+
+    assert policy["profile"] == "strict"
+    assert policy["scan_request"]["selected_rules"] == ["fat-controller"]
+    assert policy["scan_request"]["project_context_overrides"]["capabilities"]["api"]["enabled"] is True
+    assert policy["portable_ruleset_path"] == ".bpdoctor/effective-ruleset.json"
+    assert ruleset["rules"]["fat-controller"]["thresholds"]["max_method_loc"] == 45
+    assert "--profile strict" in guard["command"]
+    assert "--accept" in guard["accept_command"]
+
+
 def test_agent_rules_rejects_path_traversal(tmp_path: Path) -> None:
     generator = AgentRulesGenerator()
     with pytest.raises(ValueError):
@@ -490,6 +613,17 @@ def test_agent_rules_api_preview_and_write(client, tmp_path: Path) -> None:
         write_payload = written.json()
         assert write_payload["write_status"] == "written"
         assert (tmp_path / "AGENTS.md").exists()
+
+        accepted = client.post(f"/api/scan/{report.id}/agent-rules/accept-baseline")
+        assert accepted.status_code == 200
+        accepted_payload = accepted.json()
+        assert accepted_payload["accepted"] is True
+        assert accepted_payload["finding_count"] == len(report.findings)
+        assert (tmp_path / ".bpdoctor" / "accepted-baseline.json").exists()
+
+        refreshed = client.get(f"/api/scan/{report.id}/agent-rules")
+        assert refreshed.status_code == 200
+        assert refreshed.json()["accepted_baseline"]["matches_current_scan"] is True
     finally:
         job_manager._reports.pop(report.id, None)
 

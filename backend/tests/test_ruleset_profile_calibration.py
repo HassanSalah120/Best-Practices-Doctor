@@ -134,8 +134,6 @@ def test_startup_and_balanced_keep_ide_style_rules_out_of_default_reports():
     strict = _load_profile("strict")
     ide_style_rule_ids = [
         "typescript-type-check",
-        "css-font-size-px",
-        "css-spacing-px",
         "tailwind-arbitrary-value-overuse",
         "tailwind-arbitrary-spacing",
         "anonymous-default-export-component",
@@ -150,6 +148,11 @@ def test_startup_and_balanced_keep_ide_style_rules_out_of_default_reports():
         assert startup.get_rule_config(rid).enabled is False
         assert balanced.get_rule_config(rid).enabled is False
         assert strict.get_rule_config(rid).enabled is True
+
+    for rid in ["css-font-size-px", "css-spacing-px", "css-fixed-layout-px", "css-color-only-state-indicator"]:
+        assert startup.get_rule_config(rid).enabled is False
+        assert balanced.get_rule_config(rid).enabled is False
+        assert strict.get_rule_config(rid).enabled is False
 
 
 def test_profile_classification_multipliers_keep_advice_light():
@@ -182,16 +185,15 @@ def test_universal_health_rules_are_in_expected_profiles():
         "missing-model-observer-registration",
         "catch-too-broad",
         "console-log-in-production-code",
-        "inertia-page-missing-error-boundary",
     ]
     strict_only = [
         "no-logging-strategy-configured",
         "blade-component-no-fallback-slot",
         "api-response-inconsistent-shape",
-        "no-pagination-on-relationship",
         "missing-return-type-nullable",
         "useless-suspense-boundary",
         "missing-feature-flag-pattern",
+        "inertia-page-missing-error-boundary",
     ]
 
     for rid in startup_devops:
@@ -208,3 +210,5 @@ def test_universal_health_rules_are_in_expected_profiles():
         assert startup.get_rule_config(rid).enabled is False
         assert balanced.get_rule_config(rid).enabled is False
         assert strict.get_rule_config(rid).enabled is True
+
+    assert strict.get_rule_config("no-pagination-on-relationship").enabled is False

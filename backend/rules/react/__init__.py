@@ -320,4 +320,5 @@ __all__ = [
     "InertiaPageMissingErrorBoundaryRule",
     "UselessSuspenseBoundaryRule",
     "WindowAnyTypingRule",
+    "ViteChunkConfigMissingRule",
 ]

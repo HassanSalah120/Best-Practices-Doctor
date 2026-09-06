@@ -8,7 +8,9 @@ from __future__ import annotations
 
 import re
 
+from core.path_utils import normalize_rel_path
 from rules.base import Rule
+from rules.laravel._inertia_helpers import index_routes_by_controller_method
 from schemas.facts import Facts
 from schemas.finding import Category, Finding, Severity
 from schemas.metrics import MethodMetrics
@@ -42,7 +44,6 @@ class AuthorizationBypassRiskRule(Rule):
     }
     _MODEL_ACCESS_TOKENS = {"find", "findorfail", "first", "where", "query"}
     _WRITE_TOKENS = {"create", "update", "delete", "insert", "upsert", "save", "sync", "attach", "detach"}
-    _AUTH_MIDDLEWARE_TOKENS = ("can:", "permission:", "role:", "auth", "sanctum", "passport")
     _PUBLIC_ACTION_NAMES = {"login", "logout", "register", "forgotpassword", "resetpassword", "verify", "callback", "webhook"}
     _ALLOWLIST_PATH_MARKERS = ("/tests/", "/test/", "/vendor/", "/database/migrations/", "/database/factories/")
     _AUTH_PATTERNS = [
@@ -72,18 +73,25 @@ class AuthorizationBypassRiskRule(Rule):
         metrics: dict[str, MethodMetrics] | None = None,
     ) -> list[Finding]:
         findings: list[Finding] = []
-        controller_names = {c.name for c in facts.controllers}
-        if not controller_names:
+        controller_files = {
+            normalize_rel_path(str(c.file_path or "")).lower()
+            for c in facts.controllers
+            if str(c.file_path or "")
+        }
+        if not controller_files:
             return findings
 
         queries_by_method: dict[tuple[str, str], list] = {}
         for q in facts.queries:
-            queries_by_method.setdefault((q.file_path, q.method_name), []).append(q)
-        route_protected = self._route_policy_protection_map(facts)
+            key = (normalize_rel_path(str(q.file_path or "")).lower(), str(q.method_name or "").lower())
+            queries_by_method.setdefault(key, []).append(q)
+        routes_by_target = index_routes_by_controller_method(facts)
+        route_protected = self._route_policy_protection_map(routes_by_target)
         controller_ctor_protected = self._controller_ctor_protection_map(facts)
 
         for method in facts.methods:
-            if method.class_name not in controller_names:
+            method_path = normalize_rel_path(str(method.file_path or "")).lower()
+            if method_path not in controller_files:
                 continue
             if method.name.startswith("__"):
                 continue
@@ -92,7 +100,7 @@ class AuthorizationBypassRiskRule(Rule):
             if method.name.lower() in self._PUBLIC_ACTION_NAMES:
                 continue
 
-            qs = queries_by_method.get((method.file_path, method.name), [])
+            qs = queries_by_method.get((method_path, str(method.name or "").lower()), [])
             if not qs:
                 continue
 
@@ -107,9 +115,9 @@ class AuthorizationBypassRiskRule(Rule):
 
             if self._method_has_auth_guard(method.call_sites or []):
                 continue
-            if controller_ctor_protected.get(method.class_name, False):
+            if controller_ctor_protected.get(method_path, False):
                 continue
-            if route_protected.get((method.class_name.lower(), method.name.lower()), False):
+            if route_protected.get((method_path, method.name.lower()), False):
                 continue
 
             models = sorted({q.model for q in qs if q.model})[:4]
@@ -171,46 +179,44 @@ class AuthorizationBypassRiskRule(Rule):
         tokens = [t.strip() for t in chain.split("->") if t.strip()]
         return any(tok in self._WRITE_TOKENS for tok in tokens)
 
-    def _route_policy_protection_map(self, facts: Facts) -> dict[tuple[str, str], bool]:
-        out: dict[tuple[str, str], bool] = {}
-        for route in facts.routes or []:
-            controller = self._normalize_controller_name(route.controller or "")
-            action = str(route.action or "").strip().lower()
-            if not controller or not action:
-                continue
-            mw_text = " ".join([str(x).lower() for x in (route.middleware or [])])
-            if any(tok in mw_text for tok in self._AUTH_MIDDLEWARE_TOKENS):
-                out[(controller.lower(), action)] = True
-        return out
+    def _route_policy_protection_map(
+        self,
+        routes_by_target: dict[tuple[str, str], list],
+    ) -> dict[tuple[str, str], bool]:
+        from rules.laravel._route_helpers import middleware_bases
+
+        guards = {"can", "permission", "role", "admin", "superadmin", "super-admin"}
+        return {
+            key: any(
+                bool(middleware_bases(route.middleware or []) & guards)
+                for route in routes
+            )
+            for key, routes in routes_by_target.items()
+        }
 
     def _controller_ctor_protection_map(self, facts: Facts) -> dict[str, bool]:
         out: dict[str, bool] = {}
-        controller_names = {c.name for c in facts.controllers}
+        controller_files = {
+            normalize_rel_path(str(c.file_path or "")).lower()
+            for c in facts.controllers
+            if str(c.file_path or "")
+        }
         for m in facts.methods:
-            if m.class_name not in controller_names:
+            method_path = normalize_rel_path(str(m.file_path or "")).lower()
+            if method_path not in controller_files:
                 continue
             if m.name != "__construct":
                 continue
             lc_calls = " ".join(m.call_sites or []).lower()
             if "authorizeresource(" in lc_calls:
-                out[m.class_name] = True
+                out[method_path] = True
                 continue
-            if "middleware(" in lc_calls and any(tok in lc_calls for tok in self._AUTH_MIDDLEWARE_TOKENS):
-                out[m.class_name] = True
+            if "middleware(" in lc_calls and any(
+                tok in lc_calls
+                for tok in ("can:", "permission:", "role:", "admin", "authorize")
+            ):
+                out[method_path] = True
         return out
-
-    @staticmethod
-    def _normalize_controller_name(controller: str) -> str:
-        s = str(controller or "").strip().replace("/", "\\")
-        if not s:
-            return ""
-        if "::" in s:
-            s = s.split("::", 1)[0]
-        while s.startswith("\\"):
-            s = s[1:]
-        if "\\" in s:
-            s = s.split("\\")[-1]
-        return s
 
     def _is_allowlisted_path(self, file_path: str) -> bool:
         low = (file_path or "").lower().replace("\\", "/")

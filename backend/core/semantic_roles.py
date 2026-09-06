@@ -11,6 +11,7 @@ from pathlib import Path, PurePosixPath
 import re
 
 from core.path_utils import normalize_rel_path
+from core.source_store import read_text_cached
 from schemas.facts import Facts
 
 
@@ -45,7 +46,10 @@ def is_controller_source(file_path: str, content: str, facts: Facts) -> bool:
     path = normalized_path(file_path)
     if path in files_for_fact_bucket(facts, "controllers"):
         return True
-    return bool(re.search(r"\bclass\s+\w+\s+extends\s+[^\{;]*Controller\b", content or "", re.IGNORECASE))
+    return bool(
+        re.search(r"\bclass\s+\w+\s+extends\s+[^\{;]*Controller\b", content or "", re.IGNORECASE)
+        or re.search(r"\bclass\s+\w+Controller\b", content or "", re.IGNORECASE)
+    )
 
 
 def is_service_source(file_path: str, content: str, facts: Facts) -> bool:
@@ -53,6 +57,31 @@ def is_service_source(file_path: str, content: str, facts: Facts) -> bool:
     if path in files_for_fact_bucket(facts, "services"):
         return True
     return bool(re.search(r"\bclass\s+\w+(?:Service|Handler|Action|Command|Query)\b", content or ""))
+
+
+def is_route_source(file_path: str, content: str, facts: Facts) -> bool:
+    """Identify route registration files from extracted routes or route syntax."""
+
+    path = normalized_path(file_path)
+    if path in {
+        normalized_path(str(getattr(route, "file_path", "") or ""))
+        for route in (getattr(facts, "routes", []) or [])
+        if str(getattr(route, "file_path", "") or "")
+    }:
+        return True
+    text = content or ""
+    return bool(
+        re.search(
+            r"\bRoute::(?:get|post|put|patch|delete|options|any|match|resource|apiResource|group|middleware)\s*\(",
+            text,
+            re.IGNORECASE,
+        )
+        or re.search(
+            r"\$(?:router|route)\s*->\s*(?:get|post|put|patch|delete|options|any|match|group)\s*\(",
+            text,
+            re.IGNORECASE,
+        )
+    )
 
 
 def is_inertia_react_project(facts: Facts, content: str = "") -> bool:
@@ -94,6 +123,16 @@ def is_react_page_source(file_path: str, content: str, facts: Facts) -> bool:
     if path in _inertia_page_files(facts):
         return True
     return False
+
+
+def is_explicit_inertia_page_source(file_path: str, facts: Facts) -> bool:
+    """Return true when PHP source explicitly renders this Inertia page module."""
+    path = normalized_path(file_path)
+    project_path = str(getattr(facts, "project_path", "") or "")
+    candidates = tuple(sorted(normalized_path(str(item or "")) for item in (getattr(facts, "files", []) or [])))
+    hashes = getattr(facts, "file_hashes", {}) or {}
+    signature = tuple((item, str(hashes.get(item, "") or "")) for item in candidates)
+    return path in set(_explicit_inertia_page_files_cached(project_path, signature))
 
 
 def is_blade_component_source(file_path: str, content: str, facts: Facts) -> bool:
@@ -138,9 +177,8 @@ def _inertia_page_files_cached(project_path: str, signature: tuple[tuple[str, st
     page_roots: set[str] = set()
     glob_pattern = re.compile(r"import\.meta\.glob\s*\(\s*['\"](?P<glob>[^'\"]+)['\"]")
     for rel_path in files:
-        try:
-            source = (root / rel_path).read_text(encoding="utf-8", errors="ignore")
-        except OSError:
+        source = read_text_cached(root / rel_path)
+        if not source:
             continue
         if "createInertiaApp" not in source and "resolvePageComponent" not in source:
             continue
@@ -155,3 +193,27 @@ def _inertia_page_files_cached(project_path: str, signature: tuple[tuple[str, st
         for path in files
         if any(path == page_root or path.startswith(page_root + "/") for page_root in page_roots)
     )
+
+
+@lru_cache(maxsize=64)
+def _explicit_inertia_page_files_cached(project_path: str, signature: tuple[tuple[str, str], ...]) -> tuple[str, ...]:
+    root = Path(project_path)
+    files = [path for path, _hash in signature]
+    frontend = [path for path in files if path.endswith(_REACT_EXTENSIONS)]
+    rendered_names: set[str] = set()
+    render_re = re.compile(r"\b(?:Inertia::render|inertia)\s*\(\s*['\"](?P<name>[^'\"]+)['\"]", re.IGNORECASE)
+    for rel_path in files:
+        if not rel_path.endswith(".php"):
+            continue
+        source = read_text_cached(root / rel_path)
+        if not source:
+            continue
+        rendered_names.update(match.group("name").replace(".", "/").strip("/").lower() for match in render_re.finditer(source))
+    matched: list[str] = []
+    for rel_path in frontend:
+        without_ext = re.sub(r"\.(?:jsx?|tsx?)$", "", rel_path, flags=re.IGNORECASE)
+        for name in rendered_names:
+            if without_ext.endswith("/" + name) or without_ext.endswith("/" + name + "/index"):
+                matched.append(rel_path)
+                break
+    return tuple(matched)

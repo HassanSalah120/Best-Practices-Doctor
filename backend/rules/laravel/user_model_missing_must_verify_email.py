@@ -8,8 +8,10 @@ from __future__ import annotations
 
 import re
 
+from core.semantic_tokens import contains_concept
+from core.source_store import read_text_cached
 from rules.base import Rule
-from rules.laravel._route_helpers import is_api_route_file
+from rules.laravel._route_helpers import is_api_route_file, middleware_bases
 from schemas.facts import Facts
 from schemas.finding import Category, Finding, Severity
 from schemas.metrics import MethodMetrics
@@ -20,7 +22,7 @@ class UserModelMissingMustVerifyEmailRule(Rule):
     name = "User Model Missing MustVerifyEmail"
     description = "Detects User models that do not implement Laravel email verification"
     category = Category.SECURITY
-    default_severity = Severity.HIGH
+    default_severity = Severity.MEDIUM
     type = "regex"
     applicable_project_types = [
         "laravel_blade",
@@ -159,9 +161,8 @@ class UserModelMissingMustVerifyEmailRule(Rule):
             path = Path(rel_path)
             if not path.is_absolute():
                 path = root / path
-            try:
-                text = path.read_text(encoding="utf-8", errors="ignore")
-            except OSError:
+            text = read_text_cached(path)
+            if not text:
                 continue
             for match in re.finditer(
                 r"['\"]model['\"]\s*=>\s*([A-Za-z_\\][A-Za-z0-9_\\]*)::class",
@@ -185,7 +186,6 @@ class UserModelMissingMustVerifyEmailRule(Rule):
         token_auth_routes = 0
         non_api_routes = 0
         for route in routes:
-            route_file = (route.file_path or "").replace("\\", "/").lower()
             if not is_api_route_file(route):
                 non_api_routes += 1
 
@@ -198,13 +198,16 @@ class UserModelMissingMustVerifyEmailRule(Rule):
 
     def _has_email_verification_signal(self, routes: list) -> bool:
         for route in routes:
-            uri = str(route.uri or "").lower()
-            action = str(route.action or "").lower()
-            middleware = " ".join(str(item or "").lower() for item in (route.middleware or []))
-            if "verify" in uri or "verification" in uri:
+            if "verified" in middleware_bases(route.middleware or []):
                 return True
-            if "verify" in action or "verification" in action:
-                return True
-            if "verified" in middleware or "verification" in middleware:
+            payload = " ".join(
+                [
+                    str(route.uri or ""),
+                    str(route.name or ""),
+                    str(route.action or ""),
+                    str(route.controller or ""),
+                ],
+            )
+            if contains_concept(payload, ("verification", "verify email", "email verification")):
                 return True
         return False

@@ -40,16 +40,6 @@
       "classification": "advisory",
       "file": "src/Native.php",
       "context": "Native\\BigNative::huge"
-    },
-    {
-      "id": "finding_9533aa449b1e",
-      "fingerprint": "9533aa449b1e",
-      "rule_id": "tests-missing",
-      "category": "maintainability",
-      "severity": "medium",
-      "classification": "advisory",
-      "file": "index.php",
-      "context": "project:test-suite"
     }
   ],
   "findings_by_file": {},
@@ -58,5 +48,6 @@
   "findings_by_classification": {},
   "file_summaries": [],
   "summary": "",
-  "ruleset_path": null
+  "ruleset_path": null,
+  "rules_effective": []
 }

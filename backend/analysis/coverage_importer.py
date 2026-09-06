@@ -13,6 +13,7 @@ The output is a simple mapping of normalized relative file path -> line coverage
 from __future__ import annotations
 
 import json
+import os
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from pathlib import Path
@@ -55,6 +56,8 @@ def _parse_phpunit_clover_xml(project_root: Path, xml_path: Path) -> dict[str, C
     out: dict[str, CoverageFile] = {}
 
     try:
+        if xml_path.stat().st_size > 25 * 1024 * 1024:
+            return out
         tree = ET.parse(xml_path)
         root = tree.getroot()
     except Exception:
@@ -96,6 +99,8 @@ def _parse_jest_coverage_summary(project_root: Path, json_path: Path) -> dict[st
     out: dict[str, CoverageFile] = {}
 
     try:
+        if json_path.stat().st_size > 25 * 1024 * 1024:
+            return out
         data = json.loads(json_path.read_text(encoding="utf-8"))
     except Exception:
         return out
@@ -146,6 +151,29 @@ def _first_existing(project_root: Path, candidates: list[str]) -> Path | None:
     return None
 
 
+def _discover_coverage_artifacts(project_root: Path, max_files: int = 50_000) -> tuple[list[Path], list[Path]]:
+    """Find coverage reports in custom and workspace layouts with bounded traversal."""
+    xml_names = {"clover.xml", "coverage.xml"}
+    json_names = {"coverage-summary.json"}
+    skipped_dirs = {".git", "node_modules", "vendor", ".venv", "venv", "storage"}
+    xml_paths: list[Path] = []
+    json_paths: list[Path] = []
+    visited = 0
+    for current_root, dirs, files in os.walk(str(project_root), topdown=True, followlinks=False):
+        dirs[:] = sorted((name for name in dirs if name.lower() not in skipped_dirs), key=str.lower)
+        for filename in sorted(files, key=str.lower):
+            visited += 1
+            if visited > max_files:
+                return (xml_paths, json_paths)
+            low = filename.lower()
+            candidate = Path(current_root) / filename
+            if low in xml_names:
+                xml_paths.append(candidate)
+            elif low in json_names:
+                json_paths.append(candidate)
+    return (xml_paths, json_paths)
+
+
 def load_coverage(project_root: str | Path) -> dict[str, CoverageFile]:
     """Load coverage from known locations, returning rel_path -> CoverageFile."""
     root = Path(project_root).resolve()
@@ -163,16 +191,25 @@ def load_coverage(project_root: str | Path) -> dict[str, CoverageFile]:
         "coverage/clover.xml",
         "coverage/coverage.xml",
     ]
-    clover_path = _first_existing(root, php_candidates)
-    if clover_path:
+    discovered_xml, discovered_json = _discover_coverage_artifacts(root)
+    clover_paths = [
+        path
+        for candidate in php_candidates
+        if (path := _first_existing(root, [candidate])) is not None
+    ]
+    for clover_path in dict.fromkeys([*clover_paths, *discovered_xml]):
         out.update(_parse_phpunit_clover_xml(root, clover_path))
 
     # Jest coverage summary candidates.
     jest_candidates = [
         "coverage/coverage-summary.json",
     ]
-    jest_path = _first_existing(root, jest_candidates)
-    if jest_path:
+    jest_paths = [
+        path
+        for candidate in jest_candidates
+        if (path := _first_existing(root, [candidate])) is not None
+    ]
+    for jest_path in dict.fromkeys([*jest_paths, *discovered_json]):
         # Prefer Jest for JS/TS; for collisions, keep the higher pct as a safe default.
         jest_map = _parse_jest_coverage_summary(root, jest_path)
         for k, v in jest_map.items():
@@ -186,4 +223,3 @@ def load_coverage(project_root: str | Path) -> dict[str, CoverageFile]:
                     pass
 
     return out
-

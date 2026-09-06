@@ -1,5 +1,5 @@
 """Remediation Runs domain package."""
 
-from .models import RemediationRun, RemediationTask, TaskState
+from .models import FindingDisposition, RemediationRun, RemediationTask, TaskState
 
-__all__ = ["RemediationRun", "RemediationTask", "TaskState"]
+__all__ = ["FindingDisposition", "RemediationRun", "RemediationTask", "TaskState"]

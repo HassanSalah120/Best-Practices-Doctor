@@ -38,21 +38,22 @@ def _parse_param_type(raw: str) -> str | None:
     if not raw:
         return None
 
-    s = str(raw).strip()
-    s = re.sub(r"^\s*(?:public|protected|private)\s+", "", s)
-    s = re.sub(r"^\s*readonly\s+", "", s)
-
-    m = re.match(r"^(?P<type>[^\s$]+)\s+(?P<var>\$\w+)\b", s)
-    if not m:
+    s = re.sub(r"#\[[^\]]*\]\s*", "", str(raw).strip())
+    s = re.sub(r"^(?:(?:public|protected|private|readonly)\s+)+", "", s)
+    variable = re.search(r"\$\w+\b", s)
+    if not variable:
         return None
-
-    t = (m.group("type") or "").strip()
+    t = re.sub(r"\s*([|&])\s*", r"\1", s[: variable.start()].strip())
     if not t:
         return None
 
     t = t.lstrip("?")
-    if "|" in t:
-        parts = [p for p in t.split("|") if p and p.lower() != "null"]
+    if "|" in t or "&" in t:
+        parts = [
+            part.strip("()")
+            for part in re.split(r"[|&]", t)
+            if part.strip("()").lower() != "null"
+        ]
         if not parts:
             return None
         t = parts[0].lstrip("?")
@@ -134,6 +135,10 @@ def _resolve_to_known_fqcn(
     raw: str,
     classes_by_fqcn: dict[str, ClassInfo],
     fqcns_by_basename: dict[str, set[str]],
+    *,
+    file_path: str = "",
+    imports_by_file: dict[str, dict[str, str]] | None = None,
+    namespaces_by_file: dict[str, str] | None = None,
 ) -> str | None:
     t = _normalize_type_name(raw)
     if not t:
@@ -142,6 +147,20 @@ def _resolve_to_known_fqcn(
     # Exact match
     if t in classes_by_fqcn:
         return t
+
+    file_imports = (imports_by_file or {}).get(file_path, {})
+    first, separator, remainder = t.partition("\\")
+    imported = file_imports.get(first.lower())
+    if imported:
+        candidate = imported + (f"\\{remainder}" if separator else "")
+        if candidate in classes_by_fqcn:
+            return candidate
+
+    namespace = str((namespaces_by_file or {}).get(file_path, "") or "").strip("\\")
+    if namespace:
+        candidate = f"{namespace}\\{t}"
+        if candidate in classes_by_fqcn:
+            return candidate
 
     # If it's already a namespaced string, but not known, we keep it unknown.
     if "\\" in t:
@@ -154,8 +173,24 @@ def _resolve_to_known_fqcn(
     return None
 
 
+def _build_import_maps(facts: Facts) -> dict[str, dict[str, str]]:
+    imports_by_file: dict[str, dict[str, str]] = {}
+    for imported in getattr(facts, "use_imports", []) or []:
+        if str(getattr(imported, "import_type", "class") or "class") != "class":
+            continue
+        fqcn = _normalize_type_name(str(getattr(imported, "fqcn", "") or ""))
+        file_path = str(getattr(imported, "file_path", "") or "")
+        if not fqcn or not file_path:
+            continue
+        alias = str(getattr(imported, "alias", "") or _base_name(fqcn))
+        imports_by_file.setdefault(file_path, {})[alias.lower()] = fqcn
+    return imports_by_file
+
+
 def build_dependency_graph(facts: Facts) -> DependencyGraph:
     classes_by_fqcn, fqcns_by_basename = _build_resolution_maps(facts.classes)
+    imports_by_file = _build_import_maps(facts)
+    namespaces_by_file = dict(getattr(facts, "php_namespaces", {}) or {})
     g = DependencyGraph()
 
     # Nodes: known classes only.
@@ -168,11 +203,25 @@ def build_dependency_graph(facts: Facts) -> DependencyGraph:
         if not src:
             continue
         if c.extends:
-            dst = _resolve_to_known_fqcn(c.extends, classes_by_fqcn, fqcns_by_basename)
+            dst = _resolve_to_known_fqcn(
+                c.extends,
+                classes_by_fqcn,
+                fqcns_by_basename,
+                file_path=c.file_path,
+                imports_by_file=imports_by_file,
+                namespaces_by_file=namespaces_by_file,
+            )
             if dst:
                 g.add_edge(src, dst)
         for i in c.implements or []:
-            dst = _resolve_to_known_fqcn(i, classes_by_fqcn, fqcns_by_basename)
+            dst = _resolve_to_known_fqcn(
+                i,
+                classes_by_fqcn,
+                fqcns_by_basename,
+                file_path=c.file_path,
+                imports_by_file=imports_by_file,
+                namespaces_by_file=namespaces_by_file,
+            )
             if dst:
                 g.add_edge(src, dst)
 
@@ -188,7 +237,14 @@ def build_dependency_graph(facts: Facts) -> DependencyGraph:
                 t = _parse_param_type(p)
                 if not t:
                     continue
-                dst = _resolve_to_known_fqcn(t, classes_by_fqcn, fqcns_by_basename)
+                dst = _resolve_to_known_fqcn(
+                    t,
+                    classes_by_fqcn,
+                    fqcns_by_basename,
+                    file_path=m.file_path,
+                    imports_by_file=imports_by_file,
+                    namespaces_by_file=namespaces_by_file,
+                )
                 if dst:
                     g.add_edge(owner, dst)
 
@@ -197,7 +253,14 @@ def build_dependency_graph(facts: Facts) -> DependencyGraph:
             t = _normalize_type_name(str(inst))
             if not t:
                 continue
-            dst = _resolve_to_known_fqcn(t, classes_by_fqcn, fqcns_by_basename)
+            dst = _resolve_to_known_fqcn(
+                t,
+                classes_by_fqcn,
+                fqcns_by_basename,
+                file_path=m.file_path,
+                imports_by_file=imports_by_file,
+                namespaces_by_file=namespaces_by_file,
+            )
             if dst:
                 g.add_edge(owner, dst)
 
@@ -210,7 +273,14 @@ def build_dependency_graph(facts: Facts) -> DependencyGraph:
                     continue
                 if c_name.lower() in {"self", "static", "parent"}:
                     continue
-                dst = _resolve_to_known_fqcn(c_name, classes_by_fqcn, fqcns_by_basename)
+                dst = _resolve_to_known_fqcn(
+                    c_name,
+                    classes_by_fqcn,
+                    fqcns_by_basename,
+                    file_path=m.file_path,
+                    imports_by_file=imports_by_file,
+                    namespaces_by_file=namespaces_by_file,
+                )
                 if dst:
                     g.add_edge(owner, dst)
 
@@ -270,4 +340,3 @@ def strongly_connected_components(outgoing: dict[str, set[str]]) -> list[list[st
             strongconnect(v)
 
     return comps
-

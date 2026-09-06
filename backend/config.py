@@ -86,7 +86,12 @@ def write_discovery_file(run_id: str, port: int, token: str) -> Path:
     }
 
     # Atomic write: write to .tmp then rename
-    temp_path.write_text(json.dumps(data))
+    temp_path.write_text(json.dumps(data), encoding="utf-8")
+    try:
+        temp_path.chmod(0o600)
+    except OSError:
+        # Windows ACLs are inherited from the user profile/app-data directory.
+        pass
     os.replace(temp_path, discovery_path)
 
     return discovery_path

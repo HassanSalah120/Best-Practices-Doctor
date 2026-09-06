@@ -6,10 +6,11 @@ Detects API endpoints returning all records without pagination or limit.
 
 from __future__ import annotations
 
-from pathlib import Path
-
+from core.path_utils import normalize_rel_path
+from core.semantic_tokens import contains_concept
 from rules.base import Rule
-from schemas.facts import Facts
+from rules.laravel._inertia_helpers import route_action_name, route_targets_controller_file
+from schemas.facts import Facts, RouteInfo
 from schemas.finding import Category, Finding, Severity
 from schemas.metrics import MethodMetrics
 
@@ -75,7 +76,6 @@ class MissingPaginationRule(Rule):
 
     # Methods that indicate pagination/limit is used
     _PAGINATION_METHODS = {"paginate", "simplepaginate", "cursorpaginate", "limit", "take", "skip", "offset"}
-    _API_ROUTE_FILES = {"routes/api.php"}
     _EXPORT_METHOD_HINTS = ("export", "download", "csv", "xlsx", "report", "print")
     _INDEX_METHOD_HINTS = {"index", "list", "search", "browse"}
 
@@ -118,7 +118,15 @@ class MissingPaginationRule(Rule):
         suppress_export_flows = bool(self.get_threshold("suppress_export_flows", True))
         min_confidence = float(self.get_threshold("min_confidence", 0.0) or 0.0)
 
-        api_route_actions = self._collect_api_route_actions(facts)
+        api_routes = [
+            route
+            for route in (facts.routes or [])
+            if self._is_api_route_file(route)
+        ]
+        controller_files = {
+            normalize_rel_path(str(controller.file_path or "")).lower()
+            for controller in (facts.controllers or [])
+        }
 
         for q in facts.queries:
             # Skip non-SELECT queries
@@ -130,8 +138,17 @@ class MissingPaginationRule(Rule):
             if any(allow in norm_path for allow in self._ALLOWLIST_PATHS):
                 continue
 
-            # Check if query is in a controller (API endpoint)
-            is_controller = self._is_controller_query(norm_path)
+            # Prefer extracted controller/route identity. Folder spelling is
+            # only an isolated-facts fallback.
+            if controller_files:
+                is_controller = norm_path in controller_files
+            elif facts.routes:
+                is_controller = any(
+                    route_targets_controller_file(route, q.file_path or "", facts)
+                    for route in facts.routes
+                )
+            else:
+                is_controller = self._is_controller_query(norm_path)
             if not is_controller:
                 continue
 
@@ -157,17 +174,27 @@ class MissingPaginationRule(Rule):
                 continue
 
             # Check if pagination/limit is used
-            has_pagination = any(method in chain_lower for method in self._PAGINATION_METHODS)
+            chain_methods = {
+                part.split("(", 1)[0].strip().lower()
+                for part in chain_parts
+                if part.strip()
+            }
+            has_pagination = bool(chain_methods & self._PAGINATION_METHODS)
             if has_pagination:
                 continue
 
             # Check if model is known to be large
-            model_lower = (q.model or "").lower().replace("\\", "").replace("_", "")
-            is_large_model = any(large in model_lower for large in self._LARGE_TABLE_MODELS)
+            model_name = str(q.model or "").replace("/", "\\").split("\\")[-1]
+            is_large_model = contains_concept(model_name, self._LARGE_TABLE_MODELS)
             if large_model_only and not is_large_model:
                 continue
 
-            api_context, api_evidence = self._detect_api_context(q.file_path or "", method_name, api_route_actions)
+            api_context, api_evidence = self._detect_api_context(
+                q.file_path or "",
+                method_name,
+                api_routes,
+                facts,
+            )
             if require_api_context and not api_context:
                 continue
             if require_api_context and len(api_evidence) < min_api_context_signals:
@@ -283,28 +310,26 @@ class MissingPaginationRule(Rule):
         from rules.laravel._route_helpers import is_api_route_file
         return is_api_route_file(file_path)
 
-    def _collect_api_route_actions(self, facts: Facts) -> set[str]:
-        actions: set[str] = set()
-        for route in facts.routes or []:
-            action = (route.action or "").strip()
-            if "@" not in action:
-                continue
-            if self._is_api_route_file(route.file_path or "") or str(route.uri or "").startswith("api/"):
-                actions.add(action.lower())
-        return actions
-
-    def _detect_api_context(self, file_path: str, method_name: str, api_route_actions: set[str]) -> tuple[bool, list[str]]:
+    def _detect_api_context(
+        self,
+        file_path: str,
+        method_name: str,
+        api_routes: list[RouteInfo],
+        facts: Facts,
+    ) -> tuple[bool, list[str]]:
         evidence: list[str] = []
-        norm_path = (file_path or "").replace("\\", "/").lower()
-        if "/http/controllers/api/" in norm_path:
-            evidence.append("api_context=controller_path")
-
-        class_name = Path(norm_path).stem
-        if class_name and method_name:
-            probe = f"{class_name}@{method_name}".lower()
-            if any(action.endswith(probe) for action in api_route_actions):
+        norm_path = normalize_rel_path(file_path).lower()
+        if facts.routes:
+            if any(
+                route_targets_controller_file(route, file_path, facts)
+                and route_action_name(route).lower() == method_name.lower()
+                for route in api_routes
+            ):
                 evidence.append("api_context=api_route_controller_match")
+            return bool(evidence), evidence
 
+        if "/http/controllers/api/" in norm_path:
+            evidence.append("api_context=controller_path_fallback")
         return bool(evidence), evidence
 
     def _is_export_flow(self, norm_path: str, method_name: str) -> bool:

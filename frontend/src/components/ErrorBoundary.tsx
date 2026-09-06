@@ -1,4 +1,5 @@
 import { Component, type ErrorInfo, type ReactNode } from "react";
+import { AlertTriangle, RefreshCw, RotateCcw } from "lucide-react";
 
 interface ErrorBoundaryProps {
     children: ReactNode;
@@ -30,20 +31,38 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
                 return this.props.fallback;
             }
             return (
-                <div className="flex min-h-[40vh] items-center justify-center p-8">
+                <div className="flex min-h-screen items-center justify-center bg-slate-950 p-8" role="alert">
                     <div className="max-w-md rounded-xl border border-red-400/30 bg-red-400/10 p-6 text-center">
-                        <div className="mb-3 text-3xl" aria-hidden="true">⚠</div>
+                        <AlertTriangle className="mx-auto mb-3 h-9 w-9 text-red-200" aria-hidden="true" />
                         <h2 className="mb-2 text-lg font-semibold text-red-100">Something went wrong</h2>
                         <p className="mb-4 text-sm text-red-100/70">
-                            {this.state.error?.message || "An unexpected error occurred."}
+                            The current screen could not be rendered. You can retry it without losing the application
+                            session, or reload if the problem continues.
                         </p>
-                        <button
-                            type="button"
-                            onClick={() => this.setState({ hasError: false, error: null })}
-                            className="rounded-md border border-red-400/30 bg-red-500/20 px-4 py-2 text-sm text-red-100 hover:bg-red-500/30"
-                        >
-                            Try again
-                        </button>
+                        {this.state.error?.message ? (
+                            <details className="mb-4 rounded-md border border-red-400/20 bg-black/20 p-3 text-left text-xs text-red-100/70">
+                                <summary className="cursor-pointer font-medium text-red-100/85">Technical details</summary>
+                                <div className="mt-2 break-words font-mono">{this.state.error.message}</div>
+                            </details>
+                        ) : null}
+                        <div className="flex flex-wrap justify-center gap-2">
+                            <button
+                                type="button"
+                                onClick={() => this.setState({ hasError: false, error: null })}
+                                className="inline-flex items-center rounded-md border border-red-400/30 bg-red-500/20 px-4 py-2 text-sm text-red-100 hover:bg-red-500/30"
+                            >
+                                <RefreshCw className="mr-2 h-4 w-4" />
+                                Try again
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => window.location.reload()}
+                                className="inline-flex items-center rounded-md border border-white/15 bg-white/5 px-4 py-2 text-sm text-red-100 hover:bg-white/10"
+                            >
+                                <RotateCcw className="mr-2 h-4 w-4" />
+                                Reload application
+                            </button>
+                        </div>
                     </div>
                 </div>
             );

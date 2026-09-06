@@ -249,6 +249,11 @@ def test_repository_suggestion_batch2_valid_near_invalid():
 
     valid = Facts(project_path=".")
     valid.project_context.backend_architecture_profile = "layered"
+    valid.project_context.backend_team_expectations["repositories_expected"] = {
+        "enabled": True,
+        "confidence": 1.0,
+        "source": "test",
+    }
     valid.controllers.append(controller)
     valid_method = _method(
         "ReportsController",
@@ -280,6 +285,11 @@ def test_repository_suggestion_batch2_valid_near_invalid():
 
     near_miss = Facts(project_path=".")
     near_miss.project_context.backend_architecture_profile = "layered"
+    near_miss.project_context.backend_team_expectations["repositories_expected"] = {
+        "enabled": True,
+        "confidence": 1.0,
+        "source": "test",
+    }
     near_miss.controllers.append(controller)
     near_method = _method("ReportsController", "store", controller.file_path, loc=52)
     near_miss.methods.append(near_method)
@@ -301,6 +311,11 @@ def test_repository_suggestion_batch2_valid_near_invalid():
 
     invalid = Facts(project_path=".")
     invalid.project_context.backend_architecture_profile = "layered"
+    invalid.project_context.backend_team_expectations["repositories_expected"] = {
+        "enabled": True,
+        "confidence": 1.0,
+        "source": "test",
+    }
     invalid.controllers.append(controller)
     invalid_method = _method("ReportsController", "bulkUpdate", controller.file_path, loc=64)
     invalid.methods.append(invalid_method)

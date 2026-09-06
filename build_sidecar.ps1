@@ -1,3 +1,8 @@
+param(
+    [switch]$SkipSetup,
+    [switch]$SkipDependencyInstall
+)
+
 # Build configuration
 $ErrorActionPreference = "Stop"
 
@@ -5,7 +10,7 @@ $SIDE_CAR_NAME = "python-backend"
 $TARGET_TRIPLE = "x86_64-pc-windows-msvc"
 $OUTPUT_NAME = "$SIDE_CAR_NAME-$TARGET_TRIPLE"
 $SETUP_SCRIPT = Join-Path $PSScriptRoot "setup.ps1"
-if (Test-Path $SETUP_SCRIPT) {
+if (-not $SkipSetup -and (Test-Path $SETUP_SCRIPT)) {
     powershell -ExecutionPolicy Bypass -File $SETUP_SCRIPT -SkipNode -Quiet
 }
 
@@ -17,15 +22,19 @@ if (-not (Test-Path $PYTHON)) {
 # Ensure we are in the backend directory
 cd backend
 
-# Ensure Python dependencies are present (one-command dev experience).
-& $PYTHON -m pip install -r requirements.txt
+if (-not $SkipDependencyInstall) {
+    # Ensure Python dependencies are present (one-command developer/build experience).
+    & $PYTHON -m pip install -r requirements.txt
+    if ($LASTEXITCODE -ne 0) { throw "Backend dependency installation failed with exit code $LASTEXITCODE." }
 
-# Install PyInstaller
-& $PYTHON -m pip install pyinstaller
+    & $PYTHON -m pip install pyinstaller
+    if ($LASTEXITCODE -ne 0) { throw "PyInstaller installation failed with exit code $LASTEXITCODE." }
+}
 
 # Build the executable using the spec file (keeps hiddenimports/collect-all in one place).
 # --clean avoids stale cached modules when iterating quickly.
 & $PYTHON -m PyInstaller --noconfirm --clean python-backend.spec
+if ($LASTEXITCODE -ne 0) { throw "PyInstaller build failed with exit code $LASTEXITCODE." }
 
 # Create the binary directory in tauri/src-tauri if it doesn't exist
 $BIN_DIR = "../tauri/src-tauri/binaries"

@@ -7,7 +7,7 @@ from schemas.facts import Facts
 from schemas.finding import Category, Finding, FindingClassification, Severity
 from schemas.metrics import MethodMetrics
 
-from ._helpers import env_value, is_laravel_project, line_for_key, read_project_file
+from ._helpers import env_value, is_laravel_project, production_config_files, read_path, read_project_file, rel_path
 
 
 class AppDebugNotFalseInProductionRule(Rule):
@@ -20,7 +20,7 @@ class AppDebugNotFalseInProductionRule(Rule):
     type = "ast"
     severity_weight = 8
     confidence = "high"
-    fix_suggestion = "Set 'debug' => env('APP_DEBUG', false) in config/app.php and ensure APP_DEBUG=false in .env.example."
+    fix_suggestion = "Set 'debug' => env('APP_DEBUG', false) and ensure the actual production runtime sets APP_DEBUG=false."
     examples = {"bad": "'debug' => true", "good": "'debug' => env('APP_DEBUG', false)"}
     priority = 1
     group = "DevOps"
@@ -55,20 +55,24 @@ class AppDebugNotFalseInProductionRule(Rule):
                 ),
             )
 
-        env_example = read_project_file(facts, ".env.example")
-        if env_value(env_example, "APP_DEBUG") == "true":
+        for path in production_config_files(facts):
+            text = read_path(path)
+            if env_value(text, "APP_DEBUG") != "true":
+                continue
+            relative = rel_path(facts, path)
+            match = re.search(r"APP_DEBUG\s*=", text, re.IGNORECASE)
             findings.append(
                 self.create_finding(
-                    title=".env.example defaults APP_DEBUG to true",
-                    file=".env.example",
-                    line_start=line_for_key(env_example, "APP_DEBUG"),
-                    context=".env.example:APP_DEBUG",
-                    description=".env.example sets APP_DEBUG=true as the default copied value.",
-                    why_it_matters="Deployments copied from the example may accidentally expose debug output in production.",
+                    title="Production deployment config enables debug mode",
+                    file=relative,
+                    line_start=text.count("\n", 0, match.start()) + 1 if match else 1,
+                    context=f"{relative}:APP_DEBUG",
+                    description="A production/deployment-specific file sets APP_DEBUG=true.",
+                    why_it_matters="This is direct repository evidence that stack traces and application internals may be exposed in production.",
                     suggested_fix=self.fix_suggestion,
-                    confidence=0.94,
-                    tags=["devops", "debug", "env"],
-                    evidence_signals=["env_example_app_debug=true"],
+                    confidence=0.97,
+                    tags=["devops", "debug", "env", "production"],
+                    evidence_signals=[f"production_config={relative}", "app_debug=true"],
                 ),
             )
         return findings

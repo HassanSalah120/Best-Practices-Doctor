@@ -29,7 +29,6 @@ class UploadSizeLimitMissingRule(Rule):
         r"['\"](?P<field>[A-Za-z0-9_\-]+)['\"]\s*=>\s*(?P<rules>\[[^\]]+\]|['\"][^'\"]+['\"])",
         re.IGNORECASE | re.DOTALL,
     )
-    _UPLOAD_SIGNAL = re.compile(r"\b(file|image|mimes:|mimetypes:)\b", re.IGNORECASE)
     _AUTH_CONTEXT_HINTS = ("upload", "media", "attachment", "avatar", "document", "file")
     _VALIDATION_CONTEXT_MARKERS = (
         "function rules(",
@@ -95,7 +94,7 @@ class UploadSizeLimitMissingRule(Rule):
             field = str(match.group("field") or "")
             rules_text = str(match.group("rules") or "")
             rules_low = rules_text.lower()
-            if not self._UPLOAD_SIGNAL.search(rules_low):
+            if not self._contains_upload_rule(rules_text):
                 continue
             if self._has_explicit_max_size(rules_low):
                 continue
@@ -141,6 +140,20 @@ class UploadSizeLimitMissingRule(Rule):
     def _has_explicit_max_size(self, rules_low: str) -> bool:
         normalized = str(rules_low or "").replace(" ", "")
         return "max:" in normalized or "->max(" in normalized
+
+    def _contains_upload_rule(self, rules_text: str) -> bool:
+        # Inspect validation rule literals, not arbitrary prose in a response
+        # array. For example, `'message' => 'Provide an image file'` is not an
+        # upload validation rule merely because those words occur in the value.
+        literals = re.findall(r"['\"]([^'\"]*)['\"]", rules_text or "")
+        for literal in literals:
+            for token in literal.lower().split("|"):
+                normalized = token.strip()
+                if normalized in {"file", "image"}:
+                    return True
+                if normalized.startswith(("mimes:", "mimetypes:", "extensions:")):
+                    return True
+        return bool(re.search(r"\b(?:File|ImageFile)\s*::", rules_text or "", re.IGNORECASE))
 
     def _has_manual_size_guard(self, text: str) -> bool:
         low = str(text or "").lower()

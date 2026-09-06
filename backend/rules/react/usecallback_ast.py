@@ -24,7 +24,7 @@ from schemas.metrics import MethodMetrics
 class UseCallbackASTRule(Rule):
     id = "usecallback-ast"
     name = "UseCallback Required (AST)"
-    description = "AST-based detection of inline handlers needing memoization"
+    description = "Legacy Python-AST adapter retained for compatibility; superseded by the calibrated event-handler rule"
     category = Category.REACT_BEST_PRACTICE
     default_severity = Severity.MEDIUM
     type = "ast"

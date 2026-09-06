@@ -21,28 +21,18 @@
   },
   "scanned_at": "2024-01-01T00:00:00Z",
   "duration_ms": 0,
-  "files_scanned": 2,
+  "files_scanned": 7,
   "classes_found": 1,
   "methods_found": 1,
   "score": {
-    "overall": 94,
-    "security": 85,
+    "overall": 97,
+    "security": 91,
     "performance": 100,
-    "architecture": 99,
+    "architecture": 100,
     "quality": 99,
     "accessibility": 100
   },
   "findings": [
-    {
-      "id": "finding_0b348cb19136",
-      "fingerprint": "0b348cb19136",
-      "rule_id": "storage-paths-not-in-gitignore",
-      "category": "security",
-      "severity": "high",
-      "classification": "risk",
-      "file": ".gitignore",
-      "context": "project:.gitignore:storage-paths"
-    },
     {
       "id": "finding_13f9115493f6",
       "fingerprint": "13f9115493f6",
@@ -84,16 +74,6 @@
       "context": "coverage:below-threshold"
     },
     {
-      "id": "finding_67bd087fae2e",
-      "fingerprint": "67bd087fae2e",
-      "rule_id": "error-pages-missing",
-      "category": "laravel_best_practice",
-      "severity": "high",
-      "classification": "advisory",
-      "file": "",
-      "context": "resources/views/errors"
-    },
-    {
       "id": "finding_6e610b72b2b6",
       "fingerprint": "6e610b72b2b6",
       "rule_id": "controller-inline-validation",
@@ -102,16 +82,6 @@
       "classification": "advisory",
       "file": "app/Http/Controllers/UserController.php",
       "context": "App\\Http\\Controllers\\UserController::store"
-    },
-    {
-      "id": "finding_8d6239219940",
-      "fingerprint": "8d6239219940",
-      "rule_id": "env-example-missing-or-out-of-sync",
-      "category": "security",
-      "severity": "high",
-      "classification": "risk",
-      "file": ".env.example",
-      "context": "project:.env.example"
     }
   ],
   "findings_by_file": {},
@@ -120,5 +90,6 @@
   "findings_by_classification": {},
   "file_summaries": [],
   "summary": "",
-  "ruleset_path": null
+  "ruleset_path": null,
+  "rules_effective": []
 }

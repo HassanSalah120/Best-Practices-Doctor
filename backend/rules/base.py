@@ -160,7 +160,14 @@ class Rule(ABC):
             if not (react_project_type or has_react_facts or context_is_react):
                 return False
 
-        if self.applicable_project_types and project_type:
+        # `unknown` means detection was inconclusive, not that a rule is
+        # inapplicable. The framework fact gates above can still establish a
+        # React/Laravel surface for unconventional repository layouts.
+        if (
+            self.applicable_project_types
+            and project_type
+            and normalized_project_type not in {"unknown", "other"}
+        ):
             return project_type in self.applicable_project_types
 
         return True

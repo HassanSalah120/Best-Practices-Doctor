@@ -11,6 +11,7 @@ import re
 
 from core.regex_scan import regex_scan
 from rules.base import Rule
+from rules.laravel._inertia_helpers import route_targets_controller_file
 from rules.laravel._route_helpers import is_api_route_file
 from schemas.facts import Facts
 from schemas.finding import Category, Finding, Severity
@@ -137,6 +138,14 @@ class NoJsonEncodeInControllersRule(Rule):
 
     def _detect_api_context(self, file_path: str, content: str, facts: Facts) -> tuple[bool, list[str]]:
         evidence: list[str] = []
+        for route in facts.routes or []:
+            if is_api_route_file(route) and route_targets_controller_file(route, file_path, facts):
+                evidence.append("api_context=api_route_controller_match")
+                return True, evidence
+        if facts.routes:
+            return False, evidence
+
+        # Fallback only when route facts are unavailable.
         fp = (file_path or "").replace("\\", "/").lower()
         if "/http/controllers/api/" in fp:
             evidence.append("api_context=controller_path")
@@ -145,16 +154,4 @@ class NoJsonEncodeInControllersRule(Rule):
             evidence.append("api_context=namespace")
             return True, evidence
 
-        class_match = self._CLASS_PATTERN.search(content or "")
-        if not class_match:
-            return False, evidence
-        class_name = class_match.group(1)
-        for route in facts.routes or []:
-            route_file = (route.file_path or "").replace("\\", "/").lower()
-            if not is_api_route_file(route):
-                continue
-            controller_ref = str(route.controller or route.action or "")
-            if class_name.lower() in controller_ref.lower():
-                evidence.append("api_context=api_route_controller_match")
-                return True, evidence
         return False, evidence

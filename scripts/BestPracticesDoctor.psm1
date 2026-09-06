@@ -107,7 +107,7 @@ function Get-DiscoveryFileForRunId([string]$RunId) {
 
 function Get-RunIdFromLogs([string]$LogPath, [datetime]$StartTime, [int]$MaxWaitSeconds = 15) {
     $deadline = (Get-Date).AddSeconds($MaxWaitSeconds)
-    $rx = [regex]"bpd-discovery-([0-9a-fA-F-]{36})\\.json"
+    $rx = [regex]"bpd-discovery-([0-9a-fA-F-]{36})\.json"
     while ((Get-Date) -lt $deadline) {
         try {
             if (Test-Path $LogPath) {
@@ -197,29 +197,6 @@ function Test-BackendHealth([string]$Url) {
     }
 }
 
-function Extract-BackendFromLogs([string]$LogPath) {
-    try {
-        if (-not (Test-Path $LogPath)) { return $null }
-        $content = Get-Content -Path $LogPath -Raw -ErrorAction SilentlyContinue
-        if (-not $content) { return $null }
-        
-        if ($content -match "Backend info loaded \(python fallback\): Port (\d+), Token found") {
-            $port = $matches[1]
-            if ($content -match "Uvicorn running on http://127\.0\.0\.1:(\d+)") {
-                $port = $matches[1]
-                return @{
-                    Port = [int]$port
-                    Host = "127.0.0.1"
-                    Token = ""
-                }
-            }
-        }
-        return $null
-    } catch {
-        return $null
-    }
-}
-
 #endregion
 
 #region NPM Command Resolution
@@ -268,7 +245,7 @@ Export-ModuleMember -Function @(
     "Test-NpmInstalled", "Install-NpmDependencies"
     "Get-LatestDiscoveryFile", "Get-DiscoveryFileForRunId", "Get-RunIdFromLogs", "Read-DiscoveryFile"
     "Write-BPDStatus", "Get-LogPath", "Clear-LogFiles", "Read-LogTail", "Tail-FromOffset"
-    "Test-BackendHealth", "Extract-BackendFromLogs"
+    "Test-BackendHealth"
     "Get-NpmCommand"
     "New-MCPConfig", "Save-MCPConfig"
 )

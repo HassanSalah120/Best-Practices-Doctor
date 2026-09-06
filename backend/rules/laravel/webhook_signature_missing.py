@@ -6,7 +6,9 @@ Detects webhook/callback routes that do not show explicit signature verification
 
 from __future__ import annotations
 
+from core.semantic_tokens import contains_concept
 from rules.base import Rule
+from rules.laravel._inertia_helpers import resolve_route_method
 from schemas.facts import Facts, MethodInfo, RouteInfo
 from schemas.finding import Category, Finding, FindingClassification, Severity
 from schemas.metrics import MethodMetrics
@@ -23,13 +25,11 @@ class WebhookSignatureMissingRule(Rule):
 
     _WEBHOOK_TOKENS = (
         "webhook",
-        "callback",
         "stripe",
         "twilio",
         "paymob",
         "github",
         "slack",
-        "provider",
     )
     _SIGNATURE_MIDDLEWARE_TOKENS = (
         "signed",
@@ -38,6 +38,9 @@ class WebhookSignatureMissingRule(Rule):
         "validate.webhook",
         "webhook.signature",
         "hmac",
+        "verifywebhook",
+        "webhookverifier",
+        "webhookvalidator",
     )
     _SIGNATURE_CALL_TOKENS = (
         "validatesignature",
@@ -68,11 +71,12 @@ class WebhookSignatureMissingRule(Rule):
         facts: Facts,
         metrics: dict[str, MethodMetrics] | None = None,
     ) -> list[Finding]:
-        require_external_integrations = bool(self.get_threshold("require_external_integrations_capability", False))
-        if require_external_integrations and not self._capability_enabled(facts, "external_integrations_heavy"):
-            return []
-
         findings: list[Finding] = []
+        if bool(self.get_threshold("require_external_integrations_capability", False)) and not self._capability_enabled(
+            facts,
+            "external_integrations_heavy",
+        ):
+            return findings
         min_confidence = float(self.get_threshold("min_confidence", 0.0) or 0.0)
 
         for route in facts.routes or []:
@@ -81,7 +85,7 @@ class WebhookSignatureMissingRule(Rule):
             if self._has_signature_middleware(route):
                 continue
 
-            method = self._resolve_method(route, facts.methods or [])
+            method = resolve_route_method(route, facts)
             if method is None:
                 # High-confidence-first: if we cannot resolve handler method, do not fire.
                 continue
@@ -136,28 +140,14 @@ class WebhookSignatureMissingRule(Rule):
                 str(route.name or "").lower(),
             ],
         )
-        return any(token in payload for token in self._WEBHOOK_TOKENS)
+        if contains_concept(payload, ("webhook",)):
+            return True
+        provider = contains_concept(payload, (token for token in self._WEBHOOK_TOKENS if token != "webhook"))
+        event_receiver = contains_concept(payload, ("event", "notification", "hook"))
+        return provider and event_receiver
 
     def _has_signature_middleware(self, route: RouteInfo) -> bool:
-        middleware_text = " ".join(str(item or "").lower() for item in (route.middleware or []))
-        return any(token in middleware_text for token in self._SIGNATURE_MIDDLEWARE_TOKENS)
-
-    def _resolve_method(self, route: RouteInfo, methods: list[MethodInfo]) -> MethodInfo | None:
-        target_action = str(route.action or "").strip()
-        if "@" in target_action:
-            target_action = target_action.rsplit("@", 1)[-1]
-        target_action_low = target_action.lower()
-        target_controller = str(route.controller or "").strip().split("\\")[-1].replace("Controller", "").lower()
-
-        for method in methods:
-            if str(method.name or "").lower() != target_action_low:
-                continue
-            class_name = str(method.class_name or "").replace("Controller", "").lower()
-            class_fqcn = str(method.class_fqcn or "").replace("Controller", "").lower()
-            if target_controller and target_controller not in class_name and target_controller not in class_fqcn:
-                continue
-            return method
-        return None
+        return contains_concept(route.middleware or [], self._SIGNATURE_MIDDLEWARE_TOKENS)
 
     def _method_has_signature_verification(self, method: MethodInfo) -> bool:
         call_sites = [str(call or "").lower() for call in (method.call_sites or [])]

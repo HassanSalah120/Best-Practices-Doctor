@@ -66,8 +66,13 @@ def test_route_list_json_import_prefers_artisan_and_preserves_static_locations(t
         )
 
     monkeypatch.setattr("core.runtime_contracts.subprocess.run", lambda *args, **kwargs: Result())
+    monkeypatch.setattr(RuntimeContractAnalyzer, "_resolve_php_binary", lambda self: ("php", None))
 
-    routes, warning = RuntimeContractAnalyzer().load_routes(tmp_path, facts)
+    routes, warning = RuntimeContractAnalyzer().load_routes(
+        tmp_path,
+        facts,
+        allow_project_execution=True,
+    )
 
     assert warning is None
     assert [(route.method, route.uri, route.name, route.file_path) for route in routes] == [
@@ -261,6 +266,124 @@ export default function Show({ thread, currentUser }: Props) {
     _, findings = RuntimeContractAnalyzer().analyze(facts=facts, project_path=str(tmp_path), mode="static")
 
     assert [finding for finding in findings if finding.rule_id == "runtime-inertia-props"] == []
+
+
+def test_inertia_nested_callback_component_props_are_not_page_props(tmp_path):
+    controller = _class("AdminController", "App\\Http\\Controllers\\AdminController", "app/Http/Controllers/AdminController.php")
+    page = "resources/js/Pages/Admin/Index.tsx"
+    _write(
+        tmp_path / controller.file_path,
+        """<?php
+class AdminController {
+    public function index() {
+        return Inertia::render('Admin/Index', ['items' => []]);
+    }
+}
+""",
+    )
+    _write(
+        tmp_path / page,
+        """function ConfirmDialog({ id, onCancel, onConfirm }: {
+  id: number;
+  onCancel: () => void;
+  onConfirm: (id: number) => Promise<void>;
+}) {
+  return null;
+}
+
+export default function Index({ items = [] }: { items?: Array<object> }) {
+  return <ConfirmDialog id={1} onCancel={() => {}} onConfirm={async () => {}} />;
+}
+""",
+    )
+    facts = Facts(
+        project_path=str(tmp_path),
+        files=[controller.file_path, page],
+        classes=[controller],
+        controllers=[controller],
+        methods=[_method("index", controller, [])],
+        routes=[_route("GET", "admin", "admin.index", action="index")],
+    )
+
+    _, findings = RuntimeContractAnalyzer().analyze(facts=facts, project_path=str(tmp_path), mode="static")
+
+    assert [finding for finding in findings if finding.rule_id == "runtime-inertia-props"] == []
+
+
+def test_inertia_page_resolution_uses_unique_inventory_suffix_not_fixed_folder(tmp_path):
+    controller = _class("UserController", "App\\Http\\Controllers\\UserController", "app/Http/Controllers/UserController.php")
+    page = "frontend/screens/Accounts/Index.tsx"
+    _write(
+        tmp_path / controller.file_path,
+        "<?php class UserController { public function index() { return Inertia::render('Accounts/Index', ['users' => []]); } }",
+    )
+    _write(
+        tmp_path / page,
+        "export default function Index({ users }: { users: object[] }) { return null; }",
+    )
+    facts = Facts(
+        project_path=str(tmp_path),
+        files=[controller.file_path, page],
+        classes=[controller],
+        controllers=[controller],
+        methods=[_method("index", controller)],
+        routes=[_route("GET", "users", "users.index", action="index")],
+    )
+
+    _, findings = RuntimeContractAnalyzer().analyze(facts=facts, project_path=str(tmp_path), mode="static")
+
+    assert [finding for finding in findings if finding.rule_id in {"runtime-inertia-page", "runtime-inertia-props"}] == []
+
+
+def test_inertia_globally_shared_props_satisfy_page_contract(tmp_path):
+    controller = _class("UserController", "App\\Http\\Controllers\\UserController", "app/Http/Controllers/UserController.php")
+    middleware = _class(
+        "FrontendMiddleware",
+        "App\\Http\\Middleware\\FrontendMiddleware",
+        "app/Http/Middleware/FrontendMiddleware.php",
+    ).model_copy(update={"extends": "Inertia\\Middleware"})
+    page = "client/entries/Dashboard.tsx"
+    _write(
+        tmp_path / controller.file_path,
+        "<?php class UserController { public function index() { return Inertia::render('Dashboard', ['items' => []]); } }",
+    )
+    _write(
+        tmp_path / middleware.file_path,
+        """<?php
+class FrontendMiddleware extends Middleware {
+    public function share(Request $request): array {
+        return [...parent::share($request), 'auth' => ['user' => $request->user()]];
+    }
+}
+""",
+    )
+    _write(
+        tmp_path / page,
+        "export default function Dashboard({ auth, items }: { auth: object; items: object[] }) { return null; }",
+    )
+    facts = Facts(
+        project_path=str(tmp_path),
+        files=[controller.file_path, middleware.file_path, page],
+        classes=[controller, middleware],
+        controllers=[controller],
+        methods=[_method("index", controller), _method("share", middleware)],
+        routes=[_route("GET", "dashboard", "dashboard", action="index")],
+    )
+
+    _, findings = RuntimeContractAnalyzer().analyze(facts=facts, project_path=str(tmp_path), mode="static")
+
+    assert [finding for finding in findings if finding.rule_id == "runtime-inertia-props"] == []
+
+
+def test_wrapped_default_export_resolves_page_component_props():
+    source = """
+type SharedProps = { tenant: object };
+type Props = SharedProps & { account: object; optional?: string };
+function AccountPage({ account, optional = '' }: Props) { return null; }
+export default memo(AccountPage);
+"""
+
+    assert RuntimeContractAnalyzer()._extract_required_react_props(source) == {"account", "tenant"}
 
 
 def test_matching_use_form_payload_and_confirmed_rule_do_not_create_false_positive(tmp_path):
@@ -461,6 +584,8 @@ def test_safe_get_probe_converts_500_response_to_defect(tmp_path, monkeypatch):
     )
 
     assert summary.runtime_probed == 1
+    assert summary.runtime_eligible == 1
+    assert summary.runtime_status == "verified"
     assert any(finding.rule_id == "runtime-runtime-probe" for finding in findings)
 
 
@@ -504,3 +629,113 @@ class UserController {
     assert summary.skipped["mutating_generated_test_only"] == 1
     assert summary.generated_test_items
     assert "post('/users'" in summary.generated_test_items[0].content
+
+
+def test_generated_web_test_uses_valid_status_and_validation_assertions():
+    analyzer = RuntimeContractAnalyzer()
+    generated = analyzer._build_feature_test(
+        _route("POST", "users", "users.store"),
+        title="Generated scaffold",
+        reason="Coverage scaffold.",
+        issue_ids=[],
+        required_fields={"email"},
+        inertia_page=None,
+        inertia_props=set(),
+        auth_required=False,
+    )
+
+    assert "assertSessionHasErrors(['email'])" in generated.content
+    assert "$this->assertLessThan(500, $response->getStatusCode());" in generated.content
+    assert "assertStatus(fn" not in generated.content
+    assert "use function Pest\\Laravel" not in generated.content
+    assert generated.file_name.startswith("tests/Feature/RuntimeContractGuard/UsersStore_")
+    assert generated.file_name.endswith("Test.php")
+
+
+def test_generated_api_test_uses_json_validation_contract():
+    analyzer = RuntimeContractAnalyzer()
+    route = _route("POST", "v1/users", "users.store").model_copy(update={"middleware": ["api"]})
+    generated = analyzer._build_feature_test(
+        route,
+        title="Generated API scaffold",
+        reason="Coverage scaffold.",
+        issue_ids=[],
+        required_fields={"email"},
+        inertia_page=None,
+        inertia_props=set(),
+        auth_required=False,
+    )
+
+    assert "$this->postJson('/v1/users', [])" in generated.content
+    assert "assertStatus(422)->assertJsonValidationErrors(['email'])" in generated.content
+    assert "assertSessionHasErrors" not in generated.content
+
+
+def test_generated_authenticated_test_has_no_unreachable_request_code():
+    analyzer = RuntimeContractAnalyzer()
+    generated = analyzer._build_feature_test(
+        _route("POST", "logout", "logout"),
+        title="Generated authenticated scaffold",
+        reason="Coverage scaffold.",
+        issue_ids=[],
+        required_fields=set(),
+        inertia_page=None,
+        inertia_props=set(),
+        auth_required=True,
+    )
+
+    assert "markTestSkipped" in generated.content
+    assert "$response" not in generated.content
+
+
+def test_generated_inertia_assertion_is_closed_with_and_without_props():
+    analyzer = RuntimeContractAnalyzer()
+    route = _route("GET", "dashboard", "dashboard", action="index")
+
+    without_props = analyzer._build_feature_test(
+        route,
+        title="Dashboard scaffold",
+        reason="Coverage scaffold.",
+        issue_ids=[],
+        required_fields=set(),
+        inertia_page="Dashboard",
+        inertia_props=set(),
+        auth_required=False,
+    )
+    with_props = analyzer._build_feature_test(
+        route,
+        title="Dashboard props scaffold",
+        reason="Coverage scaffold.",
+        issue_ids=[],
+        required_fields=set(),
+        inertia_page="Dashboard",
+        inertia_props={"users"},
+        auth_required=False,
+    )
+
+    assert "$page->component('Dashboard'));" in without_props.content
+    assert "->has('users'));" in with_props.content
+
+
+def test_missing_php_binary_has_actionable_static_fallback_warning(tmp_path, monkeypatch):
+    (tmp_path / "artisan").write_text("", encoding="utf-8")
+    facts = Facts(project_path=str(tmp_path), routes=[_route("GET", "users", "users.index", action="index")])
+    analyzer = RuntimeContractAnalyzer()
+    monkeypatch.setattr(
+        analyzer,
+        "_resolve_php_binary",
+        lambda: (
+            None,
+            "PHP CLI was not found; static routes were used. Add PHP to PATH or set BPD_PHP_BINARY.",
+        ),
+    )
+
+    routes, warning = analyzer.load_routes(
+        tmp_path,
+        facts,
+        allow_project_execution=True,
+    )
+
+    assert routes == facts.routes
+    assert warning is not None
+    assert "BPD_PHP_BINARY" in warning

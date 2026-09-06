@@ -25,10 +25,10 @@
   "classes_found": 24,
   "methods_found": 40,
   "score": {
-    "overall": 85,
-    "security": 71,
+    "overall": 87,
+    "security": 76,
     "performance": 89,
-    "architecture": 92,
+    "architecture": 93,
     "quality": 96,
     "accessibility": 100
   },
@@ -44,24 +44,14 @@
       "context": "App\\Contracts\\UserServiceInterface"
     },
     {
-      "id": "finding_03e4b3f9393d",
-      "fingerprint": "03e4b3f9393d",
-      "rule_id": "no-log-debug-in-app",
-      "category": "maintainability",
-      "severity": "low",
+      "id": "finding_22ec5beb98cf",
+      "fingerprint": "22ec5beb98cf",
+      "rule_id": "error-pages-missing",
+      "category": "laravel_best_practice",
+      "severity": "medium",
       "classification": "advisory",
-      "file": "app/Services/EnvBad.php",
-      "context": "Log::debug"
-    },
-    {
-      "id": "finding_0b348cb19136",
-      "fingerprint": "0b348cb19136",
-      "rule_id": "storage-paths-not-in-gitignore",
-      "category": "security",
-      "severity": "high",
-      "classification": "risk",
-      "file": ".gitignore",
-      "context": "project:.gitignore:storage-paths"
+      "file": "",
+      "context": "detected Inertia/React or Blade error surface"
     },
     {
       "id": "finding_238ae9fa09c6",
@@ -114,16 +104,6 @@
       "context": "\\App\\Models\\User::all"
     },
     {
-      "id": "finding_57c74fe08132",
-      "fingerprint": "57c74fe08132",
-      "rule_id": "unused-service-class",
-      "category": "maintainability",
-      "severity": "medium",
-      "classification": "advisory",
-      "file": "app/Services/CoupledService.php",
-      "context": "App\\Services\\CoupledService"
-    },
-    {
       "id": "finding_5b752239f209",
       "fingerprint": "5b752239f209",
       "rule_id": "prefer-imports",
@@ -132,16 +112,6 @@
       "classification": "advisory",
       "file": "app/Services/CoupledService.php",
       "context": "App\\Http\\Controllers\\ThinController"
-    },
-    {
-      "id": "finding_6050f91b77b9",
-      "fingerprint": "6050f91b77b9",
-      "rule_id": "unused-service-class",
-      "category": "maintainability",
-      "severity": "medium",
-      "classification": "advisory",
-      "file": "app/Services/UnusedService.php",
-      "context": "App\\Services\\UnusedService"
     },
     {
       "id": "finding_614ad7940458",
@@ -182,16 +152,6 @@
       "classification": "risk",
       "file": "app/Http/Controllers/SecurityBadController.php",
       "context": "App\\Http\\Controllers\\SecurityBadController::run"
-    },
-    {
-      "id": "finding_67bd087fae2e",
-      "fingerprint": "67bd087fae2e",
-      "rule_id": "error-pages-missing",
-      "category": "laravel_best_practice",
-      "severity": "high",
-      "classification": "advisory",
-      "file": "",
-      "context": "resources/views/errors"
     },
     {
       "id": "finding_6a1b6348dfa4",
@@ -262,16 +222,6 @@
       "classification": "advisory",
       "file": "app/Services/CoupledService.php",
       "context": "App\\Support\\DupeA"
-    },
-    {
-      "id": "finding_8d6239219940",
-      "fingerprint": "8d6239219940",
-      "rule_id": "env-example-missing-or-out-of-sync",
-      "category": "security",
-      "severity": "high",
-      "classification": "risk",
-      "file": ".env.example",
-      "context": "project:.env.example"
     },
     {
       "id": "finding_9330e87f4073",
@@ -420,5 +370,6 @@
   "findings_by_classification": {},
   "file_summaries": [],
   "summary": "",
-  "ruleset_path": null
+  "ruleset_path": null,
+  "rules_effective": []
 }

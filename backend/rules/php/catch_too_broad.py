@@ -45,7 +45,7 @@ class CatchTooBroadRule(Rule):
         facts: Facts,
         metrics: dict[str, MethodMetrics] | None = None,
     ) -> list[Finding]:
-        if self._is_test_file(file_path) or self._is_global_handler(file_path):
+        if self._is_test_file(file_path) or self._is_global_handler(content or ""):
             return []
         findings: list[Finding] = []
         for match in re.finditer(r"catch\s*\(\s*\\?(?:Exception|Throwable)\s+\$(?P<var>[A-Za-z_][A-Za-z0-9_]*)\s*\)\s*\{", content or ""):
@@ -94,6 +94,26 @@ class CatchTooBroadRule(Rule):
         norm = (file_path or "").replace("\\", "/").lower()
         return "/tests/" in f"/{norm}" or norm.endswith(("test.php", "tests.php"))
 
-    def _is_global_handler(self, file_path: str) -> bool:
-        norm = (file_path or "").replace("\\", "/").lower()
-        return norm.endswith("app/exceptions/handler.php") or "/middleware/" in f"/{norm}"
+    @staticmethod
+    def _is_global_handler(content: str) -> bool:
+        """Recognize framework exception boundaries from code, not location.
+
+        Middleware is not automatically exempt: a broad catch that silently
+        returns a fallback there can hide production failures just as easily as
+        one in a service.
+        """
+        text = content or ""
+        class_handler = bool(
+            re.search(
+                r"\bclass\s+\w+\b[^{;]*\bextends\b[^{;]*(?:Exception)?Handler\b",
+                text,
+                re.IGNORECASE,
+            ),
+        )
+        global_methods = bool(
+            re.search(r"\bfunction\s+(?:report|render|register)\s*\(", text, re.IGNORECASE),
+        )
+        bootstrap_boundary = bool(
+            re.search(r"\bwithExceptions\s*\(\s*function\b", text, re.IGNORECASE),
+        )
+        return bootstrap_boundary or class_handler and global_methods

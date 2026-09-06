@@ -4,6 +4,7 @@ Action Class Suggestion Rule
 Suggests converting single-method services into Action classes (use-case oriented).
 """
 from rules.base import Rule
+from core.project_recommendations import enabled_team_standards
 from schemas.facts import ClassInfo, Facts, MethodInfo
 from schemas.finding import Category, Finding, Severity
 from schemas.metrics import MethodMetrics
@@ -44,6 +45,9 @@ class ActionClassSuggestionRule(Rule):
     ) -> list[Finding]:
         findings: list[Finding] = []
         project_has_action_architecture = self._has_action_architecture(facts)
+        action_expected = "services_actions_expected" in enabled_team_standards(facts)
+        if not project_has_action_architecture or not action_expected:
+            return findings
 
         services = list(getattr(facts, "services", []) or [])
         if not services:
@@ -76,7 +80,7 @@ class ActionClassSuggestionRule(Rule):
             # Skip abstract classes - they are base classes used via inheritance
             if getattr(svc, "is_abstract", False):
                 continue
-            if project_has_action_architecture and self._looks_like_intentional_single_use_service(svc, publics[0]):
+            if self._looks_like_intentional_single_use_service(svc, publics[0]):
                 continue
 
             only = publics[0]
@@ -107,7 +111,8 @@ class ActionClassSuggestionRule(Rule):
                         "4. Update call sites to use the Action"
                     ),
                     tags=["architecture", "actions", "services"],
-                    confidence=0.7,
+                    confidence=0.78,
+                    evidence_signals=["action_architecture_detected=true", "actions_expected=true", "single_public_method=true"],
                 ),
             )
 

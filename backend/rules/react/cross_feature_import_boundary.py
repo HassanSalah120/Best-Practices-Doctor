@@ -68,6 +68,10 @@ class CrossFeatureImportBoundaryRule(Rule):
         source_feature, _ = self._feature_segments(normalized_file)
         if not source_feature:
             return []
+        if bool(self.get_threshold("require_feature_boundary_convention", True)):
+            min_entrypoints = max(1, int(self.get_threshold("min_feature_entrypoints", 2)))
+            if self._feature_entrypoint_count(facts) < min_entrypoints:
+                return []
 
         allow_entrypoint_import = bool(self.get_threshold("allow_entrypoint_import", True))
         max_findings_per_file = max(1, int(self.get_threshold("max_findings_per_file", 3)))
@@ -124,6 +128,18 @@ class CrossFeatureImportBoundaryRule(Rule):
             )
 
         return findings
+
+    def _feature_entrypoint_count(self, facts: Facts) -> int:
+        entrypoints: set[str] = set()
+        pattern = re.compile(
+            r"(?:^|/)features/(?P<feature>[^/]+)/(?:index|public/index)\.(?:js|jsx|ts|tsx)$",
+            re.IGNORECASE,
+        )
+        for raw_path in getattr(facts, "files", []) or []:
+            match = pattern.search(str(raw_path or "").replace("\\", "/"))
+            if match:
+                entrypoints.add(str(match.group("feature") or "").lower())
+        return len(entrypoints)
 
     def _resolve_import(self, importer_path: str, import_target: str) -> str:
         target = (import_target or "").strip().replace("\\", "/")

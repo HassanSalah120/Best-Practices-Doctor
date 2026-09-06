@@ -190,6 +190,114 @@ def test_authorization_missing_on_sensitive_reads_skips_when_controller_uses_aut
     assert findings == []
 
 
+def test_sensitive_read_route_guard_is_scoped_to_controller_fqcn():
+    facts = Facts(project_path=".")
+    guarded_file = "modules/Admin/PatientsController.php"
+    unguarded_file = "modules/Clinic/PatientsController.php"
+    guarded = ClassInfo(
+        name="PatientsController",
+        fqcn="Modules\\Admin\\PatientsController",
+        file_path=guarded_file,
+        file_hash="admin",
+    )
+    unguarded = ClassInfo(
+        name="PatientsController",
+        fqcn="Modules\\Clinic\\PatientsController",
+        file_path=unguarded_file,
+        file_hash="clinic",
+    )
+    facts.classes.extend([guarded, unguarded])
+    facts.controllers.extend([guarded, unguarded])
+    facts.methods.append(
+        MethodInfo(
+            name="show",
+            class_name="PatientsController",
+            class_fqcn="Modules\\Clinic\\PatientsController",
+            file_path=unguarded_file,
+            file_hash="clinic",
+            line_start=12,
+            line_end=28,
+        ),
+    )
+    facts.queries.append(
+        QueryUsage(
+            file_path=unguarded_file,
+            line_number=14,
+            method_name="show",
+            model="Patient",
+            method_chain="findOrFail",
+        ),
+    )
+    facts.routes.extend(
+        [
+            RouteInfo(
+                method="GET",
+                uri="/admin/patients/{patient}",
+                controller="Modules\\Admin\\PatientsController",
+                action="show",
+                middleware=["web", "auth", "can:view,patient"],
+                file_path="modules/Admin/routes.php",
+            ),
+            RouteInfo(
+                method="GET",
+                uri="/clinic/patients/{patient}",
+                controller="Modules\\Clinic\\PatientsController",
+                action="show",
+                middleware=["web", "auth"],
+                file_path="modules/Clinic/routes.php",
+            ),
+        ],
+    )
+
+    findings = AuthorizationMissingOnSensitiveReadsRule(RuleConfig()).analyze(facts)
+    assert len(findings) == 1
+    assert findings[0].file == unguarded_file
+
+
+def test_authorization_missing_on_sensitive_reads_skips_mutating_admin_route():
+    facts = Facts(project_path=".")
+    facts.controllers.append(
+        ClassInfo(
+            name="ManagementController",
+            fqcn="App\\Http\\Controllers\\Admin\\ManagementController",
+            file_path="app/Http/Controllers/Admin/ManagementController.php",
+            file_hash="deadbeef",
+        ),
+    )
+    facts.methods.append(
+        MethodInfo(
+            name="bulkMoveWords",
+            class_name="ManagementController",
+            class_fqcn="App\\Http\\Controllers\\Admin\\ManagementController",
+            file_path="app/Http/Controllers/Admin/ManagementController.php",
+            file_hash="deadbeef",
+            line_start=140,
+            line_end=150,
+        ),
+    )
+    facts.queries.append(
+        QueryUsage(
+            file_path="app/Http/Controllers/Admin/ManagementController.php",
+            line_number=143,
+            method_name="bulkMoveWords",
+            model="Category",
+            method_chain="findOrFail",
+        ),
+    )
+    facts.routes.append(
+        RouteInfo(
+            method="POST",
+            uri="/admin/words/bulk-move",
+            controller="Admin\\ManagementController",
+            action="bulkMoveWords",
+            middleware=["web", "auth", "verified", "admin"],
+            file_path="routes/web.php",
+        ),
+    )
+
+    assert AuthorizationMissingOnSensitiveReadsRule(RuleConfig()).analyze(facts) == []
+
+
 def test_insecure_session_cookie_config_flags_weak_settings():
     rule = InsecureSessionCookieConfigRule(RuleConfig())
     facts = Facts(project_path=".")
@@ -251,7 +359,7 @@ $response->headers->set('Content-Security-Policy', \"default-src 'self'; script-
 
 
 def test_unsafe_csp_policy_calibrates_inline_styles_without_claiming_script_execution():
-    rule = UnsafeCspPolicyRule(RuleConfig())
+    rule = UnsafeCspPolicyRule(RuleConfig(thresholds={"report_style_inline": True}))
     facts = Facts(project_path=".")
     content = """
 <?php
@@ -264,6 +372,28 @@ $response->headers->set('Content-Security-Policy', "default-src 'self'; style-sr
     assert findings[0].severity.value == "medium"
     assert "does not by itself enable inline JavaScript" in findings[0].why_it_matters
     assert "style-src" in findings[0].context
+
+
+def test_unsafe_csp_policy_omits_style_only_allowance_in_normal_scan():
+    rule = UnsafeCspPolicyRule(RuleConfig())
+    facts = Facts(project_path=".")
+    content = """<?php
+$response->headers->set('Content-Security-Policy', "default-src 'self'; style-src 'self' 'unsafe-inline'");
+"""
+
+    assert rule.analyze_regex("src/Http/BrowserPolicy.php", content, facts) == []
+
+
+def test_unsafe_csp_policy_understands_javascript_development_guard():
+    rule = UnsafeCspPolicyRule(RuleConfig())
+    facts = Facts(project_path=".")
+    content = """
+if (import.meta.env.DEV) {
+  policy += "script-src 'self' 'unsafe-eval'";
+}
+"""
+
+    assert rule.analyze_regex("build/security-policy.ts", content, facts) == []
 
 
 def test_unsafe_csp_policy_skips_nonce_compatibility_fallback():

@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import re
 
+from core.source_scopes import shares_function_scope
+from core.test_detection import is_test_like_path
 from rules.base import Rule
 from schemas.facts import Facts
 from schemas.finding import Category, Finding, FindingClassification, Severity
@@ -75,14 +77,17 @@ class ClientOpenRedirectUnvalidatedNavigationRule(Rule):
     ) -> list[Finding]:
         text = content or ""
         low_path = str(file_path or "").lower().replace("\\", "/")
-        if any(marker in low_path for marker in self._ALLOWLIST_PATH_MARKERS):
+        if is_test_like_path(file_path) or any(marker in low_path for marker in self._ALLOWLIST_PATH_MARKERS):
             return []
 
         require_public_surface = bool(self.get_threshold("require_public_surface_capability", False))
         if require_public_surface and not self._has_public_surface_capability(facts):
             return []
 
-        source_vars = {str(match.group("var") or "").strip() for match in self._SOURCE_ASSIGN.finditer(text)}
+        source_vars = {
+            str(match.group("var") or "").strip(): match.start()
+            for match in self._SOURCE_ASSIGN.finditer(text)
+        }
         if not source_vars:
             return []
 
@@ -90,6 +95,13 @@ class ClientOpenRedirectUnvalidatedNavigationRule(Rule):
         for sink in self._NAV_SINK.finditer(text):
             var_name = str(sink.group("var") or "").strip()
             if not var_name or var_name not in source_vars:
+                continue
+            if not shares_function_scope(
+                text,
+                source_vars[var_name],
+                sink.start(),
+                language="javascript",
+            ):
                 continue
             window = self._window(text, sink.start(), before=26, after=18).lower()
             if any(signal.lower() in window for signal in self._SAFE_SIGNALS):

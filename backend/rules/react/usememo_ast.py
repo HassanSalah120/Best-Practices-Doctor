@@ -22,7 +22,7 @@ from schemas.metrics import MethodMetrics
 class UseMemoASTRule(Rule):
     id = "usememo-ast"
     name = "UseMemo Required (AST)"
-    description = "AST-based detection of expensive calculations needing memoization"
+    description = "Legacy Python-AST adapter retained for compatibility; superseded by the calibrated expensive-calculation rule"
     category = Category.REACT_BEST_PRACTICE
     default_severity = Severity.MEDIUM
     type = "ast"

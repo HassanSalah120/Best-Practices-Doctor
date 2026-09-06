@@ -12,12 +12,53 @@ import time
 from pathlib import Path
 from typing import Any
 
+from core.project_inventory import (
+    DEFAULT_MAX_FILES,
+    DEFAULT_SKIPPED_DIR_NAMES,
+    discover_project_files,
+    inventory_paths,
+)
+
 _STAGE_VERSIONS = {
-    "detect_project": 2,
-    "build_facts": 2,
-    "run_rules": 2,
-    "scoring": 2,
+    "detect_project": 3,
+    "build_facts": 3,
+    "run_rules": 3,
+    "scoring": 3,
 }
+
+_CONTENT_HASH_SUFFIXES = {
+    ".blade.php",
+    ".css",
+    ".env",
+    ".html",
+    ".ini",
+    ".js",
+    ".json",
+    ".jsx",
+    ".md",
+    ".php",
+    ".ps1",
+    ".py",
+    ".scss",
+    ".sh",
+    ".toml",
+    ".ts",
+    ".tsx",
+    ".txt",
+    ".vue",
+    ".xml",
+    ".yaml",
+    ".yml",
+}
+_CONTENT_HASH_NAMES = {
+    ".dockerignore",
+    ".gitignore",
+    "artisan",
+    "dockerfile",
+    "makefile",
+    "procfile",
+}
+_MAX_CONTENT_HASH_BYTES = 4 * 1024 * 1024
 
 _DEFAULT_EXCLUDES = {
     ".git",
@@ -83,26 +124,22 @@ class StageCacheManager:
         return int(_STAGE_VERSIONS.get(stage, 1))
 
     def _walk_files(self, root: Path) -> list[Path]:
-        """Walk files excluding known large directories to avoid rglob(*) overhead."""
-        files: list[Path] = []
-        try:
-            stack = [root]
-            while stack:
-                dir_path = stack.pop()
-                try:
-                    for entry in dir_path.iterdir():
-                        rel = entry.relative_to(root).as_posix()
-                        if self._is_excluded(rel):
-                            continue
-                        if entry.is_dir():
-                            stack.append(entry)
-                        elif entry.is_file():
-                            files.append(entry)
-                except (PermissionError, OSError):
-                    continue
-        except Exception:
-            pass
-        return files
+        """Use the shared, symlink-safe inventory walk for cache manifests."""
+        simple_excludes = {
+            item.lower() for item in _DEFAULT_EXCLUDES if "/" not in item
+        }
+        skipped = frozenset({*DEFAULT_SKIPPED_DIR_NAMES, *simple_excludes})
+        relative_paths = discover_project_files(
+            root,
+            skipped_dir_names=skipped,
+            max_files=DEFAULT_MAX_FILES,
+        )
+        self._stats["manifest"]["inventory_limit_reached"] = len(relative_paths) >= DEFAULT_MAX_FILES
+        return [
+            path
+            for rel_path, path in inventory_paths(root, relative_paths)
+            if not self._is_excluded(rel_path) and path.is_file()
+        ]
 
     def compute_manifest_hash(self) -> str:
         if self._manifest_hash:
@@ -120,23 +157,46 @@ class StageCacheManager:
                 for file_path in files
                 if file_path.is_file()
             ]
+            content_hashed_files = 0
+            content_hashed_bytes = 0
             for file_path in sorted(files, key=lambda p: p.relative_to(root).as_posix()):
                 try:
                     rel = file_path.relative_to(root).as_posix()
                     stat = file_path.stat()
                     digest.update(rel.encode("utf-8", errors="ignore"))
-                    digest.update(str(int(stat.st_mtime_ns)).encode("utf-8"))
                     digest.update(str(int(stat.st_size)).encode("utf-8"))
+                    if self._should_hash_content(file_path, stat.st_size):
+                        with file_path.open("rb") as handle:
+                            while chunk := handle.read(1024 * 1024):
+                                digest.update(chunk)
+                        content_hashed_files += 1
+                        content_hashed_bytes += int(stat.st_size)
+                    else:
+                        digest.update(str(int(stat.st_mtime_ns)).encode("utf-8"))
                 except Exception:
                     continue
             self._manifest_hash = digest.hexdigest()[:24]
             self._stats["manifest"] = {
                 "files_hashed": len(files),
+                "content_hashed_files": content_hashed_files,
+                "content_hashed_bytes": content_hashed_bytes,
+                "inventory_limit_reached": bool(
+                    self._stats.get("manifest", {}).get("inventory_limit_reached", False)
+                ),
                 "compute_ms": round((time.perf_counter() - started) * 1000.0, 3),
             }
         except Exception:
             self._manifest_hash = "manifest-error"
         return self._manifest_hash
+
+    def _should_hash_content(self, file_path: Path, size: int) -> bool:
+        if size < 0 or size > _MAX_CONTENT_HASH_BYTES:
+            return False
+        name = file_path.name.lower()
+        if name.startswith(".env") or name in _CONTENT_HASH_NAMES:
+            return True
+        low_path = file_path.as_posix().lower()
+        return any(low_path.endswith(suffix) for suffix in _CONTENT_HASH_SUFFIXES)
 
     def get_project_inventory(self) -> list[str]:
         """Expose the manifest walk so project detection does not walk again."""

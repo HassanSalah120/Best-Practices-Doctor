@@ -1,4 +1,5 @@
 import fs from "node:fs/promises";
+import fsSync from "node:fs";
 import path from "node:path";
 import os from "node:os";
 
@@ -55,6 +56,7 @@ type State = {
   baseline?: { scan_id: string; fingerprints: string[] } | null;
   // Optional convenience for scan -> fix -> rescan loops.
   last_scan_path?: string | null;
+  last_scan_request?: Record<string, unknown> | null;
 };
 
 function nowIso(): string {
@@ -112,16 +114,30 @@ function discoveryDirs(): string[] {
   if (home) dirs.push(path.join(home, ".best-practices-doctor"));
   const appdata = process.env.APPDATA;
   if (appdata) dirs.push(path.join(appdata, "com.bestpractices.doctor"));
-  return dirs;
+  if (process.platform === "darwin" && home) {
+    dirs.push(path.join(home, "Library", "Application Support", "com.bestpractices.doctor"));
+  }
+  if (process.platform === "linux" && home) {
+    dirs.push(
+      path.join(
+        process.env.XDG_DATA_HOME || path.join(home, ".local", "share"),
+        "com.bestpractices.doctor"
+      )
+    );
+  }
+  return [...new Set(dirs)];
 }
 
+let discoveryCache: { expiresAt: number; value: Discovery | null } | null = null;
+
 function getLatestDiscovery(): Discovery | null {
+  const now = Date.now();
+  if (discoveryCache && discoveryCache.expiresAt > now) return discoveryCache.value;
+
   // Synchronous filesystem access is OK here (very small, cached by Node).
   // We keep it as a "fallback" so env vars remain the primary config.
   try {
-    const fsSync = require("node:fs") as typeof import("node:fs");
-    let bestPath: string | null = null;
-    let bestMtime = 0;
+    const candidates: Array<{ file: string; mtime: number }> = [];
     for (const dir of discoveryDirs()) {
       if (!fsSync.existsSync(dir)) continue;
       const entries = fsSync.readdirSync(dir);
@@ -134,22 +150,41 @@ function getLatestDiscovery(): Discovery | null {
         } catch {
           continue;
         }
-        const mt = st.mtimeMs || 0;
-        if (mt > bestMtime) {
-          bestMtime = mt;
-          bestPath = p;
-        }
+        candidates.push({ file: p, mtime: st.mtimeMs || 0 });
       }
     }
-    if (!bestPath) return null;
-    const raw = fsSync.readFileSync(bestPath, "utf-8");
-    const j = JSON.parse(raw);
-    const host = String(j.host || "127.0.0.1");
-    const port = Number(j.port || 0);
-    const token = String(j.token || "");
-    if (!port || !token) return null;
-    return { baseUrl: `http://${host}:${port}`, token };
+    candidates.sort((left, right) => right.mtime - left.mtime);
+    for (const candidate of candidates) {
+      try {
+        const raw = fsSync.readFileSync(candidate.file, "utf-8");
+        const j = JSON.parse(raw) as Record<string, unknown>;
+        const host = String(j.host || "127.0.0.1").toLowerCase();
+        const port = Number(j.port || 0);
+        const token = String(j.token || "").trim();
+        const pid = Number(j.pid || 0);
+        const loopback = host === "localhost" || host === "::1" || /^127(?:\.\d{1,3}){3}$/.test(host);
+        if (!loopback || !Number.isInteger(port) || port < 1 || port > 65_535 || !token) continue;
+        if (Number.isInteger(pid) && pid > 0) {
+          try {
+            process.kill(pid, 0);
+          } catch {
+            continue;
+          }
+        } else if (Date.now() - candidate.mtime > 24 * 60 * 60 * 1_000) {
+          continue;
+        }
+        const urlHost = host === "::1" ? "[::1]" : host;
+        const value = { baseUrl: `http://${urlHost}:${port}`, token };
+        discoveryCache = { expiresAt: now + 1_000, value };
+        return value;
+      } catch {
+        continue;
+      }
+    }
+    discoveryCache = { expiresAt: now + 1_000, value: null };
+    return null;
   } catch {
+    discoveryCache = { expiresAt: now + 1_000, value: null };
     return null;
   }
 }
@@ -181,11 +216,22 @@ async function httpJson<T>(
   const tok = getAuthToken();
   if (tok) headers["Authorization"] = `Bearer ${tok}`;
 
-  const res = await fetch(url, {
-    method,
-    headers,
-    body: body === undefined ? undefined : JSON.stringify(body),
-  });
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(new Error("BPD API request timed out")), 60_000);
+  let res: Response;
+  try {
+    res = await fetch(url, {
+      method,
+      headers,
+      body: body === undefined ? undefined : JSON.stringify(body),
+      signal: controller.signal,
+    });
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : "network failure";
+    throw new Error(`BPD API request failed: ${detail}`);
+  } finally {
+    clearTimeout(timeout);
+  }
 
   const text = await res.text();
   if (!res.ok) {
@@ -218,6 +264,10 @@ async function loadState(): Promise<State> {
       statuses: parsed.statuses ?? {},
       baseline: parsed.baseline ?? null,
       last_scan_path: parsed.last_scan_path ?? null,
+      last_scan_request:
+        parsed.last_scan_request && typeof parsed.last_scan_request === "object"
+          ? parsed.last_scan_request
+          : null,
     };
   } catch {
     return { active_job_id: null, statuses: {}, baseline: null };
@@ -227,7 +277,9 @@ async function loadState(): Promise<State> {
 async function saveState(s: State): Promise<void> {
   const p = statePath();
   await fs.mkdir(path.dirname(p), { recursive: true });
-  await fs.writeFile(p, JSON.stringify(s, null, 2), "utf-8");
+  const temporary = `${p}.${process.pid}.tmp`;
+  await fs.writeFile(temporary, JSON.stringify(s, null, 2), { encoding: "utf-8", mode: 0o600 });
+  await fs.rename(temporary, p);
 }
 
 function severityRank(sev: string): number {
@@ -260,12 +312,38 @@ function resolveInsideWorkspace(rel: string): string {
   return candidate;
 }
 
+function isInsideRoot(root: string, candidate: string): boolean {
+  const relative = path.relative(root, candidate);
+  return relative === "" || (!relative.startsWith(`..${path.sep}`) && relative !== ".." && !path.isAbsolute(relative));
+}
+
+function sameProjectPath(left: string, right: string): boolean {
+  const leftResolved = path.resolve(left);
+  const rightResolved = path.resolve(right);
+  if (process.platform === "win32") {
+    return leftResolved.toLowerCase() === rightResolved.toLowerCase();
+  }
+  return leftResolved === rightResolved;
+}
+
+async function resolveRealPathInsideWorkspace(rel: string): Promise<string> {
+  const lexical = resolveInsideWorkspace(rel);
+  const [root, candidate] = await Promise.all([
+    fs.realpath(path.resolve(getWorkspaceRoot())),
+    fs.realpath(lexical),
+  ]);
+  if (!isInsideRoot(root, candidate)) {
+    throw new Error(`Resolved path escapes workspace root: ${rel}`);
+  }
+  return candidate;
+}
+
 async function readSnippet(
   fileRel: string,
   startLine: number,
   endLine: number
 ): Promise<string> {
-  const p = resolveInsideWorkspace(fileRel);
+  const p = await resolveRealPathInsideWorkspace(fileRel);
   const content = await fs.readFile(p, "utf-8");
   const lines = content.split(/\r?\n/);
   const s = Math.max(1, Math.floor(startLine));
@@ -347,6 +425,7 @@ async function searchRepo(
     } catch {
       continue;
     }
+    if (txt.includes("\0")) continue;
 
     const lines = txt.split(/\r?\n/);
     for (let i = 0; i < lines.length; i++) {
@@ -364,7 +443,7 @@ async function requireActiveScanId(): Promise<string> {
   const s = await loadState();
   if (!s.active_job_id) {
     throw new Error(
-      "No active scan set. Call bpdoctor.set_active_scan(job_id) first."
+      "No active scan set. Call bpdoctor_set_active_scan(job_id) first."
     );
   }
   return s.active_job_id;
@@ -390,6 +469,35 @@ function scanStatus(scan: any): string {
     scan?.job?.state ??
     "";
   return String(s || "").toLowerCase();
+}
+
+function compactScanResult(scan: any, jobId: string): Record<string, unknown> {
+  const report = scan?.report && typeof scan.report === "object" ? scan.report : null;
+  const findings = extractFindings(scan as ScanResponse);
+  return {
+    job_id: jobId,
+    status: scanStatus(scan),
+    progress: Number(scan?.job?.progress ?? 0),
+    phase: String(scan?.job?.current_phase ?? ""),
+    error: scan?.job?.error ?? null,
+    report_available: Boolean(report),
+    finding_count: findings.length,
+    findings_by_severity: report?.findings_by_severity ?? {},
+    findings_by_classification: report?.findings_by_classification ?? {},
+    scores: report?.scores ?? null,
+    new_findings_count: Number(report?.new_findings_count ?? 0),
+    resolved_findings_count: Number(report?.resolved_findings_count ?? 0),
+    runtime_contracts: report?.runtime_contracts
+      ? {
+          mode: report.runtime_contracts.mode,
+          runtime_status: report.runtime_contracts.runtime_status,
+          routes_total: report.runtime_contracts.routes_total,
+          issues: Array.isArray(report.runtime_contracts.issues)
+            ? report.runtime_contracts.issues.length
+            : 0,
+        }
+      : null,
+  };
 }
 
 function compactFinding(
@@ -476,36 +584,52 @@ server.tool("bpdoctor_health",
 
 server.tool("bpdoctor_start_scan",
   "Start a BPD scan for a project path and store it as the active scan.",
-  { path: z.string().min(1) },
-  async ({ path: scanPath }) => {
-    const r = await httpJson<any>("POST", apiUrl("/api/scan"), { path: scanPath });
+  {
+    path: z.string().min(1),
+    profile: z.enum(["startup", "balanced", "strict"]).optional(),
+    runtime_contract_mode: z.enum(["off", "static", "hybrid"]).optional(),
+  },
+  async ({ path: scanPath, profile, runtime_contract_mode }) => {
+    const scanRequest = {
+      path: scanPath,
+      ...(profile ? { baseline_profile: profile } : {}),
+      runtime_contract_mode: runtime_contract_mode ?? "static",
+    };
+    const r = await httpJson<any>("POST", apiUrl("/api/scan"), scanRequest);
     const job_id = (r as any)?.id || (r as any)?.job_id || (r as any)?.scan_id;
     if (!job_id) {
       throw new Error(`Unexpected /api/scan response (missing job id): ${JSON.stringify(r)}`);
     }
-    // Persist last scan path locally to support rescan loops.
+    // Persist the complete request so rescans keep the same profile/runtime
+    // contract. Finding state is project-scoped to prevent cross-project
+    // fingerprint collisions.
     const st = await loadState();
+    if (
+      st.last_scan_path &&
+      !sameProjectPath(st.last_scan_path, scanPath)
+    ) {
+      st.statuses = {};
+    }
+    st.active_job_id = job_id;
     st.last_scan_path = scanPath;
+    st.last_scan_request = scanRequest;
     await saveState(st);
-    return { content: [{ type: "text", text: JSON.stringify({ job_id }) }] };
+    return { content: [{ type: "text", text: JSON.stringify({ job_id, active_job_id: job_id }) }] };
   }
 );
 
 server.tool("bpdoctor_get_scan",
-  "Fetch scan status, score summary, and finding counts for a scan job.", { job_id: z.string().min(1) }, async ({ job_id }) => {
+  "Fetch compact scan status, score summary, and finding counts for a scan job.",
+  { job_id: z.string().min(1), include_report: z.boolean().optional() },
+  async ({ job_id, include_report }) => {
   const r = await httpJson<any>("GET", apiUrl(`/api/scan/${job_id}`));
-  const findings = extractFindings(r as ScanResponse);
+  const payload = compactScanResult(r, job_id);
+  if (include_report) payload.report = r?.report ?? null;
   return {
     content: [
       {
         type: "text",
-        text: JSON.stringify({
-          job_id,
-          status: scanStatus(r),
-          finding_count: findings.length,
-          report_available: Boolean((r as any)?.report),
-          raw: r,
-        }),
+        text: JSON.stringify(payload),
       },
     ],
   };
@@ -528,18 +652,11 @@ server.tool("bpdoctor_wait_scan",
       const r = await httpJson<any>("GET", apiUrl(`/api/scan/${id}`));
       const st = scanStatus(r);
       if (st && st !== "running" && st !== "pending") {
-        const findings = extractFindings(r as ScanResponse);
         return {
           content: [
             {
               type: "text",
-              text: JSON.stringify({
-                job_id: id,
-                status: st,
-                finding_count: findings.length,
-                report_available: Boolean((r as any)?.report),
-                raw: r,
-              }),
+              text: JSON.stringify(compactScanResult(r, id)),
             },
           ],
         };
@@ -655,12 +772,17 @@ server.tool("bpdoctor_rescan_last_path",
   if (!p) {
     throw new Error("No last scan path stored. Call bpdoctor.start_scan(path) at least once.");
   }
-  const r = await httpJson<any>("POST", apiUrl("/api/scan"), { path: p });
+  const request =
+    st.last_scan_request && typeof st.last_scan_request === "object"
+      ? { ...st.last_scan_request, path: p }
+      : { path: p, runtime_contract_mode: "static" };
+  const r = await httpJson<any>("POST", apiUrl("/api/scan"), request);
   const job_id = (r as any)?.id || (r as any)?.job_id || (r as any)?.scan_id;
   if (!job_id) {
     throw new Error(`Unexpected /api/scan response (missing job id): ${JSON.stringify(r)}`);
   }
   st.active_job_id = job_id;
+  st.last_scan_request = request;
   await saveState(st);
   return { content: [{ type: "text", text: JSON.stringify({ job_id, active_job_id: job_id }) }] };
 });
@@ -1005,6 +1127,85 @@ server.tool("bpdoctor_clear_baseline",
   await saveState(st);
   return { content: [{ type: "text", text: JSON.stringify({ ok: true }) }] };
 });
+
+server.tool(
+  "bpdoctor_ai_status",
+  "Check OpenCode AI configuration, the selected model, and source-upload privacy requirements without making an AI request.",
+  {},
+  async () => {
+    const response = await httpJson<any>("GET", apiUrl("/api/ai/status"));
+    return { content: [{ type: "text", text: JSON.stringify(response) }] };
+  }
+);
+
+server.tool(
+  "bpdoctor_run_ai_analysis",
+  "Run a fingerprint-grounded AI audit for a completed scan. Source upload is opt-in and requires explicit approval.",
+  {
+    job_id: z.string().optional(),
+    goal: z.string().min(1).max(4000).optional(),
+    detect_false_positives: z.boolean().optional(),
+    include_source: z.boolean().optional(),
+    approve_data_upload: z.boolean().optional(),
+    approve_source_upload: z.boolean().optional(),
+    model: z.string().min(1).max(120).optional(),
+    max_findings: z.number().int().min(1).max(500).optional(),
+    force: z.boolean().optional(),
+  },
+  async ({
+    job_id,
+    goal,
+    detect_false_positives,
+    include_source,
+    approve_data_upload,
+    approve_source_upload,
+    model,
+    max_findings,
+    force,
+  }) => {
+    const id = job_id?.trim() || await requireActiveScanId();
+    const shareSource = include_source ?? false;
+    if (!approve_data_upload) {
+      throw new Error(
+        "AI analysis sends finding metadata to OpenCode. Review bpdoctor_ai_status, then set approve_data_upload=true explicitly."
+      );
+    }
+    if (shareSource && !approve_source_upload) {
+      throw new Error(
+        "Source upload was requested but not approved. Review bpdoctor_ai_status, then set approve_source_upload=true explicitly."
+      );
+    }
+    const response = await httpJson<any>(
+      "POST",
+      apiUrl(`/api/scan/${encodeURIComponent(id)}/ai-analyze`),
+      {
+        goal,
+        detect_false_positives: detect_false_positives ?? true,
+        include_source: shareSource,
+        external_data_acknowledged: true,
+        source_upload_acknowledged: shareSource && Boolean(approve_source_upload),
+        model,
+        max_findings: max_findings ?? 200,
+        force: force ?? false,
+      }
+    );
+    return { content: [{ type: "text", text: JSON.stringify(response) }] };
+  }
+);
+
+server.tool(
+  "bpdoctor_get_ai_analysis",
+  "Return the latest completed AI audit for a scan without calling the external model again.",
+  { job_id: z.string().optional() },
+  async ({ job_id }) => {
+    const id = job_id?.trim() || await requireActiveScanId();
+    const response = await httpJson<any>(
+      "GET",
+      apiUrl(`/api/scan/${encodeURIComponent(id)}/ai-analysis`)
+    );
+    return { content: [{ type: "text", text: JSON.stringify(response) }] };
+  }
+);
 
 registerRemediationTools(server, { apiUrl, httpJson, requireActiveScanId });
 

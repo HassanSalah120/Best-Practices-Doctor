@@ -88,6 +88,11 @@ def test_api_debug_trace_leak_valid_invalid_edge():
     assert rule.analyze_regex(".env", valid, facts) == []
     assert len(rule.analyze_regex(".env", invalid, facts)) == 1
     assert rule.analyze_regex("config/app.php", edge, facts) == []
+    assert rule.analyze_regex(".env.example", "APP_ENV=local\nAPP_DEBUG=true\n", facts) == []
+    assert rule.analyze_regex(".env", "APP_ENV=local\nAPP_DEBUG=true\n", facts) == []
+    assert rule.analyze_regex(".env.production", "APP_DEBUG=true\n", facts)
+    relocated = "<?php return ['debug' => env('APP_DEBUG', true)];"
+    assert len(rule.analyze_regex("foundation/runtime/framework.php", relocated, facts)) == 1
 
 
 def test_plain_text_sensitive_config_valid_invalid_edge():
@@ -101,6 +106,12 @@ def test_plain_text_sensitive_config_valid_invalid_edge():
     assert rule.analyze_regex("config/services.php", valid, facts) == []
     assert len(rule.analyze_regex("config/services.php", invalid, facts)) == 1
     assert rule.analyze_regex("config/services.php", edge, facts) == []
+    finding = rule.analyze_regex(
+        "config/services.php",
+        "<?php return ['stripe_secret' => 'sk_live_NEVER_ECHO_THIS_VALUE_123456'];",
+        facts,
+    )[0]
+    assert "NEVER_ECHO_THIS_VALUE" not in finding.model_dump_json()
 
 
 def test_livewire_public_prop_mass_assignment_valid_invalid_edge():
@@ -180,9 +191,18 @@ def test_api_key_in_client_bundle_valid_invalid_edge():
 def test_client_side_auth_only_valid_invalid_edge():
     rule = ClientSideAuthOnlyRule(RuleConfig())
     facts = Facts(project_path=".")
+    facts.routes.append(
+        RouteInfo(
+            method="DELETE",
+            uri="/users/{user}",
+            name="users.destroy",
+            action="destroy",
+            middleware=["web"],
+        ),
+    )
 
     valid = "const { auth } = usePage().props; return auth.canAccess ? <Admin /> : null;"
-    invalid = "return isAdmin && <DeleteButton />;"
+    invalid = "return isAdmin && <button onClick={() => router.delete(route('users.destroy', user))}>Delete</button>;"
     edge = "return isAdmin && <DeleteButton />;"
 
     assert rule.analyze_regex("resources/js/Pages/Admin.tsx", valid, facts) == []
@@ -247,9 +267,18 @@ export function Profile({ user }) {
 def test_client_side_auth_only_still_flags_destructive_client_only_action():
     rule = ClientSideAuthOnlyRule(RuleConfig())
     facts = Facts(project_path=".")
+    facts.routes.append(
+        RouteInfo(
+            method="DELETE",
+            uri="/users/{user}",
+            name="users.destroy",
+            action="destroy",
+            middleware=["web"],
+        ),
+    )
     content = """
 export function Profile() {
-  return isAdmin && <DeleteUserButton userId={user.id} />;
+  return isAdmin && <button onClick={() => router.delete(route('users.destroy', user))}>Delete</button>;
 }
 """
 

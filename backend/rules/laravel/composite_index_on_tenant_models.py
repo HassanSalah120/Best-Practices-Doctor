@@ -14,9 +14,6 @@ ADVISORY — LOW confidence. Some projects intentionally partition data differen
 
 from __future__ import annotations
 
-import re
-from collections import defaultdict
-
 from rules.base import Rule
 from schemas.facts import Facts
 from schemas.finding import Category, Finding, FindingClassification, Severity

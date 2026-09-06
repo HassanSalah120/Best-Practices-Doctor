@@ -21,7 +21,7 @@ from schemas.metrics import MethodMetrics
 class TestsMissingRule(Rule):
     id = "tests-missing"
     name = "Tests Missing"
-    description = "Detects missing or insufficient automated tests (quality gate)"
+    description = "Detects complete absence of automated tests in a non-trivial application"
     category = Category.MAINTAINABILITY
     default_severity = Severity.MEDIUM
     severity_weight = 0
@@ -44,13 +44,16 @@ class TestsMissingRule(Rule):
         facts: Facts,
         metrics: dict[str, MethodMetrics] | None = None,
     ) -> list[Finding]:
-        # Threshold: how many test files is considered "non-trivial".
-        min_test_files = int(self.get_threshold("min_test_files", 3))
-
         has_tests = bool(getattr(facts, "has_tests", False))
         test_files_count = int(getattr(facts, "test_files_count", 0) or 0)
-
-        if has_tests and test_files_count >= min_test_files:
+        if has_tests or test_files_count > 0:
+            return []
+        source_files = [
+            str(path or "") for path in (getattr(facts, "files", []) or [])
+            if str(path or "").lower().endswith((".php", ".js", ".jsx", ".ts", ".tsx"))
+        ]
+        min_source_files = int(self.get_threshold("min_source_files", 10) or 10)
+        if len(source_files) < min_source_files and len(getattr(facts, "routes", []) or []) < 5:
             return []
 
         # Anchor to a stable project root file when possible to avoid phantom paths in UI.
@@ -86,18 +89,11 @@ class TestsMissingRule(Rule):
             except Exception:
                 anchor = "project"
 
-        if not has_tests:
-            title = "No automated tests detected"
-            desc = (
-                "No common automated test scaffold was detected "
-                "(`tests/`, `__tests__/`, `*.test.*`, `*.spec.*`, or common test config files)."
-            )
-        else:
-            title = "Too few automated tests detected"
-            desc = (
-                f"Detected a test scaffold, but only {test_files_count} test file(s) were found "
-                f"(recommended minimum: {min_test_files})."
-            )
+        title = "No automated tests detected for a non-trivial application"
+        desc = (
+            "No common automated test file was detected, while the repository contains "
+            f"{len(source_files)} source files and {len(getattr(facts, 'routes', []) or [])} routes."
+        )
 
         return [
             self.create_finding(
@@ -112,7 +108,8 @@ class TestsMissingRule(Rule):
                 ),
                 suggested_fix=self._suggested_fix(facts),
                 tags=["quality_gate", "testing"],
-                confidence=0.9,
+                confidence=0.94,
+                evidence_signals=[f"source_files={len(source_files)}", f"routes={len(getattr(facts, 'routes', []) or [])}", "test_files=0"],
             ),
         ]
 

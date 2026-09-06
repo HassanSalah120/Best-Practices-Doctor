@@ -904,10 +904,13 @@ class H1SingletonViolationRule(_SeoRuleBase):
         route_entries = ("index.tsx", "index.jsx", "show.tsx", "show.jsx",
                         "edit.tsx", "edit.jsx", "create.tsx", "create.jsx")
 
-        # Check against facts.files instead of real filesystem
+        known_files = {
+            str(path or "").replace("\\", "/").lower()
+            for path in (facts.files or [])
+        }
         for entry in route_entries:
-            sibling_path = parent_dir + entry
-            if sibling_path in facts.files:
+            sibling_path = (parent_dir + entry).lower()
+            if sibling_path in known_files:
                 return True
         return False
 

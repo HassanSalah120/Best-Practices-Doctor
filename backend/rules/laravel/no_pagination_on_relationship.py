@@ -42,6 +42,8 @@ class NoPaginationOnRelationshipRule(Rule):
         facts: Facts,
         metrics: dict[str, MethodMetrics] | None = None,
     ) -> list[Finding]:
+        if not bool(self.get_threshold("review_unbounded_relationships", False)):
+            return []
         if not file_path.endswith(".php"):
             return []
         relation_names = self._many_relation_names(content or "")

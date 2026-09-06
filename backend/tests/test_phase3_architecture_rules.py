@@ -11,7 +11,7 @@ from core.ruleset import RuleConfig
 from rules.laravel.controller_returning_view_in_api import ControllerReturningViewInApiRule
 from rules.laravel.missing_api_resource import MissingApiResourceRule
 from rules.react.missing_props_type import MissingPropsTypeRule
-from schemas.facts import Facts
+from schemas.facts import ClassInfo, Facts, RouteInfo
 
 # ============== Controller Returning View in API Tests ==============
 
@@ -94,6 +94,48 @@ class PageController extends Controller
     )
 
     assert len(findings) == 0
+
+
+def test_controller_returning_view_uses_route_fqcn_when_names_collide():
+    rule = ControllerReturningViewInApiRule(RuleConfig())
+    api_file = "modules/Api/UserController.php"
+    web_file = "modules/Web/UserController.php"
+    api_controller = ClassInfo(
+        name="UserController",
+        fqcn="Modules\\Api\\UserController",
+        file_path=api_file,
+        file_hash="api",
+    )
+    web_controller = ClassInfo(
+        name="UserController",
+        fqcn="Modules\\Web\\UserController",
+        file_path=web_file,
+        file_hash="web",
+    )
+    facts = Facts(
+        project_path=".",
+        classes=[api_controller, web_controller],
+        controllers=[api_controller, web_controller],
+        routes=[
+            RouteInfo(
+                method="GET",
+                uri="/api/users",
+                controller="Modules\\Api\\UserController",
+                action="index",
+                middleware=["api"],
+                file_path="modules/Api/routes.php",
+                line_number=4,
+            ),
+        ],
+    )
+    content = """
+    class UserController extends Controller {
+        public function index() { return view('users.index'); }
+    }
+    """
+
+    assert rule.analyze_regex(web_file, content, facts) == []
+    assert len(rule.analyze_regex(api_file, content, facts)) == 1
 
 
 def test_test_file_skipped():

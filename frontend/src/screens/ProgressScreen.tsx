@@ -36,6 +36,11 @@ export const ProgressScreen: React.FC<ProgressScreenProps> = ({ jobId, onComplet
   const [isCancelling, setIsCancelling] = useState(false);
   const [cancelRequested, setCancelRequested] = useState(false);
   const completionTimeoutRef = useRef<number | null>(null);
+  const onCompleteRef = useRef(onComplete);
+
+  useEffect(() => {
+    onCompleteRef.current = onComplete;
+  }, [onComplete]);
 
   useEffect(() => {
     let cleanup: (() => void) | undefined;
@@ -54,7 +59,7 @@ export const ProgressScreen: React.FC<ProgressScreenProps> = ({ jobId, onComplet
               completionTimeoutRef.current === null
             ) {
               completionTimeoutRef.current = window.setTimeout(() => {
-                onComplete();
+                onCompleteRef.current();
               }, 900);
             }
           },
@@ -79,12 +84,14 @@ export const ProgressScreen: React.FC<ProgressScreenProps> = ({ jobId, onComplet
       }
       if (completionTimeoutRef.current !== null) {
         window.clearTimeout(completionTimeoutRef.current);
+        completionTimeoutRef.current = null;
       }
     };
-  }, [jobId, onComplete]);
+  }, [jobId]);
 
   useEffect(() => {
     let cancelled = false;
+    let pollTimer: number | null = null;
 
     const syncJob = async () => {
       try {
@@ -99,24 +106,29 @@ export const ProgressScreen: React.FC<ProgressScreenProps> = ({ jobId, onComplet
           completionTimeoutRef.current === null
         ) {
           completionTimeoutRef.current = window.setTimeout(() => {
-            onComplete();
+            onCompleteRef.current();
           }, 900);
         }
       } catch {
         // Keep SSE-driven state if polling fails transiently.
+      } finally {
+        if (!cancelled) {
+          pollTimer = window.setTimeout(() => {
+            void syncJob();
+          }, 2_500);
+        }
       }
     };
 
     void syncJob();
-    const interval = window.setInterval(() => {
-      void syncJob();
-    }, 2500);
 
     return () => {
       cancelled = true;
-      window.clearInterval(interval);
+      if (pollTimer !== null) {
+        window.clearTimeout(pollTimer);
+      }
     };
-  }, [jobId, onComplete]);
+  }, [jobId]);
 
   const handleCancel = async () => {
     setIsCancelling(true);
@@ -138,6 +150,13 @@ export const ProgressScreen: React.FC<ProgressScreenProps> = ({ jobId, onComplet
   const isFailed = job?.status === ScanStatus.FAILED;
   const isCancelled = job?.status === ScanStatus.CANCELLED;
   const isCompleted = job?.status === ScanStatus.COMPLETED;
+  const isRuleAnalysis = Boolean(
+    job?.current_phase?.toLowerCase() === "analyzing"
+      && job.current_file?.startsWith("Rule "),
+  );
+  const processedLabel = isRuleAnalysis ? "Rules completed" : "Files completed";
+  const totalLabel = isRuleAnalysis ? "Rules expected" : "Files expected";
+  const currentItemLabel = isRuleAnalysis ? "Current rule" : "Current file";
 
   const workflow = useMemo(
     () =>
@@ -160,6 +179,17 @@ export const ProgressScreen: React.FC<ProgressScreenProps> = ({ jobId, onComplet
           <div className="rounded-full border border-white/10 bg-white/[0.04] px-5 py-3 text-sm text-white/70 backdrop-blur-xl">
             Preparing scan session...
           </div>
+          {error ? (
+            <div className="max-w-lg rounded-xl border border-amber-400/20 bg-amber-400/10 p-4 text-center text-sm text-amber-50">
+              <div>{error}</div>
+              <div className="mt-2 text-amber-100/65">
+                Status polling is still active and will recover automatically if the analyzer reconnects.
+              </div>
+              <Button className="mt-4" variant="secondary" onClick={onCancel}>
+                Back to Start
+              </Button>
+            </div>
+          ) : null}
         </div>
       </div>
     );
@@ -226,12 +256,12 @@ export const ProgressScreen: React.FC<ProgressScreenProps> = ({ jobId, onComplet
             <div className="rounded-[1.35rem] border border-cyan-400/20 bg-gradient-to-br from-cyan-400/10 to-transparent p-4">
               <div className="text-xs font-semibold uppercase tracking-[0.24em] text-cyan-400/70">Processed</div>
               <div className="mt-2 text-2xl font-bold text-white">{job.files_processed}</div>
-              <div className="mt-1 text-sm text-white/50">Files completed</div>
+              <div className="mt-1 text-sm text-white/50">{processedLabel}</div>
             </div>
             <div className="rounded-[1.35rem] border border-white/10 bg-gradient-to-br from-white/[0.05] to-transparent p-4">
               <div className="text-xs font-semibold uppercase tracking-[0.24em] text-white/45">Total</div>
               <div className="mt-2 text-2xl font-bold text-white">{job.files_total || "?"}</div>
-              <div className="mt-1 text-sm text-white/50">Files expected</div>
+              <div className="mt-1 text-sm text-white/50">{totalLabel}</div>
             </div>
             <div className={cn(
               "rounded-[1.35rem] border p-4 transition-colors",
@@ -249,8 +279,10 @@ export const ProgressScreen: React.FC<ProgressScreenProps> = ({ jobId, onComplet
                 <FileCode className="h-5 w-5" />
               </div>
               <div className="min-w-0">
-                <div className="text-xs font-semibold uppercase tracking-[0.24em] text-white/45">Current file</div>
-                <div className="mt-2 truncate font-mono text-sm text-white/85">{job.current_file}</div>
+                <div className="text-xs font-semibold uppercase tracking-[0.24em] text-white/45">{currentItemLabel}</div>
+                <div className="mt-2 break-words font-mono text-sm text-white/85" title={job.current_file}>
+                  {job.current_file}
+                </div>
               </div>
             </div>
           )}
@@ -275,11 +307,11 @@ export const ProgressScreen: React.FC<ProgressScreenProps> = ({ jobId, onComplet
 
           <div className="flex flex-wrap gap-3 pt-2">
             {isRunning && (
-              <Button variant="outline" onClick={handleCancel} disabled={isCancelling}>
-                {isCancelling ? (
+              <Button variant="outline" onClick={handleCancel} disabled={isCancelling || cancelRequested}>
+                {isCancelling || cancelRequested ? (
                   <>
                     <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                    Cancelling...
+                    {cancelRequested ? "Cancellation requested" : "Cancelling..."}
                   </>
                 ) : (
                   <>

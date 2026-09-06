@@ -30,7 +30,13 @@ class FocusIndicatorMissingRule(Rule):
         "/storybook/",
     )
     _TAG_RE = re.compile(r"<(?P<tag>button|a|input|select|textarea|summary)\b(?P<attrs>[^>]*)>", re.IGNORECASE | re.DOTALL)
-    _REMOVAL_RE = re.compile(r"\b(?:outline-none|outline-0|focus:outline-none|focus-visible:outline-none|ring-0)\b", re.IGNORECASE)
+    # Removing a Tailwind ring alone does not prove the browser outline is
+    # removed, so only explicit outline suppression is actionable here.
+    _REMOVAL_RE = re.compile(
+        r"\b(?:outline-none|outline-0|focus:outline-none|focus:outline-0|"
+        r"focus-visible:outline-none|focus-visible:outline-0)\b",
+        re.IGNORECASE,
+    )
     _FOCUS_REPLACEMENT_RE = re.compile(
         r"(focus(?:-visible)?:ring-(?!0\b)|focus(?:-visible)?:outline-(?!none\b|0\b)|focus(?:-visible)?:border-|focus(?:-visible)?:shadow-|:focus-visible\s*\{|:focus\s*\{)",
         re.IGNORECASE,

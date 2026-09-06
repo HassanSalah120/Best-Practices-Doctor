@@ -6,6 +6,7 @@ Detects sensitive authenticated routes without explicit no-store style cache con
 
 from __future__ import annotations
 
+from core.semantic_tokens import contains_concept
 from rules.base import Rule
 from schemas.facts import Facts, MethodInfo, RouteInfo
 from schemas.finding import Category, Finding, FindingClassification, Severity
@@ -17,11 +18,11 @@ class SensitiveResponseCacheControlMissingRule(Rule):
     name = "Sensitive Response Missing Cache-Control"
     description = "Detects sensitive/authenticated responses without explicit no-store cache headers"
     category = Category.SECURITY
-    default_severity = Severity.MEDIUM
-    default_classification = FindingClassification.RISK
+    default_severity = Severity.LOW
+    default_classification = FindingClassification.ADVISORY
     type = "ast"
 
-    _SENSITIVE_URI_TOKENS = ("account", "profile", "billing", "invoice", "payment", "settings", "portal")
+    _SENSITIVE_URI_TOKENS = ("billing", "invoice", "payment", "statement", "medical", "patient-record", "export", "download")
     _AUTH_MIDDLEWARE_TOKENS = ("auth", "sanctum", "verified")
     _CACHE_HARDENING_MIDDLEWARE_TOKENS = (
         "no.store",
@@ -62,17 +63,21 @@ class SensitiveResponseCacheControlMissingRule(Rule):
                 continue
             if self._has_cache_hardening_middleware(route):
                 continue
-            method = self._resolve_method(route, facts.methods or [])
+            if self._has_global_cache_hardening(facts):
+                continue
+            from rules.laravel._inertia_helpers import resolve_route_method
+
+            method = resolve_route_method(route, facts)
             if method is None:
                 continue
             if self._has_cache_control(method):
                 continue
-            confidence = 0.8
+            confidence = 0.74
             if confidence + 1e-9 < min_confidence:
                 continue
             findings.append(
                 self.create_finding(
-                    title="Sensitive response missing explicit cache-control hardening",
+                    title="Sensitive response needs cache-policy review",
                     context=f"{route.method.upper()} {route.uri}",
                     file=route.file_path or method.file_path,
                     line_start=int(route.line_number or method.line_start or 1),
@@ -91,29 +96,23 @@ class SensitiveResponseCacheControlMissingRule(Rule):
 
     def _is_sensitive_route(self, route: RouteInfo) -> bool:
         method = str(route.method or "").strip().lower()
-        if method not in {"get", "post", "put", "patch", "delete"}:
+        if method != "get":
             return False
-        middleware = " ".join(str(m or "").lower() for m in (route.middleware or []))
-        if not any(tok in middleware for tok in self._AUTH_MIDDLEWARE_TOKENS):
+        from rules.laravel._route_helpers import middleware_bases
+
+        middleware = middleware_bases(route.middleware or [])
+        if not (middleware & set(self._AUTH_MIDDLEWARE_TOKENS)):
             return False
         uri = str(route.uri or "").lower()
-        return any(tok in uri for tok in self._SENSITIVE_URI_TOKENS)
+        return contains_concept(uri, self._SENSITIVE_URI_TOKENS)
 
-    def _resolve_method(self, route: RouteInfo, methods: list[MethodInfo]) -> MethodInfo | None:
-        target_action = str(route.action or "").strip()
-        if "@" in target_action:
-            target_action = target_action.rsplit("@", 1)[-1]
-        target_action_low = target_action.lower()
-        target_controller = str(route.controller or "").strip().split("\\")[-1].replace("Controller", "").lower()
-        for method in methods:
-            if str(method.name or "").lower() != target_action_low:
-                continue
-            class_name = str(method.class_name or "").replace("Controller", "").lower()
-            class_fqcn = str(method.class_fqcn or "").replace("Controller", "").lower()
-            if target_controller and target_controller not in class_name and target_controller not in class_fqcn:
-                continue
-            return method
-        return None
+    def _has_global_cache_hardening(self, facts: Facts) -> bool:
+        for middleware in facts.middleware or []:
+            payload = " ".join((str(middleware.name or ""), str(middleware.fqcn or ""), str(middleware.file_path or ""))).lower()
+            normalized = "".join(ch for ch in payload if ch.isalnum())
+            if "nostore" in normalized or "cachecontrol" in normalized or "preventcache" in normalized:
+                return True
+        return False
 
     def _has_cache_hardening_middleware(self, route: RouteInfo) -> bool:
         middleware_tokens = [str(token or "").lower() for token in (route.middleware or [])]

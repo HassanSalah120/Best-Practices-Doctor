@@ -22,7 +22,7 @@ class ContractChecksStage:
         if state.facts is None or state.engine_result is None:
             return
 
-        mode = context.request.runtime_contract_mode or "hybrid"
+        mode = context.request.runtime_contract_mode or "static"
         summary: RuntimeContractSummary
         findings = []
         try:
@@ -42,7 +42,7 @@ class ContractChecksStage:
             logger.warning("[Pipeline] Runtime Contract Guard failed and was skipped: %s", exc)
             state.warnings.append("contract_checks")
             summary = RuntimeContractSummary(
-                mode=str(mode or "hybrid"),
+                mode=str(mode or "static"),
                 scope=str(context.request.runtime_route_scope or "all"),
                 warnings=[f"Runtime Contract Guard failed: {exc}"],
             )

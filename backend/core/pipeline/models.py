@@ -22,7 +22,7 @@ class ScanPipelineRequest:
     pr_gate_preset: str | None
     selected_rules: list[str] | None
     project_context_overrides: dict[str, object] | None
-    runtime_contract_mode: str = "hybrid"
+    runtime_contract_mode: str = "static"
     runtime_route_scope: str = "all"
     runtime_base_url: str | None = None
     runtime_allow_mutating_probes: bool = False
@@ -100,4 +100,7 @@ class ScanPipelineState:
     baseline_diff: Any | None = None
     runtime_contracts: Any | None = None
     warnings: list[str] = field(default_factory=list)
+    warning_details: dict[str, str] = field(default_factory=dict)
     cache_stats: dict[str, Any] = field(default_factory=dict)
+    stage_timings_ms: dict[str, float] = field(default_factory=dict)
+    stage_status: dict[str, str] = field(default_factory=dict)

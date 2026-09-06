@@ -45,11 +45,20 @@ class ContractSuggestionRule(Rule):
         metrics: dict[str, MethodMetrics] | None = None,
     ) -> list[Finding]:
         findings = []
+        min_contracts = int(self.get_threshold("min_existing_contracts", 3) or 3)
+        existing_contracts = [
+            c for c in [*facts.contracts, *facts.classes]
+            if str(c.fqcn or "").split("\\")[-1].endswith(("Interface", "Contract"))
+        ]
+        # Interfaces are a project convention, not a universal improvement for
+        # every one-implementation service. Require established local adoption.
+        if len(existing_contracts) < min_contracts:
+            return []
         classes_by_fqcn = {str(c.fqcn or "").lstrip("\\"): c for c in facts.classes if c.fqcn}
         fqcn_by_basename = self._build_fqcn_by_basename(classes_by_fqcn)
         known_contracts = {
             str(c.fqcn or "").split("\\")[-1]
-            for c in [*facts.contracts, *facts.classes]
+            for c in existing_contracts
             if str(c.fqcn or "").split("\\")[-1].endswith(("Interface", "Contract"))
         }
 
@@ -75,21 +84,22 @@ class ContractSuggestionRule(Rule):
                     continue
 
                 findings.append(self.create_finding(
-                    title=f"Type-hint Interface instead of Concrete Class: {base}",
+                    title=f"Concrete dependency is inconsistent with the project's contract convention: {base}",
                     file=method.file_path,
                     line_start=method.line_start,
                     line_end=method.line_end,
                     description=(
                         f"Constructor parameter `{var_name}` is type-hinted with concrete class `{type_hint}`. "
-                        "Depend on abstractions (Interfaces/Contracts) instead of concretions."
+                        f"This project already contains {len(existing_contracts)} contract types, so this dependency is inconsistent with that established convention."
                     ),
                     why_it_matters=(
-                        "Dependency Inversion Principle (SOLID). "
-                        "Using interfaces allows for easier testing (mocking) and swapping implementations."
+                        "A contract is useful here only when the abstraction is part of the project's deliberate boundary design or supports multiple implementations."
                     ),
                     suggested_fix=f"Create `{base}Interface` and type-hint that instead.",
                     code_example=self._generate_example(base, var_name),
+                    confidence=0.74,
                     tags=["architecture", "solid", "dependency-injection"],
+                    evidence_signals=[f"existing_contracts={len(existing_contracts)}", f"concrete_dependency={base}"],
                 ))
 
         return findings

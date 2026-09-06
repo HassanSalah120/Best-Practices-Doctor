@@ -10,6 +10,7 @@ from __future__ import annotations
 import re
 
 from core.source_masking import mask_comments
+from core.source_scopes import function_body_scopes
 from rules.base import Rule
 from schemas.facts import Facts
 from schemas.finding import Category, Finding, FindingClassification, Severity
@@ -97,79 +98,73 @@ class PathTraversalFileAccessRule(Rule):
         min_confidence = float(self.get_threshold("min_confidence", 0.0) or 0.0)
         findings: list[Finding] = []
 
-        direct = self._DIRECT_REQUEST_TO_SINK.search(text)
-        if direct:
-            line = text.count("\n", 0, direct.start()) + 1
-            confidence = 0.92
-            if confidence + 1e-9 >= min_confidence:
+        for scope_start, scope in function_body_scopes(text, language="php"):
+            direct = self._DIRECT_REQUEST_TO_SINK.search(scope)
+            if direct:
+                line = text.count("\n", 0, scope_start + direct.start()) + 1
+                confidence = 0.92
+                if confidence + 1e-9 >= min_confidence:
+                    findings.append(
+                        self.create_finding(
+                            title="Request input reaches filesystem access sink",
+                            context="direct-request-path-to-file-sink",
+                            file=file_path,
+                            line_start=line,
+                            description="Detected request-derived path used directly in a filesystem read/write API.",
+                            why_it_matters="Unsanitized user-controlled filesystem paths can enable directory traversal and unauthorized file access.",
+                            suggested_fix=(
+                                "Normalize and resolve the path against a trusted base directory, reject traversal segments (`..`), "
+                                "and enforce an explicit allowlist before file operations."
+                            ),
+                            tags=["laravel", "security", "path-traversal", "file-access"],
+                            confidence=confidence,
+                            evidence_signals=["path_source=request_input", "sink=file_access_api", "sanitizer_signal=false"],
+                        ),
+                    )
+                return findings
+
+            request_vars = {
+                str(match.group("var") or "").strip()
+                for match in self._REQUEST_ASSIGN.finditer(scope)
+            }
+            if not request_vars:
+                continue
+
+            for match, sink_name in self._iter_var_sinks(scope):
+                var_name = str(match.group("var") or "").strip()
+                if not var_name or var_name not in request_vars:
+                    continue
+                line = text.count("\n", 0, scope_start + match.start()) + 1
+                window = self._window(scope, match.start(), before=26, after=14).lower()
+                if any(signal in window for signal in self._SAFE_SIGNALS):
+                    continue
+
+                confidence = 0.86
+                if confidence + 1e-9 < min_confidence:
+                    continue
                 findings.append(
                     self.create_finding(
-                        title="Request input reaches filesystem access sink",
-                        context="direct-request-path-to-file-sink",
+                        title="Potential path traversal via request-derived path variable",
+                        context=f"path_var={var_name}",
                         file=file_path,
                         line_start=line,
-                        description=(
-                            "Detected request-derived path used directly in a filesystem read/write API."
-                        ),
-                        why_it_matters=(
-                            "Unsanitized user-controlled filesystem paths can enable directory traversal and unauthorized file access."
-                        ),
+                        description=f"Detected `${var_name}` (request-derived path) used in `{sink_name}` without visible path normalization.",
+                        why_it_matters="Path traversal can expose sensitive files and break tenant/user boundaries if arbitrary filesystem paths are accepted.",
                         suggested_fix=(
-                            "Normalize and resolve the path against a trusted base directory, reject traversal segments (`..`), "
-                            "and enforce an explicit allowlist before file operations."
+                            "Constrain file operations to a known storage root, validate resolved paths with `realpath`, and reject values "
+                            "outside the allowlisted directory."
                         ),
                         tags=["laravel", "security", "path-traversal", "file-access"],
                         confidence=confidence,
-                        evidence_signals=["path_source=request_input", "sink=file_access_api", "sanitizer_signal=false"],
+                        evidence_signals=[
+                            f"path_var={var_name}",
+                            f"sink={sink_name}",
+                            "path_source=request_input",
+                            "sanitizer_signal=false",
+                        ],
                     ),
                 )
-            return findings
-
-        request_vars: set[str] = set()
-        for match in self._REQUEST_ASSIGN.finditer(text):
-            request_vars.add(str(match.group("var") or "").strip())
-        if not request_vars:
-            return []
-
-        for match, sink_name in self._iter_var_sinks(text):
-            var_name = str(match.group("var") or "").strip()
-            if not var_name or var_name not in request_vars:
-                continue
-            line = text.count("\n", 0, match.start()) + 1
-            window = self._window(text, match.start(), before=26, after=14).lower()
-            if any(signal in window for signal in self._SAFE_SIGNALS):
-                continue
-
-            confidence = 0.86
-            if confidence + 1e-9 < min_confidence:
-                continue
-            findings.append(
-                self.create_finding(
-                    title="Potential path traversal via request-derived path variable",
-                    context=f"path_var={var_name}",
-                    file=file_path,
-                    line_start=line,
-                    description=(
-                        f"Detected `${var_name}` (request-derived path) used in `{sink_name}` without visible path normalization."
-                    ),
-                    why_it_matters=(
-                        "Path traversal can expose sensitive files and break tenant/user boundaries if arbitrary filesystem paths are accepted."
-                    ),
-                    suggested_fix=(
-                        "Constrain file operations to a known storage root, validate resolved paths with `realpath`, and reject values "
-                        "outside the allowlisted directory."
-                    ),
-                    tags=["laravel", "security", "path-traversal", "file-access"],
-                    confidence=confidence,
-                    evidence_signals=[
-                        f"path_var={var_name}",
-                        f"sink={sink_name}",
-                        "path_source=request_input",
-                        "sanitizer_signal=false",
-                    ],
-                ),
-            )
-            break
+                return findings
 
         return findings
 
@@ -189,4 +184,3 @@ class PathTraversalFileAccessRule(Rule):
         start_line = max(0, line - before - 1)
         end_line = min(len(lines), line + after)
         return "\n".join(lines[start_line:end_line])
-

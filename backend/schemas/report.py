@@ -204,11 +204,13 @@ class GeneratedContractTest(BaseModel):
 class RuntimeContractSummary(BaseModel):
     """Runtime Contract Guard report payload."""
 
-    mode: str = "hybrid"
+    mode: str = "static"
     scope: str = "all"
     routes_total: int = 0
     static_checked: int = 0
+    runtime_eligible: int = 0
     runtime_probed: int = 0
+    runtime_status: str = "not_requested"
     generated_tests: int = 0
     skipped: dict[str, int] = Field(default_factory=dict)
     warnings: list[str] = Field(default_factory=list)
@@ -280,6 +282,9 @@ class ScanReport(BaseModel):
     # Ruleset used
     ruleset_path: str | None = None
     rules_executed: list[str] = Field(default_factory=list)
+    # Rules that were actually applicable and executed successfully. This is
+    # separate from `rules_executed`, which historically meant "loaded".
+    rules_effective: list[str] = Field(default_factory=list)
 
     # Category breakdown
     category_breakdown: dict[str, CategoryScore] = Field(default_factory=dict)

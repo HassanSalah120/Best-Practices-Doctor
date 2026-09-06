@@ -1,4 +1,5 @@
 import { render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { vi } from "vitest";
 
 import App from "@/App";
@@ -15,6 +16,7 @@ vi.mock("@/lib/api", () => ({
 
 describe("App", () => {
   beforeEach(() => {
+    vi.clearAllMocks();
     listRulesetsMock.mockResolvedValue({
       profiles: ["startup", "balanced", "strict"],
       active_profile: "balanced",
@@ -33,5 +35,24 @@ describe("App", () => {
     await waitFor(() => {
       expect(screen.getAllByText(/analyzer online/i).length).toBeGreaterThan(0);
     });
+  });
+
+  it("allows the bundled analyzer connection to recover after startup", async () => {
+    healthMock.mockRejectedValueOnce(new Error("not ready")).mockResolvedValue({
+      status: "ok",
+      version: "1.0.0",
+    });
+
+    render(<App />);
+
+    const retry = await screen.findByRole("button", { name: /retry now/i });
+    expect(screen.getByText(/automatic reconnection is active/i)).toBeInTheDocument();
+
+    await userEvent.click(retry);
+
+    await waitFor(() => {
+      expect(screen.getAllByText(/analyzer online/i).length).toBeGreaterThan(0);
+    });
+    expect(healthMock).toHaveBeenCalledTimes(2);
   });
 });

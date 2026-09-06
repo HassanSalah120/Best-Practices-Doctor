@@ -11,6 +11,7 @@ import logging
 import time
 from pathlib import Path
 
+from core.source_store import read_text_cached
 from schemas.facts import Facts, MethodInfo
 from schemas.metrics import FileMetrics, MethodMetrics, ProjectMetrics
 
@@ -19,6 +20,26 @@ logger = logging.getLogger(__name__)
 
 class MetricsAnalyzer:
     """Computes derived metrics from raw facts."""
+
+    _FILE_METRIC_SUFFIXES = (
+        ".php",
+        ".inc",
+        ".phtml",
+        ".js",
+        ".jsx",
+        ".ts",
+        ".tsx",
+        ".mjs",
+        ".cjs",
+        ".mts",
+        ".cts",
+        ".css",
+        ".scss",
+        ".sass",
+        ".less",
+        ".html",
+        ".htm",
+    )
 
     _QUERY_PATTERNS = (
         "::where", "::find", "::all", "::query", "db::",
@@ -91,6 +112,7 @@ class MetricsAnalyzer:
 
         facts.analysis_stats["metrics"] = {
             "method_count": len(facts.methods),
+            "source_files_measured": len(self.file_metrics),
             "complexity_file_reads": self._complexity_file_reads,
             "complexity_cache_hits": self._complexity_cache_hits,
             "parsed_php_files": len(file_cache),
@@ -117,6 +139,8 @@ class MetricsAnalyzer:
 
         result: dict[str, FileMetrics] = {}
         for file_path in sorted(facts.files):
+            if not str(file_path or "").lower().endswith(self._FILE_METRIC_SUFFIXES):
+                continue
             total_lines = 0
             blank_lines = 0
             comment_lines = 0
@@ -127,7 +151,7 @@ class MetricsAnalyzer:
                     if cached is not None:
                         text = cached[0].decode("utf-8", errors="replace")
                     else:
-                        text = absolute.read_text(encoding="utf-8", errors="replace")
+                        text = read_text_cached(absolute)
                     lines = text.splitlines()
                     total_lines = len(lines)
                     for line in lines:

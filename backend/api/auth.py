@@ -1,4 +1,5 @@
 import os
+import secrets
 
 from fastapi import HTTPException, Request
 
@@ -8,7 +9,7 @@ from config import settings
 async def verify_token(request: Request):
     """
     Middleware to verify the security token.
-    Allows Health Check and SSE (via query param if needed, or headers).
+    Allows health checks and requires a bearer header for protected requests.
     """
     # Skip for public endpoints
     if request.url.path in ["/api/health", "/api/version"]:
@@ -23,25 +24,23 @@ async def verify_token(request: Request):
         return
 
     # Get token from environment (set by main.py)
-    expected_token = os.environ.get("APP_AUTH_TOKEN", "")
+    expected_token = os.environ.get("APP_AUTH_TOKEN", "").strip()
     if not expected_token:
-        # Fallback to local dev if not set (optional, or strict for production)
-        return
+        # Auth was explicitly enabled, so missing server state must fail closed.
+        raise HTTPException(
+            status_code=503,
+            detail="API authentication is enabled but the server token is unavailable",
+        )
 
     auth_header = request.headers.get("Authorization")
-    if not auth_header or not auth_header.startswith("Bearer "):
-        # Check query param as fallback for SSE (EventSource doesn't support headers easily)
-        token_query = request.query_params.get("token")
-        if token_query == expected_token:
-            return
-
+    if not auth_header or not auth_header.lower().startswith("bearer "):
         raise HTTPException(
             status_code=401,
             detail="Unauthorized: Missing or invalid security token",
         )
 
-    token = auth_header.split(" ")[1]
-    if token != expected_token:
+    scheme, _, token = auth_header.partition(" ")
+    if scheme.lower() != "bearer" or not token or not secrets.compare_digest(token.strip(), expected_token):
         raise HTTPException(
             status_code=401,
             detail="Unauthorized: Invalid security token",

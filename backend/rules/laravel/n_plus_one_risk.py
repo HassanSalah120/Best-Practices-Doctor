@@ -158,12 +158,31 @@ class NPlusOneRiskRule(Rule):
         - model_key -> relation method names
         - global set of known relation names
         """
+        known_models = {
+            str(getattr(model, "fqcn", "") or "").strip()
+            for model in (getattr(facts, "models", []) or [])
+            if str(getattr(model, "fqcn", "") or "").strip()
+        }
+        # A declared Eloquent relation is stronger model evidence than a
+        # conventional folder or `extends Model` spelling. This covers custom
+        # base models while avoiding filename-dependent classification.
+        known_models.update(
+            str(getattr(method, "class_fqcn", "") or "").strip()
+            for method in (getattr(facts, "methods", []) or [])
+            if str(getattr(method, "class_fqcn", "") or "").strip()
+            and self._relation_builder_re.search(
+                " ".join(
+                    str(item or "")
+                    for item in (getattr(method, "call_sites", []) or [])
+                ),
+            )
+        )
         model_keys_by_fqcn: dict[str, str] = {}
         for c in facts.classes:
-            fp = (c.file_path or "").replace("\\", "/")
-            if not fp.startswith("app/Models/"):
-                continue
             fqcn = (c.fqcn or "").strip()
+            extends = str(getattr(c, "extends", "") or "").replace("/", "\\").split("\\")[-1].lower()
+            if fqcn not in known_models and extends != "model":
+                continue
             if not fqcn:
                 continue
             model_keys_by_fqcn[fqcn] = self._normalize_model_key(fqcn.split("\\")[-1])

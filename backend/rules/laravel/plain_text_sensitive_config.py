@@ -49,7 +49,7 @@ class PlainTextSensitiveConfigRule(Rule):
     group = 'Sensitive Data'
     applies_to = ['config']
     references = ['OWASP A05:2021 - Security Misconfiguration']
-    related_rules = []
+    related_rules = ["hardcoded-secrets"]
     false_positive_notes = ''
     detection_type = 'regex'
     analysis_cost = 'low'
@@ -108,7 +108,7 @@ class PlainTextSensitiveConfigRule(Rule):
             findings.append(
                 self.create_finding(
                     title="Sensitive config appears hardcoded in plain text",
-                    context=f"{key} => '{value[:24]}'",
+                    context=f"{key}:hardcoded-config-value",
                     file=file_path,
                     line_start=i,
                     description=(
@@ -118,7 +118,10 @@ class PlainTextSensitiveConfigRule(Rule):
                     suggested_fix="Replace literal with `env('YOUR_KEY')` and store the value in environment secrets.",
                     confidence=0.94,
                     tags=["laravel", "security", "config", "secrets"],
-                    evidence_signals=["sensitive_config_literal=true"],
+                    evidence_signals=[
+                        "sensitive_config_literal=true",
+                        "secret_value_redacted=true",
+                    ],
                 ),
             )
         return findings

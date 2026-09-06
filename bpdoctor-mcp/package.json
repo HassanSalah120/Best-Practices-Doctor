@@ -2,7 +2,7 @@
   "name": "bpdoctor-mcp",
   "version": "0.1.0",
   "private": true,
-  "description": "READ-ONLY MCP server for Best Practices Doctor findings (FastAPI backend).",
+  "description": "MCP bridge for evidence-driven Best Practices Doctor scan and remediation workflows.",
   "type": "module",
   "engines": {
     "node": ">=18"

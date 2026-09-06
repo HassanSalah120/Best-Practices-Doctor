@@ -133,7 +133,7 @@ When `APPLE_SIGNING_IDENTITY` is not set, local builds use ad-hoc signing. Publi
 
 Build separately on Apple Silicon and Intel when both native architectures are needed. A universal sidecar is not produced automatically.
 
-GitHub currently builds the Apple Silicon target on `macos-latest` and uploads the resulting app and DMG as `best-practices-doctor-macos-arm64`. Intel artifacts are not produced automatically.
+GitHub builds the Apple Silicon target on the pinned `macos-15` runner and uploads the resulting app and DMG as `best-practices-doctor-macos-arm64`. Intel artifacts are not produced automatically.
 
 ### Troubleshooting
 
@@ -180,6 +180,17 @@ Then rebuild the virtual environment:
 rm -rf backend/.venv
 npm run setup
 ```
+
+#### Runtime Contract Guard cannot find PHP
+
+The packaged analyzer can perform static Laravel route checks without PHP. Dynamic `artisan route:list --json` discovery needs the target project's PHP CLI. If PHP works in Terminal but is not visible to the desktop app, launch BPD with the executable configured explicitly:
+
+```bash
+export BPD_PHP_BINARY="$(command -v php)"
+npm start
+```
+
+Homebrew PHP is normally `/opt/homebrew/bin/php` on Apple Silicon and `/usr/local/bin/php` on Intel. Hybrid HTTP probes also require the analyzed Laravel application to be running at its local `APP_URL`; otherwise the report correctly remains **Runtime unavailable**.
 
 #### macOS cannot scan a protected directory
 

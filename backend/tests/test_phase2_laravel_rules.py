@@ -118,6 +118,63 @@ def test_policy_coverage_on_mutations_ignores_route_guarded_mutation():
     assert findings == []
 
 
+def test_policy_route_guard_is_scoped_to_controller_fqcn():
+    facts = Facts(project_path=".")
+    api_file = "modules/Api/PatientController.php"
+    web_file = "modules/Web/PatientController.php"
+    facts.classes.extend(
+        [
+            ClassInfo(
+                name="PatientController",
+                fqcn="Modules\\Api\\PatientController",
+                file_path=api_file,
+                file_hash="api",
+            ),
+            ClassInfo(
+                name="PatientController",
+                fqcn="Modules\\Web\\PatientController",
+                file_path=web_file,
+                file_hash="web",
+            ),
+        ],
+    )
+    facts.controllers.extend(facts.classes)
+    facts.methods.append(
+        MethodInfo(
+            name="store",
+            class_name="PatientController",
+            class_fqcn="Modules\\Web\\PatientController",
+            file_path=web_file,
+            file_hash="web",
+            line_start=10,
+            line_end=30,
+        ),
+    )
+    facts.queries.append(
+        QueryUsage(
+            file_path=web_file,
+            line_number=20,
+            method_name="store",
+            model="Patient",
+            method_chain="create",
+        ),
+    )
+    facts.routes.append(
+        RouteInfo(
+            method="POST",
+            uri="/api/patients",
+            controller="Modules\\Api\\PatientController",
+            action="store",
+            middleware=["api", "auth:sanctum"],
+            file_path="modules/Api/routes.php",
+            line_number=10,
+        ),
+    )
+
+    findings = PolicyCoverageOnMutationsRule(RuleConfig()).run(facts, project_type="laravel_api").findings
+    assert len(findings) == 1
+
+
 def test_authorization_bypass_risk_flags_model_access_without_auth():
     facts = Facts(project_path=".")
     facts.controllers.append(_controller("OrderController", "app/Http/Controllers/OrderController.php"))
@@ -394,6 +451,111 @@ def test_authorization_bypass_risk_ignores_route_can_middleware_protection():
 
     findings = AuthorizationBypassRiskRule(RuleConfig()).run(facts, project_type="laravel_api").findings
     assert findings == []
+
+
+def test_authorization_bypass_risk_does_not_treat_authentication_as_authorization():
+    facts = Facts(project_path=".")
+    controller_file = "app/Http/Controllers/OrderController.php"
+    facts.controllers.append(_controller("OrderController", controller_file))
+    facts.methods.append(_method("OrderController", "update", controller_file))
+    facts.routes.append(
+        RouteInfo(
+            method="PUT",
+            uri="/orders/{order}",
+            controller="OrderController",
+            action="update",
+            middleware=["auth:sanctum"],
+            file_path="routes/api.php",
+            line_number=18,
+        ),
+    )
+    facts.queries.extend(
+        [
+            QueryUsage(
+                file_path=controller_file,
+                line_number=22,
+                method_name="update",
+                model="Order",
+                method_chain="findOrFail",
+            ),
+            QueryUsage(
+                file_path=controller_file,
+                line_number=27,
+                method_name="update",
+                model="Order",
+                method_chain="update",
+            ),
+        ],
+    )
+
+    findings = AuthorizationBypassRiskRule(RuleConfig()).run(facts, project_type="laravel_api").findings
+    assert len(findings) == 1
+
+
+def test_authorization_bypass_route_policy_is_scoped_to_controller_fqcn():
+    facts = Facts(project_path=".")
+    api_file = "modules/Api/OrderController.php"
+    web_file = "modules/Web/OrderController.php"
+    facts.classes.extend(
+        [
+            ClassInfo(
+                name="OrderController",
+                fqcn="Modules\\Api\\OrderController",
+                file_path=api_file,
+                file_hash="api",
+            ),
+            ClassInfo(
+                name="OrderController",
+                fqcn="Modules\\Web\\OrderController",
+                file_path=web_file,
+                file_hash="web",
+            ),
+        ],
+    )
+    facts.controllers.extend(facts.classes)
+    facts.methods.append(
+        MethodInfo(
+            name="update",
+            class_name="OrderController",
+            class_fqcn="Modules\\Web\\OrderController",
+            file_path=web_file,
+            file_hash="web",
+            line_start=10,
+            line_end=30,
+        ),
+    )
+    facts.routes.append(
+        RouteInfo(
+            method="PUT",
+            uri="/api/orders/{order}",
+            controller="Modules\\Api\\OrderController",
+            action="update",
+            middleware=["api", "can:update,order"],
+            file_path="modules/Api/routes.php",
+            line_number=5,
+        ),
+    )
+    facts.queries.extend(
+        [
+            QueryUsage(
+                file_path=web_file,
+                line_number=15,
+                method_name="update",
+                model="Order",
+                method_chain="findOrFail",
+            ),
+            QueryUsage(
+                file_path=web_file,
+                line_number=20,
+                method_name="update",
+                model="Order",
+                method_chain="update",
+            ),
+        ],
+    )
+
+    findings = AuthorizationBypassRiskRule(RuleConfig()).run(facts, project_type="laravel_api").findings
+    assert len(findings) == 1
 
 
 def test_tenant_scope_enforcement_ignores_global_model_queries():

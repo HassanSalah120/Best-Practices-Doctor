@@ -260,7 +260,9 @@ class MissingUseCallbackForEventHandlersRule(Rule):
                             tag_name,
                             text,
                         )
-                    memoization_sensitive_context = has_memoized_child_context or is_in_list_context
+                    # A list does not make function identity important by itself. The
+                    # child must be provably memoized in this file/context.
+                    memoization_sensitive_context = has_memoized_child_context
 
                     # Native DOM handlers are usually fine without useCallback. Keep the rule
                     # focused on custom component props or genuinely memoization-sensitive cases.
@@ -276,8 +278,8 @@ class MissingUseCallbackForEventHandlersRule(Rule):
                         break
 
                     handler_complexity_score = 0
-                    if is_async or has_complex_logic:
-                        handler_complexity_score += 2
+                    if has_complex_logic:
+                        handler_complexity_score += 1
                     if is_in_list_context:
                         handler_complexity_score += 1
                     if memoization_sensitive_context:
@@ -288,10 +290,10 @@ class MissingUseCallbackForEventHandlersRule(Rule):
                         break
 
                     # Determine confidence based on complexity and element type
-                    if is_async or has_complex_logic:
-                        confidence = 0.92  # High priority - async/API handlers must be memoized
-                    elif memoization_sensitive_context and is_in_list_context:
-                        confidence = 0.88
+                    if memoization_sensitive_context and is_in_list_context:
+                        confidence = 0.86
+                    elif memoization_sensitive_context and has_complex_logic:
+                        confidence = 0.82
                     elif is_simple or is_trivial:
                         confidence = 0.60
                     else:
@@ -299,22 +301,18 @@ class MissingUseCallbackForEventHandlersRule(Rule):
 
                     findings.append(
                         self.create_finding(
-                            title="Inline event handler without useCallback",
+                            title="Memoized child receives an unstable handler reference",
                             context=f"{prop_name}={{...}}",
                             file=file_path,
                             line_start=i,
                             description=(
                                 f"Detected inline arrow function passed to `{prop_name}` prop. "
                                 "This creates a new function reference on every render, "
-                                "potentially causing unnecessary re-renders of child components."
+                                "and this child is locally proven to use memoization, so the new reference can defeat that optimization."
                             ),
                             why_it_matters=(
-                                "Inline event handlers cause:\n"
-                                "- New function reference on every parent render\n"
-                                "- Child components re-render unnecessarily\n"
-                                "- Breaks shouldComponentUpdate / React.memo optimizations\n"
-                                "- Can cause performance issues in lists with many items\n"
-                                "- Makes dependency arrays unstable in useEffect"
+                                "Function identity matters here because the receiving child is memoized. "
+                                "For native elements and ordinary non-memoized children, inline handlers are intentionally not reported."
                             ),
                             suggested_fix=(
                                 "1. Wrap handlers with useCallback:\n"
@@ -323,11 +321,7 @@ class MissingUseCallbackForEventHandlersRule(Rule):
                                 "   }, [id]);\n\n"
                                 "2. Then pass the memoized handler:\n"
                                 "   <Button onClick={handleClick} />\n\n"
-                                "3. For simple handlers without dependencies:\n"
-                                "   const handleClick = useCallback(() => {\n"
-                                "       console.log('clicked');\n"
-                                "   }, []);\n\n"
-                                "4. If handler doesn't cause re-renders, this is lower priority"
+                                "3. Keep the inline handler if profiling shows the child render is inexpensive; useCallback also has a cost."
                             ),
                             code_example=(
                                 "// Before (new function every render)\n"
@@ -380,7 +374,7 @@ class MissingUseCallbackForEventHandlersRule(Rule):
                                 "    );\n"
                                 "}"
                             ),
-                            confidence=confidence,
+                            confidence=min(confidence, 0.86),
                             tags=["react", "performance", "usecallback", "memoization", "handlers"],
                             evidence_signals=[
                                 f"custom_component={int(is_custom_component)}",

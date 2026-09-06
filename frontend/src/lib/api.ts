@@ -15,6 +15,7 @@ import type {
   AgentRulesPreview,
   AgentRulesWriteResult,
   AgentRulesDryRunResult,
+  AgentRulesBaselineResult,
 } from "@/types/api";
 import { isTauriRuntime } from "@/lib/tauri";
 
@@ -25,11 +26,15 @@ const BROWSER_API_CANDIDATES = [
   "http://localhost:8000/api",
   "http://127.0.0.1:50401/api",
   "http://localhost:50401/api",
-].filter(Boolean) as string[];
+].filter((candidate, index, values): candidate is string => Boolean(candidate) && values.indexOf(candidate) === index);
 
 let API_BASE = CONFIGURED_API_BASE || "http://127.0.0.1:8000/api";
 let SECURITY_TOKEN = "";
 let INITIALIZED = false;
+let INITIALIZATION_PROMISE: Promise<void> | null = null;
+
+const DISCOVERY_TIMEOUT_MS = 2_000;
+const REQUEST_TIMEOUT_MS = 60_000;
 
 type RulesetModel = {
   scan?: { ignore?: string[] };
@@ -50,36 +55,109 @@ function isErrorPayload(value: unknown): value is { error?: string; detail?: unk
   return typeof value === "object" && value !== null;
 }
 
+function extractApiErrorMessage(value: unknown): string | null {
+  if (!isErrorPayload(value)) return null;
+  if (typeof value.error === "string" && value.error.trim()) {
+    return value.error.trim();
+  }
+  if (typeof value.detail === "string" && value.detail.trim()) {
+    return value.detail.trim();
+  }
+  if (Array.isArray(value.detail)) {
+    const messages = value.detail
+      .slice(0, 3)
+      .map((item) => {
+        if (!isErrorPayload(item)) return null;
+        const message =
+          typeof (item as { msg?: unknown }).msg === "string"
+            ? (item as { msg: string }).msg.trim()
+            : "";
+        if (!message) return null;
+        const location = Array.isArray((item as { loc?: unknown }).loc)
+          ? (item as { loc: unknown[] }).loc.map(String).filter(Boolean).join(".")
+          : "";
+        return location ? `${location}: ${message}` : message;
+      })
+      .filter((message): message is string => Boolean(message));
+    if (messages.length > 0) {
+      return messages.join("; ");
+    }
+  }
+  return null;
+}
+
 function encodeFilePath(path: string): string {
   return path.replace(/\\/g, "/").split("/").map(encodeURIComponent).join("/");
 }
 
+async function fetchWithTimeout(
+  input: RequestInfo | URL,
+  init: RequestInit = {},
+  timeoutMs: number = REQUEST_TIMEOUT_MS,
+): Promise<Response> {
+  const controller = new AbortController();
+  const upstreamSignal = init.signal;
+  const abortFromUpstream = () => controller.abort(upstreamSignal?.reason);
+  if (upstreamSignal?.aborted) {
+    abortFromUpstream();
+  } else {
+    upstreamSignal?.addEventListener("abort", abortFromUpstream, { once: true });
+  }
+  const timeout = window.setTimeout(() => controller.abort(new DOMException("Request timed out", "TimeoutError")), timeoutMs);
+  try {
+    return await fetch(input, { ...init, signal: controller.signal });
+  } finally {
+    window.clearTimeout(timeout);
+    upstreamSignal?.removeEventListener("abort", abortFromUpstream);
+  }
+}
+
+function triggerBlobDownload(blob: Blob, filename: string): void {
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = filename;
+  anchor.style.display = "none";
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  // Give browser and WebView download handlers time to consume the object URL.
+  window.setTimeout(() => URL.revokeObjectURL(url), 1_000);
+}
+
 export class ApiClient {
   private static async discoverBrowserApiBase(): Promise<string> {
-    for (const candidate of BROWSER_API_CANDIDATES) {
-      try {
-        const healthUrl = `${candidate.replace(/\/api\/?$/, "")}/api/health`;
-        const response = await fetch(healthUrl, { method: "GET" });
-        if (response.ok) {
-          return candidate.replace(/\/$/, "");
-        }
-      } catch {
-        // Try the next local candidate.
-      }
+    const controller = new AbortController();
+    try {
+      return await Promise.any(
+        BROWSER_API_CANDIDATES.map(async (candidate) => {
+          const healthUrl = `${candidate.replace(/\/api\/?$/, "")}/api/health`;
+          const response = await fetchWithTimeout(
+            healthUrl,
+            { method: "GET", signal: controller.signal },
+            DISCOVERY_TIMEOUT_MS,
+          );
+          if (response.ok) {
+            return candidate.replace(/\/$/, "");
+          }
+          throw new Error(`Health check returned ${response.status}`);
+        }),
+      );
+    } catch {
+      throw new Error(
+        "BPD backend is not reachable. Start browser mode with `npm run web`, or start the full app with `npm start`.",
+      );
+    } finally {
+      controller.abort();
     }
-
-    throw new Error(
-      "BPD backend is not reachable. Start browser mode with `npm run web`, or start the full app with `npm start`.",
-    );
   }
 
-  private static async ensureInitialized() {
+  private static async initialize(): Promise<void> {
     if (INITIALIZED) return;
 
     if (!isTauriRuntime()) {
       API_BASE = await this.discoverBrowserApiBase();
       INITIALIZED = true;
-      console.info("Browser mode API discovered at:", API_BASE);
       return;
     }
 
@@ -96,17 +174,16 @@ export class ApiClient {
         API_BASE = `http://localhost:${info.port}/api`;
         SECURITY_TOKEN = info.token;
         INITIALIZED = true;
-        console.log("Backend discovered at:", API_BASE);
         return;
       } catch (err) {
         lastErr = err;
         const attempt = 241 - retries;
         if (attempt <= 5 || attempt % 10 === 0 || retries <= 5) {
-          console.warn(`Tauri discovery attempt failed (${attempt}/240):`, err);
+          console.warn(`Tauri backend discovery attempt failed (${attempt}/240).`);
         }
         retries--;
         if (retries === 0) {
-           console.error("Tauri discovery gave up.");
+          console.error("Tauri backend discovery gave up.");
         } else {
            await new Promise((resolve) => setTimeout(resolve, 500));
         }
@@ -118,33 +195,62 @@ export class ApiClient {
     throw lastErr instanceof Error ? lastErr : new Error("Backend not ready (discovery failed)");
   }
 
+  private static async ensureInitialized(): Promise<void> {
+    if (INITIALIZED) return;
+    if (!INITIALIZATION_PROMISE) {
+      INITIALIZATION_PROMISE = this.initialize().catch((error: unknown) => {
+        INITIALIZATION_PROMISE = null;
+        throw error;
+      });
+    }
+    await INITIALIZATION_PROMISE;
+  }
+
   private static async request<T>(
     path: string,
     options?: RequestInit,
+    timeoutMs: number = REQUEST_TIMEOUT_MS,
   ): Promise<T> {
     await this.ensureInitialized();
 
-    const response = await fetch(`${API_BASE}${path}`, {
-      ...options,
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${SECURITY_TOKEN}`,
-        ...options?.headers,
+    const headers = new Headers(options?.headers);
+    if (options?.body != null && !headers.has("Content-Type")) {
+      headers.set("Content-Type", "application/json");
+    }
+    if (SECURITY_TOKEN && !headers.has("Authorization")) {
+      headers.set("Authorization", `Bearer ${SECURITY_TOKEN}`);
+    }
+
+    const response = await fetchWithTimeout(
+      `${API_BASE}${path}`,
+      {
+        ...options,
+        headers,
       },
-    });
+      timeoutMs,
+    );
 
     if (!response.ok) {
       const errorPayload: unknown = await response.json().catch(() => null);
-      if (isErrorPayload(errorPayload) && typeof errorPayload.error === "string") {
-        throw new Error(errorPayload.error);
+      const errorMessage = extractApiErrorMessage(errorPayload);
+      if (errorMessage) {
+        throw new Error(errorMessage);
       }
-      if (isErrorPayload(errorPayload) && typeof errorPayload.detail === "string") {
-        throw new Error(errorPayload.detail);
-      }
-      throw new Error("API Request Failed");
+      throw new Error(`API request failed (${response.status} ${response.statusText || "unknown"})`);
     }
 
-    return response.json();
+    if (response.status === 204) {
+      return undefined as T;
+    }
+    const responseText = await response.text();
+    if (!responseText) {
+      return undefined as T;
+    }
+    try {
+      return JSON.parse(responseText) as T;
+    } catch {
+      throw new Error(`API returned an invalid JSON response (${response.status}).`);
+    }
   }
 
   static async health(): Promise<{ status: string; version: string }> {
@@ -164,7 +270,7 @@ export class ApiClient {
         pr_gate_preset: options.pr_gate_preset,
         selected_rules: options.selected_rules,
         project_context_overrides: options.project_context_overrides,
-        runtime_contract_mode: options.runtime_contract_mode ?? "hybrid",
+        runtime_contract_mode: options.runtime_contract_mode ?? "static",
         runtime_route_scope: options.runtime_route_scope ?? "all",
         runtime_base_url: options.runtime_base_url,
         runtime_allow_mutating_probes: options.runtime_allow_mutating_probes ?? false,
@@ -173,11 +279,23 @@ export class ApiClient {
     });
   }
 
-  static async runAiAnalysis(jobId: string, prompt?: string, detectFps?: boolean, model?: string): Promise<AiAnalysisResponse> {
+  static async getAiStatus(): Promise<AiProviderStatus> {
+    return this.request("/ai/status");
+  }
+
+  static async getAiModels(): Promise<{ models: Array<{ id: string; name: string }>; count: number }> {
+    return this.request("/ai/models", undefined, 30_000);
+  }
+
+  static async runAiAnalysis(jobId: string, request: AiAnalysisRequest): Promise<AiAnalysisResponse> {
     return this.request(`/scan/${jobId}/ai-analyze`, {
       method: "POST",
-      body: JSON.stringify({ prompt: prompt || undefined, detect_fps: detectFps ?? false, model: model || undefined }),
-    });
+      body: JSON.stringify(request),
+    }, 5 * 60_000);
+  }
+
+  static async getLatestAiAnalysis(jobId: string): Promise<AiAnalysisResponse> {
+    return this.request(`/scan/${jobId}/ai-analysis`);
   }
 
   static async suggestProjectContext(
@@ -371,33 +489,107 @@ export class ApiClient {
   ) {
     await this.ensureInitialized();
 
-    const url = new URL(`${API_BASE}/scan/${id}/events`);
-    url.searchParams.set("token", SECURITY_TOKEN);
+    const url = `${API_BASE}/scan/${id}/events`;
+    let activeController: AbortController | null = null;
+    let reconnectTimer: number | null = null;
+    let reconnectAttempts = 0;
+    let closed = false;
 
-    const eventSource = new EventSource(url.toString());
+    const scheduleReconnect = () => {
+      if (closed || reconnectTimer !== null) return;
+      reconnectAttempts += 1;
+      const delay = Math.min(10_000, 500 * 2 ** Math.min(reconnectAttempts, 5));
+      reconnectTimer = window.setTimeout(() => {
+        reconnectTimer = null;
+        void connect();
+      }, delay);
+    };
 
-    eventSource.onmessage = (event) => {
+    const handleEventBlock = (block: string) => {
+      const data = block
+        .split(/\r?\n/)
+        .filter((line) => line.startsWith("data:"))
+        .map((line) => line.slice(5).trimStart())
+        .join("\n");
+      if (!data || data === "[DONE]") return;
       try {
-        const data = JSON.parse(event.data) as ScanJob;
-        onUpdate(data);
+        const parsed = JSON.parse(data) as ScanJob;
+        reconnectAttempts = 0;
+        onUpdate(parsed);
         if (
-          data.status === "completed" ||
-          data.status === "failed" ||
-          data.status === "cancelled"
+          parsed.status === "completed" ||
+          parsed.status === "failed" ||
+          parsed.status === "cancelled"
         ) {
-          eventSource.close();
+          closed = true;
+          activeController?.abort();
         }
       } catch (err) {
-        if (onError) onError(err);
+        onError?.(err);
       }
     };
 
-    eventSource.onerror = (err) => {
-      if (onError) onError(err);
-      eventSource.close();
+    const connect = async () => {
+      if (closed) return;
+      const controller = new AbortController();
+      activeController = controller;
+      try {
+        const headers = new Headers();
+        if (SECURITY_TOKEN) {
+          headers.set("Authorization", `Bearer ${SECURITY_TOKEN}`);
+        }
+        const response = await fetch(url, {
+          method: "GET",
+          headers,
+          signal: controller.signal,
+          cache: "no-store",
+        });
+        if (!response.ok) {
+          throw new Error(`Progress stream failed (${response.status})`);
+        }
+        if (!response.body) {
+          throw new Error("Progress stream returned no readable body");
+        }
+
+        const reader = response.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = "";
+        while (!closed) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const blocks = buffer.split(/\r?\n\r?\n/);
+          buffer = blocks.pop() ?? "";
+          for (const block of blocks) {
+            handleEventBlock(block);
+            if (closed) break;
+          }
+        }
+        buffer += decoder.decode();
+        if (buffer.trim()) handleEventBlock(buffer);
+        if (!closed) scheduleReconnect();
+      } catch (err) {
+        if (!closed && !(err instanceof DOMException && err.name === "AbortError")) {
+          onError?.(err);
+          scheduleReconnect();
+        }
+      } finally {
+        if (activeController === controller) {
+          activeController = null;
+        }
+      }
     };
 
-    return () => eventSource.close();
+    void connect();
+
+    return () => {
+      closed = true;
+      activeController?.abort();
+      if (reconnectTimer !== null) {
+        window.clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      }
+    };
   }
 
   // ==================== AUTO-FIX API ====================
@@ -477,7 +669,18 @@ export class ApiClient {
   static async recordRemediationEvidence(
     runId: string,
     taskId: string,
-    payload: { agent_notes: string; files_changed: string[]; strategy_applied: string; project_hash?: string },
+    payload: {
+      agent_notes: string;
+      files_changed: string[];
+      strategy_applied: string;
+      project_hash?: string;
+      dispositions?: Array<{
+        fingerprint: string;
+        status: FindingDispositionStatus;
+        evidence: string;
+        ticket?: string;
+      }>;
+    },
   ): Promise<{ recorded: boolean; ledger_seq: number; run: RemediationRun }> {
     return this.request(`/remediation-runs/${encodeURIComponent(runId)}/tasks/${encodeURIComponent(taskId)}/evidence`, {
       method: "POST",
@@ -560,36 +763,26 @@ export class ApiClient {
 
   static async downloadSarif(jobId: string): Promise<void> {
     await this.ensureInitialized();
-    const response = await fetch(`${API_BASE}/scan/${jobId}/sarif?download=true`, {
-      headers: {
-        Authorization: `Bearer ${SECURITY_TOKEN}`,
-      },
+    const headers = new Headers();
+    if (SECURITY_TOKEN) headers.set("Authorization", `Bearer ${SECURITY_TOKEN}`);
+    const response = await fetchWithTimeout(`${API_BASE}/scan/${jobId}/sarif?download=true`, {
+      headers,
     });
     if (!response.ok) throw new Error("Failed to download SARIF");
     const blob = await response.blob();
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `scan-${jobId}.sarif.json`;
-    a.click();
-    URL.revokeObjectURL(url);
+    triggerBlobDownload(blob, `scan-${jobId}.sarif.json`);
   }
 
   static async downloadAgentRulesZip(jobId: string): Promise<void> {
     await this.ensureInitialized();
-    const response = await fetch(`${API_BASE}/scan/${jobId}/agent-rules/download.zip`, {
-      headers: {
-        Authorization: `Bearer ${SECURITY_TOKEN}`,
-      },
+    const headers = new Headers();
+    if (SECURITY_TOKEN) headers.set("Authorization", `Bearer ${SECURITY_TOKEN}`);
+    const response = await fetchWithTimeout(`${API_BASE}/scan/${jobId}/agent-rules/download.zip`, {
+      headers,
     });
     if (!response.ok) throw new Error("Failed to download AI agent rules ZIP");
     const blob = await response.blob();
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `bpd-agent-rules-pack-${jobId}.zip`;
-    a.click();
-    window.setTimeout(() => URL.revokeObjectURL(url), 0);
+    triggerBlobDownload(blob, `bpd-agent-rules-pack-${jobId}.zip`);
   }
 
   // ==================== BASELINE API ====================
@@ -678,6 +871,10 @@ export class ApiClient {
     const suffix = options?.dryRun ? "?dry_run=true" : "";
     return this.request(`/scan/${jobId}/agent-rules/write${suffix}`, { method: "POST" });
   }
+
+  static async acceptAgentRulesBaseline(jobId: string): Promise<AgentRulesBaselineResult> {
+    return this.request(`/scan/${jobId}/agent-rules/accept-baseline`, { method: "POST" });
+  }
 }
 
 // ==================== TYPE DEFINITIONS ====================
@@ -697,78 +894,78 @@ export interface StartScanOptions {
   runtime_base_url?: string;
   runtime_allow_mutating_probes?: boolean;
   runtime_manual_routes?: string[];
-  ai_analyze?: boolean;
-  ai_prompt?: string;
-  ai_detect_fps?: boolean;
-  ai_model?: string;
+}
+
+export interface AiProviderStatus {
+  configured: boolean;
+  provider: string;
+  model: string;
+  endpoint: string;
+  models_endpoint: string;
+  allowed_models: string[];
+  external_data_requires_consent: boolean;
+  source_upload_requires_consent: boolean;
+  privacy_notice: string;
+  configuration_error?: string | null;
+}
+
+export interface AiAnalysisRequest {
+  goal: string;
+  detect_false_positives: boolean;
+  include_source: boolean;
+  external_data_acknowledged: boolean;
+  source_upload_acknowledged: boolean;
+  model?: string;
+  max_findings: number;
+  force?: boolean;
+}
+
+export interface AiFindingDecision {
+  fingerprint: string;
+  rule_id: string;
+  file: string;
+  line?: number | null;
+  severity: string;
+  classification: string;
+  verdict: "fix" | "verify" | "likely_false_positive" | "defer";
+  confidence: "high" | "medium" | "low";
+  summary: string;
+  evidence: string[];
+  rationale: string;
+  recommended_action: string;
+  origin: "model" | "not_assessed";
+}
+
+export interface AiAnalysisCoverage {
+  total_findings: number;
+  selected_findings: number;
+  model_assessed_findings: number;
+  not_assessed_findings: number;
+  omitted_findings: number;
+  source_files_included: number;
+  source_snippets_included: number;
+  source_snippets_omitted: number;
+  redactions_applied: number;
+  batches_total: number;
+  batches_succeeded: number;
+  batches_failed: number;
 }
 
 export interface AiAnalysisResponse {
+  job_id: string;
+  provider: string;
+  model: string;
+  generated_at: string;
+  analysis_quality: "complete" | "partial" | "not_required";
+  cached: boolean;
+  source_shared: boolean;
+  summary: string[];
+  decisions: AiFindingDecision[];
+  patterns: string[];
+  warnings: string[];
+  coverage: AiAnalysisCoverage;
+  usage: Record<string, number>;
   analysis: string;
-  structured?: AiAnalysisStructured;
-  model?: string;
-  analysis_quality?: string;
-  findings_count: number;
-  files_analyzed: number;
-  fp_candidates?: Array<{
-    fingerprint?: string;
-    rule_id?: string;
-    file?: string;
-    line?: number | null;
-    confidence?: string;
-    reason?: string;
-    verify?: string;
-  }>;
-}
-
-export interface AiAnalysisStructured {
-  executive_summary?: Array<{
-    text: string;
-    confidence?: string;
-  }>;
-  fix_first?: Array<{
-    title: string;
-    rule_id?: string;
-    file?: string;
-    line?: number | null;
-    severity?: string;
-    classification?: string;
-    reason?: string;
-    action?: string;
-    confidence?: string;
-  }>;
-  decision_cards?: Array<{
-    verdict?: "fix" | "verify" | "likely_fp" | "defer" | string;
-    title: string;
-    rule_id?: string;
-    file?: string;
-    line?: number | null;
-    why_fired?: string;
-    evidence?: string;
-    next_check?: string;
-    fix_strategy?: string;
-    confidence?: string;
-  }>;
-  evidence_and_confidence?: Array<{
-    title: string;
-    detail?: string;
-    confidence?: string;
-  }>;
-  patterns?: Array<{
-    title: string;
-    detail?: string;
-    confidence?: string;
-  }>;
-  false_positives?: Array<{
-    fingerprint?: string;
-    rule_id?: string;
-    file?: string;
-    line?: number | null;
-    confidence?: string;
-    reason?: string;
-    verify?: string;
-  }>;
-  agent_handoff_prompt?: string;
 }
 
 export interface FixSuggestion {
@@ -914,6 +1111,31 @@ export type RemediationTaskState =
   | "skipped"
   | string;
 
+export type FindingDispositionStatus =
+  | "pending"
+  | "fixed"
+  | "confirmed_false_positive"
+  | "intentional_deviation"
+  | "deferred_with_ticket"
+  | "blocked"
+  | "stale_or_not_reproduced"
+  | string;
+
+export interface FindingDispositionRecord {
+  fingerprint: string;
+  status: FindingDispositionStatus;
+  evidence: string;
+  ticket: string;
+  decided_at: string | null;
+}
+
+export interface TaskEvidence {
+  agent_notes: string;
+  files_changed: string[];
+  strategy_applied: string;
+  recorded_at: string;
+}
+
 export interface RemediationFindingRef {
   fingerprint: string;
   rule_id: string;
@@ -947,6 +1169,8 @@ export interface RemediationTask {
   chosen_strategy: FixStrategy;
   risk_notes: string[];
   verification_commands: string[];
+  verification_passed: boolean;
+  evidence: TaskEvidence[];
   agent_brief: string;
   created_at: string;
   updated_at: string;
@@ -962,6 +1186,10 @@ export interface VerificationResult {
   stderr_truncated: string;
   timed_out: boolean;
   command_not_found: boolean;
+  policy_allowed: boolean;
+  policy_reason: string;
+  task_ids: string[];
+  scope_files: string[];
 }
 
 export interface RescanComparison {
@@ -972,6 +1200,11 @@ export interface RescanComparison {
   new_fingerprints: string[];
   score_delta: Record<string, number>;
   severity_deltas: Record<string, number>;
+  relocated_fingerprints: Record<string, string>;
+  blocking_new_fingerprints: string[];
+  gate_passed: boolean;
+  gate_reason: string;
+  run?: RemediationRun;
 }
 
 export interface RemediationRun {
@@ -982,8 +1215,10 @@ export interface RemediationRun {
   status: "draft" | "active" | "verifying" | "complete" | string;
   selected_fingerprints: string[];
   tasks: RemediationTask[];
+  dispositions: Record<string, FindingDispositionRecord>;
   verification_results: VerificationResult[];
   rescan_comparison: RescanComparison | null;
+  completion_checks: Record<string, boolean>;
   warnings: string[];
   created_at: string;
   updated_at: string;
@@ -1008,11 +1243,21 @@ export interface IncrementalStatus {
   updated_at?: string | null;
   last_scan_time?: string | null;
   cache_size_bytes?: number;
+  last_detection?: {
+    current_files?: number;
+    metadata_fast_paths?: number;
+    content_hashes?: number;
+  };
 }
 
 export interface FileChangesResult {
   project_path: string;
   files_considered?: number;
+  detection_stats?: {
+    current_files: number;
+    metadata_fast_paths: number;
+    content_hashes: number;
+  };
   changes: {
     added: string[];
     modified: string[];
@@ -1122,11 +1367,18 @@ export interface SuppressionListResult {
 }
 
 export interface AstCacheStats {
-  cache_path: string;
-  total_entries: number;
+  total_files: number;
   total_size_bytes: number;
-  oldest_entry: string | null;
-  newest_entry: string | null;
+  total_size_mb: number;
+  total_parse_time_ms: number;
+  avg_parse_time_ms: number;
+  by_language: Record<string, number>;
+  tree_sitter_available: boolean;
+  memory_tree_entries: number;
+  memory_tree_hits: number;
+  persistent_metadata_hits: number;
+  parses: number;
+  parse_failures: number;
 }
 
 export interface RuleMetadataResponse {

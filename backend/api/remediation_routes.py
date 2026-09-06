@@ -14,7 +14,11 @@ from pydantic import BaseModel, ConfigDict, Field
 from core.job_manager import job_manager
 from core.remediation.agent_package import build_agent_package, write_project_mirror
 from core.remediation.ledger import LedgerCorruptionError, RemediationLedger
-from core.remediation.models import RemediationRun
+from core.remediation.models import (
+    FindingDisposition,
+    FindingDispositionRecord,
+    RemediationRun,
+)
 from core.remediation.rescan import compare_scans
 from core.remediation.runner import run_verification
 from core.remediation.storage import (
@@ -42,11 +46,19 @@ class CreateRemediationRunRequest(StrictRequest):
     label: str | None = None
 
 
+class FindingDispositionRequest(StrictRequest):
+    fingerprint: str
+    status: FindingDisposition
+    evidence: str = ""
+    ticket: str = ""
+
+
 class EvidenceRequest(StrictRequest):
     agent_notes: str = ""
     files_changed: list[str] = Field(default_factory=list)
     strategy_applied: str = ""
     project_hash: str | None = None
+    dispositions: list[FindingDispositionRequest] = Field(default_factory=list)
 
 
 class RescanCompareRequest(StrictRequest):
@@ -64,6 +76,14 @@ async def create_remediation_run(job_id: str, request: CreateRemediationRunReque
     selected = list(request.selected_fingerprints)
     if request.use_top_n is not None:
         selected = _select_top_fingerprints(report, request.use_top_n)
+    selected = list(dict.fromkeys(str(value).strip() for value in selected if str(value).strip()))
+    available = {str(finding.fingerprint) for finding in report.findings}
+    unknown = sorted(set(selected) - available)
+    if unknown:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Unknown finding fingerprint(s): {', '.join(unknown[:10])}",
+        )
 
     run_id = f"rr_{uuid.uuid4().hex[:12]}"
     project_hash = project_hash_for_path(report.project_path)
@@ -77,6 +97,10 @@ async def create_remediation_run(job_id: str, request: CreateRemediationRunReque
         status="draft",
         selected_fingerprints=selected,
         tasks=tasks,
+        dispositions={
+            fingerprint: FindingDispositionRecord(fingerprint=fingerprint)
+            for fingerprint in selected
+        },
         verification_results=[],
         rescan_comparison=None,
         warnings=[],
@@ -119,8 +143,28 @@ async def get_agent_package(run_id: str):
 async def record_task_evidence(run_id: str, task_id: str, request: EvidenceRequest):
     run = _load_run(run_id)
     _validate_run_ownership(run, request.project_hash)
-    if not any(task.task_id == task_id for task in run.tasks):
+    task = next((item for item in run.tasks if item.task_id == task_id), None)
+    if task is None:
         raise HTTPException(status_code=404, detail=f"Task not found: {task_id}")
+    task_fingerprints = {finding.fingerprint for finding in task.findings}
+    for disposition in request.dispositions:
+        if disposition.fingerprint not in task_fingerprints:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Disposition fingerprint is not owned by task {task_id}: {disposition.fingerprint}",
+            )
+        if disposition.status == FindingDisposition.PENDING:
+            raise HTTPException(status_code=400, detail="Evidence cannot record a pending disposition")
+        if not disposition.evidence.strip():
+            raise HTTPException(
+                status_code=400,
+                detail=f"Disposition evidence is required: {disposition.fingerprint}",
+            )
+        if disposition.status == FindingDisposition.DEFERRED_WITH_TICKET and not disposition.ticket.strip():
+            raise HTTPException(
+                status_code=400,
+                detail=f"Deferred dispositions require a ticket/reference: {disposition.fingerprint}",
+            )
     entry = _ledger_for_run(run).append(
         "evidence_recorded",
         {
@@ -128,6 +172,10 @@ async def record_task_evidence(run_id: str, task_id: str, request: EvidenceReque
             "agent_notes": request.agent_notes,
             "files_changed": request.files_changed,
             "strategy_applied": request.strategy_applied,
+            "dispositions": [
+                disposition.model_dump(mode="json")
+                for disposition in request.dispositions
+            ],
         },
     )
     updated = _load_run(run_id)
@@ -139,10 +187,24 @@ async def record_task_evidence(run_id: str, task_id: str, request: EvidenceReque
 async def verify_remediation_run(run_id: str):
     run = _load_run(run_id)
     _validate_run_ownership(run, None)
-    commands = sorted({cmd for task in run.tasks for cmd in task.verification_commands})
+    command_context: dict[str, dict[str, list[str]]] = {}
+    for task in run.tasks:
+        for command in task.verification_commands:
+            context = command_context.setdefault(command, {"task_ids": [], "scope_files": []})
+            context["task_ids"].append(task.task_id)
+            context["scope_files"].extend(task.affected_files)
+    commands = sorted(command_context)
     if not commands:
         commands = ["echo 'No verification commands detected'"]
-    results = await run_verification(commands, Path(run.project_path))
+        command_context[commands[0]] = {
+            "task_ids": [task.task_id for task in run.tasks],
+            "scope_files": sorted({path for task in run.tasks for path in task.affected_files}),
+        }
+    results = await run_verification(
+        commands,
+        Path(run.project_path),
+        command_context=command_context,
+    )
     _ledger_for_run(run).append(
         "verification_recorded",
         {"results": [result.model_dump(mode="json") for result in results]},
@@ -175,7 +237,7 @@ async def start_remediation_rescan(run_id: str):
         None,
         None,
         None,
-        "hybrid",
+        "static",
         "all",
         None,
         False,
@@ -198,7 +260,9 @@ async def compare_remediation_rescan(run_id: str, request: RescanCompareRequest)
     _ledger_for_run(run).append("rescan_recorded", {"comparison": comparison.model_dump(mode="json")})
     updated = _load_run(run_id)
     write_snapshot(updated.project_hash, updated.run_id, updated.model_dump(mode="json"))
-    return comparison.model_dump(mode="json")
+    payload = comparison.model_dump(mode="json")
+    payload["run"] = updated.model_dump(mode="json")
+    return payload
 
 
 def _select_top_fingerprints(report, top_n: int) -> list[str]:

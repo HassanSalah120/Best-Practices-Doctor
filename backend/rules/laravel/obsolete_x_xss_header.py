@@ -9,8 +9,8 @@ provides no security value while acting as a fingerprinting vector.
 from __future__ import annotations
 
 import re
-from pathlib import Path
 
+from core.source_masking import mask_comments
 from rules.base import Rule
 from schemas.facts import Facts
 from schemas.finding import Category, Finding, Severity
@@ -53,11 +53,13 @@ class ObsoleteXXssHeaderRule(Rule):
     auto_fixable = True
     tags = {"domain": "laravel", "type": "security", "concern": "obsolete-header"}
 
-    _XSS_HEADER = re.compile(r"X-XSS-Protection", re.IGNORECASE)
-    _TARGET_FILES = (
-        "app/http/kernel.php",
-        "bootstrap/app.php",
-        "app/http/middleware",
+    _XSS_HEADER_ASSIGNMENT = re.compile(
+        r"(?:"
+        r"\bheader\s*\(\s*['\"]X-XSS-Protection\s*:"
+        r"|(?:->|::)\s*(?:header|withHeader|setHeader|set)\s*\(\s*['\"]X-XSS-Protection['\"]"
+        r"|['\"]X-XSS-Protection['\"]\s*=>"
+        r")",
+        re.IGNORECASE,
     )
 
     def analyze(
@@ -74,18 +76,11 @@ class ObsoleteXXssHeaderRule(Rule):
         facts: Facts,
         metrics: dict[str, MethodMetrics] | None = None,
     ) -> list[Finding]:
-        norm = (file_path or "").replace("\\", "/").lower()
-        if not any(token in norm for token in self._TARGET_FILES):
+        source = mask_comments(content or "", hash_comments=True)
+        match = self._XSS_HEADER_ASSIGNMENT.search(source)
+        if not match:
             return []
-
-        if not self._XSS_HEADER.search(content):
-            return []
-
-        line = 1
-        for i, line_content in enumerate(content.split("\n"), 1):
-            if self._XSS_HEADER.search(line_content):
-                line = i
-                break
+        line = source.count("\n", 0, match.start()) + 1
 
         return [
             self.create_finding(

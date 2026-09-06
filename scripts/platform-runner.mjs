@@ -30,12 +30,13 @@ function translateWindowsArgs(args) {
     ["--check", "-Check"],
     ["--mode", "-Mode"],
     ["--backend-port", "-BackendPort"],
+    ["--skip-dependency-install", "-SkipDependencyInstall"],
   ]);
   return args.map((arg) => names.get(arg) ?? arg);
 }
 
 if (!action) {
-  console.error("Usage: node scripts/platform-runner.mjs <setup|start|test-backend|build-desktop|build-mac> [options]");
+  console.error("Usage: node scripts/platform-runner.mjs <setup|start|test-backend|build-desktop|build-windows|build-mac> [options]");
   process.exit(2);
 }
 
@@ -52,14 +53,16 @@ if (action === "test-backend") {
 
 if (process.platform === "win32") {
   const script = action === "setup"
-    ? "setup.ps1"
-    : action === "start"
-      ? "start.ps1"
-      : action === "build-desktop"
-        ? "dev.ps1"
-        : null;
+      ? "setup.ps1"
+      : action === "start"
+        ? "start.ps1"
+        : action === "build-desktop"
+        ? "scripts/windows/build.ps1"
+        : action === "build-windows"
+          ? "scripts/windows/build.ps1"
+          : null;
   if (!script) {
-    console.error(`[BPD] ${action} is only available on macOS.`);
+    console.error(`[BPD] ${action} is not available on Windows.`);
     process.exit(2);
   }
   run("powershell.exe", [

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import re
 
+from core.path_utils import normalize_rel_path
 from core.project_recommendations import (
     enabled_capabilities,
     enabled_team_standards,
@@ -15,6 +16,7 @@ from core.project_recommendations import (
     recommendation_context_tags,
 )
 from rules.base import Rule
+from rules.laravel._inertia_helpers import index_routes_by_controller_method
 from schemas.facts import Facts, MethodInfo
 from schemas.finding import Category, Finding, Severity
 from schemas.metrics import MethodMetrics
@@ -180,21 +182,25 @@ class TenantScopeEnforcementRule(Rule):
             return findings
 
         methods_by_key: dict[tuple[str, str], MethodInfo] = {
-            (m.file_path, m.name): m for m in facts.methods if not m.name.startswith("__")
+            (normalize_rel_path(str(m.file_path or "")).lower(), m.name.lower()): m
+            for m in facts.methods
+            if not m.name.startswith("__")
         }
-        routes_by_target = self._routes_by_target(facts)
+        routes_by_target = index_routes_by_controller_method(facts)
 
         grouped: dict[tuple[str, str], list] = {}
         for q in facts.queries:
-            grouped.setdefault((q.file_path, q.method_name), []).append(q)
+            key = (
+                normalize_rel_path(str(q.file_path or "")).lower(),
+                str(q.method_name or "").lower(),
+            )
+            grouped.setdefault(key, []).append(q)
 
         for key, qs in grouped.items():
             method = methods_by_key.get(key)
             if not method:
                 continue
 
-            if not self._is_tenant_sensitive_path(method.file_path):
-                continue
             if self._is_allowlisted_path(method.file_path):
                 continue
             if self._is_public_context_path(method.file_path):
@@ -222,7 +228,11 @@ class TenantScopeEnforcementRule(Rule):
             if len(unsafe) < min_method_queries:
                 continue
 
-            route_ctx = routes_by_target.get((method.class_name.lower(), method.name.lower()), [])
+            route_key = (
+                normalize_rel_path(str(method.file_path or "")).lower(),
+                method.name.lower(),
+            )
+            route_ctx = routes_by_target.get(route_key, [])
             if not self._has_method_tenant_context(method, route_ctx):
                 continue
             if route_ctx and self._all_routes_look_public(route_ctx):
@@ -304,7 +314,47 @@ class TenantScopeEnforcementRule(Rule):
         low_path = (file_path or "").lower().replace("\\", "/")
         if "/tests/" in low_path or low_path.endswith("test.php"):
             return []
-        if not ("/services/" in low_path or "/controllers/" in low_path):
+
+        tenant_mode = str(
+            getattr(getattr(facts, "project_context", None), "tenant_mode", "unknown") or "unknown",
+        ).lower()
+        if tenant_mode == "non_tenant":
+            return []
+        capabilities = enabled_capabilities(facts)
+        require_multi_tenant_capability = bool(
+            self.get_threshold("require_multi_tenant_capability", False),
+        )
+        if require_multi_tenant_capability and "multi_tenant" not in capabilities and tenant_mode != "tenant":
+            return []
+        min_signals = int(self.get_threshold("min_project_signals", 5) or 5)
+        project_signal_score, project_strong_hits = self._project_tenant_signals(facts)
+        if tenant_mode != "tenant" and (
+            project_signal_score < min_signals or project_strong_hits == 0
+        ):
+            return []
+
+        normalized = low_path.lstrip("/")
+        parsed_query_files = self._parsed_query_files(facts)
+        if normalized in parsed_query_files:
+            # The call-once semantic pass already evaluated this source. The
+            # regex pass exists only as a parser fallback and must not duplicate it.
+            return []
+
+        role_files = self._semantic_role_files(facts)
+        class_match = re.search(
+            r"\bclass\s+(?P<name>[A-Za-z_]\w*)"
+            r"(?:\s+extends\s+(?P<extends>[\\A-Za-z_][\\A-Za-z0-9_]*))?",
+            content or "",
+            re.IGNORECASE,
+        )
+        class_name = str(class_match.group("name") or "") if class_match else ""
+        extends_name = str(class_match.group("extends") or "") if class_match else ""
+        semantic_role = (
+            normalized in role_files
+            or class_name.lower().endswith(("controller", "service", "repository", "action", "handler"))
+            or extends_name.lower().split("\\")[-1] == "controller"
+        )
+        if not semantic_role:
             return []
 
         findings: list[Finding] = []
@@ -351,6 +401,12 @@ class TenantScopeEnforcementRule(Rule):
                         ),
                         tags=["laravel", "security", "multi-tenant", "data-isolation"],
                         confidence=0.82,
+                        evidence_signals=[
+                            f"tenant_mode={tenant_mode}",
+                            f"project_tenant_signals={project_signal_score}",
+                            f"class_role={class_name or 'fact-derived'}",
+                            f"model={model}",
+                        ],
                     ),
                 )
         return findings
@@ -364,6 +420,19 @@ class TenantScopeEnforcementRule(Rule):
         return content[before + 1:after + 1]
 
     def _project_tenant_signals(self, facts: Facts) -> tuple[int, int]:
+        signature = (
+            id(facts),
+            id(getattr(facts, "files", None)),
+            len(getattr(facts, "files", []) or []),
+            id(getattr(facts, "classes", None)),
+            len(getattr(facts, "classes", []) or []),
+            id(getattr(facts, "routes", None)),
+            len(getattr(facts, "routes", []) or []),
+        )
+        cached = getattr(self, "_project_tenant_signal_cache", None)
+        if cached is not None and cached[0] == signature:
+            return cached[1]
+
         score = 0
         strong_hits = 0
         for f in facts.files or []:
@@ -387,13 +456,48 @@ class TenantScopeEnforcementRule(Rule):
             item_score, item_strong = self._tenant_marker_score(route_text)
             score += item_score
             strong_hits += item_strong
-        return score, strong_hits
+        result = (score, strong_hits)
+        self._project_tenant_signal_cache = (signature, result)
+        return result
 
-    def _is_tenant_sensitive_path(self, file_path: str) -> bool:
-        low = (file_path or "").lower().replace("\\", "/")
-        if any(seg in low for seg in ("/tests/", "/vendor/", "/node_modules/", "/storage/")):
-            return False
-        return any(p in low for p in ["/controllers/", "/services/", "/repositories/"])
+    def _parsed_query_files(self, facts: Facts) -> set[str]:
+        queries = getattr(facts, "queries", []) or []
+        signature = (id(facts), id(queries), len(queries))
+        cached = getattr(self, "_parsed_query_files_cache", None)
+        if cached is not None and cached[0] == signature:
+            return cached[1]
+        files = {
+            str(getattr(query, "file_path", "") or "")
+            .replace("\\", "/")
+            .lower()
+            .lstrip("/")
+            for query in queries
+        }
+        self._parsed_query_files_cache = (signature, files)
+        return files
+
+    def _semantic_role_files(self, facts: Facts) -> set[str]:
+        controllers = getattr(facts, "controllers", []) or []
+        services = getattr(facts, "services", []) or []
+        signature = (
+            id(facts),
+            id(controllers),
+            len(controllers),
+            id(services),
+            len(services),
+        )
+        cached = getattr(self, "_semantic_role_files_cache", None)
+        if cached is not None and cached[0] == signature:
+            return cached[1]
+        files = {
+            str(getattr(item, "file_path", "") or "")
+            .replace("\\", "/")
+            .lower()
+            .lstrip("/")
+            for item in [*controllers, *services]
+        }
+        self._semantic_role_files_cache = (signature, files)
+        return files
 
     def _has_method_tenant_context(self, method: MethodInfo, route_ctx: list) -> bool:
         method_text = " ".join(
@@ -493,16 +597,6 @@ class TenantScopeEnforcementRule(Rule):
         weak = sum(1 for marker in self._WEAK_TENANT_MARKERS if marker in low)
         return (strong * 2) + weak, strong
 
-    def _routes_by_target(self, facts: Facts) -> dict[tuple[str, str], list]:
-        out: dict[tuple[str, str], list] = {}
-        for route in facts.routes or []:
-            controller = self._normalize_controller_name(route.controller or "")
-            action = str(route.action or "").strip().lower()
-            if not controller or not action:
-                continue
-            out.setdefault((controller.lower(), action), []).append(route)
-        return out
-
     def _all_routes_look_public(self, routes: list) -> bool:
         if not routes:
             return False
@@ -516,16 +610,3 @@ class TenantScopeEnforcementRule(Rule):
     def _route_has_auth_middleware(self, route) -> bool:
         txt = " ".join([str(x).lower() for x in (getattr(route, "middleware", []) or [])])
         return any(tok in txt for tok in self._AUTH_MIDDLEWARE_TOKENS)
-
-    @staticmethod
-    def _normalize_controller_name(controller: str) -> str:
-        s = str(controller or "").strip().replace("/", "\\")
-        if not s:
-            return ""
-        if "::" in s:
-            s = s.split("::", 1)[0]
-        while s.startswith("\\"):
-            s = s[1:]
-        if "\\" in s:
-            s = s.split("\\")[-1]
-        return s

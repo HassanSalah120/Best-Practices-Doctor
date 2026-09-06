@@ -9,7 +9,10 @@ from __future__ import annotations
 
 import re
 
+from core.semantic_tokens import contains_concept
 from rules.base import Rule
+from rules.laravel._inertia_helpers import route_targets_controller_file
+from rules.laravel._route_helpers import middleware_bases
 from schemas.facts import Facts
 from schemas.finding import Category, Finding, Severity
 from schemas.metrics import MethodMetrics
@@ -20,7 +23,7 @@ class RegistrationMissingRegisteredEventRule(Rule):
     name = "Registration Missing Registered Event"
     description = "Detects user registration flows that create users without dispatching Registered"
     category = Category.SECURITY
-    default_severity = Severity.HIGH
+    default_severity = Severity.MEDIUM
     type = "regex"
     applicable_project_types = [
         "laravel_blade",
@@ -84,8 +87,6 @@ class RegistrationMissingRegisteredEventRule(Rule):
         norm = (file_path or "").replace("\\", "/").lower()
         if any(marker in norm for marker in self._ALLOWLIST):
             return []
-        if "/app/" not in f"/{norm}":
-            return []
         if any(marker in norm for marker in self._NON_IMPLEMENTATION_PATH_MARKERS):
             return []
         if self._INTERFACE_PATTERN.search(content or ""):
@@ -99,10 +100,19 @@ class RegistrationMissingRegisteredEventRule(Rule):
         min_confidence = float(self.get_threshold("min_confidence", 0.0) or 0.0)
         min_self_service_signals = int(self.get_threshold("min_self_service_signals", 1) or 1)
         require_self_service_context = bool(self.get_threshold("require_self_service_context", True))
+        require_verification_workflow = bool(self.get_threshold("require_verification_workflow", True))
         suppress_admin_only_flows = bool(self.get_threshold("suppress_admin_only_flows", True))
 
+        if require_verification_workflow and not self._has_verification_workflow(facts):
+            return []
+
         class_name = self._extract_class_name(content or "")
-        self_service_signals, admin_signals = self._collect_context_signals(norm, class_name, facts)
+        self_service_signals, admin_signals = self._collect_context_signals(
+            file_path,
+            norm,
+            class_name,
+            facts,
+        )
         if require_self_service_context and len(self_service_signals) < min_self_service_signals:
             return []
         if suppress_admin_only_flows and admin_signals:
@@ -159,7 +169,13 @@ class RegistrationMissingRegisteredEventRule(Rule):
         match = self._CLASS_PATTERN.search(content or "")
         return match.group(1) if match else ""
 
-    def _collect_context_signals(self, norm_path: str, class_name: str, facts: Facts) -> tuple[list[str], list[str]]:
+    def _collect_context_signals(
+        self,
+        file_path: str,
+        norm_path: str,
+        class_name: str,
+        facts: Facts,
+    ) -> tuple[list[str], list[str]]:
         self_service: list[str] = []
         admin_only: list[str] = []
 
@@ -170,10 +186,8 @@ class RegistrationMissingRegisteredEventRule(Rule):
         if "/admin/" in norm_path or "/internal/" in norm_path:
             admin_only.append("path_admin_context=true")
 
-        class_name_low = class_name.lower()
         for route in facts.routes or []:
-            controller_ref = str(route.controller or route.action or "")
-            if class_name_low and class_name_low not in controller_ref.lower():
+            if not class_name or not route_targets_controller_file(route, file_path, facts):
                 continue
             uri = str(route.uri or "").lower()
             middleware = " ".join(str(x).lower() for x in (route.middleware or []))
@@ -187,3 +201,20 @@ class RegistrationMissingRegisteredEventRule(Rule):
                 admin_only.append("route_admin_or_staff=true")
 
         return self_service, admin_only
+
+    def _has_verification_workflow(self, facts: Facts) -> bool:
+        """Only require Registered when the application relies on Laravel verification hooks."""
+        for route in facts.routes or []:
+            if "verified" in middleware_bases(route.middleware or []):
+                return True
+            payload = " ".join(
+                [
+                    str(route.uri or ""),
+                    str(route.name or ""),
+                    str(route.action or ""),
+                    str(route.controller or ""),
+                ],
+            )
+            if contains_concept(payload, ("verification", "verify email", "email verification")):
+                return True
+        return False

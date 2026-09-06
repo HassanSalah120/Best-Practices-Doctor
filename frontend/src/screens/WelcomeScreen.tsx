@@ -25,6 +25,7 @@ import { cn } from "@/lib/utils";
 interface WelcomeScreenProps {
   onStartScan: (options: StartScanOptions) => Promise<void> | void;
   initialProfile?: string;
+  availableProfiles?: string[];
   initialProjectContextOverrides?: ScanProjectContextOverrides;
   onProfileChange?: (profile: string) => void;
   onOpenRuleset?: () => void;
@@ -84,7 +85,7 @@ const SCAN_MODE_COPY: Record<ScanMode, { label: string; description: string; ico
   },
   changed: {
     label: "Changed Files",
-    description: "Preflight the manifest and scan only changed files.",
+    description: "Refresh project-wide context, then report findings tied to changed files.",
     icon: Files,
   },
   pr_gate: {
@@ -97,7 +98,7 @@ const SCAN_MODE_COPY: Record<ScanMode, { label: string; description: string; ico
 const RUNTIME_CONTRACT_COPY: Record<RuntimeContractMode, { label: string; description: string }> = {
   hybrid: {
     label: "Hybrid",
-    description: "Static route contracts plus safe local GET probes when a local URL is available.",
+    description: "Runs the project's Laravel route bootstrap plus safe local GET probes. Use only for code you trust.",
   },
   static: {
     label: "Static",
@@ -112,6 +113,7 @@ const RUNTIME_CONTRACT_COPY: Record<RuntimeContractMode, { label: string; descri
 export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
   onStartScan,
   initialProfile = "balanced",
+  availableProfiles = ["startup", "balanced", "strict", "advanced"],
   initialProjectContextOverrides,
   onProfileChange,
   onOpenRuleset,
@@ -120,7 +122,6 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
 }) => {
   const [path, setPath] = useState("");
   const [selecting, setSelecting] = useState(false);
-  const [profiles, setProfiles] = useState<string[]>(["startup", "balanced", "strict", "advanced"]);
   const [activeProfile, setActiveProfile] = useState<string>(initialProfile);
   const [projectContextOverrides, setProjectContextOverrides] = useState<ScanProjectContextOverrides | undefined>(
     initialProjectContextOverrides,
@@ -131,9 +132,9 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
   const [showContextOptions, setShowContextOptions] = useState(Boolean(initialProjectContextOverrides));
   const [scanMode, setScanMode] = useState<ScanMode>("full");
   const [prGatePreset, setPrGatePreset] = useState<PRGatePreset>("balanced");
-  const [runtimeContractMode, setRuntimeContractMode] = useState<RuntimeContractMode>("hybrid");
+  const [runtimeContractMode, setRuntimeContractMode] = useState<RuntimeContractMode>("static");
   const [runtimeBaseUrl, setRuntimeBaseUrl] = useState("");
-  const [preflightLoading, setPreflightLoading] = useState(false);
+  const [starting, setStarting] = useState(false);
   const [startError, setStartError] = useState<string | null>(null);
   const isTauri = isTauriRuntime();
 
@@ -165,49 +166,12 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
 
   useEffect(() => {
     setDetectedContext(null);
+    setStartError(null);
   }, [path]);
 
   useEffect(() => {
     onProfileChange?.(activeProfile);
   }, [activeProfile, onProfileChange]);
-
-  useEffect(() => {
-    let cancelled = false;
-
-    ApiClient.listRulesets()
-      .then((response) => {
-        if (cancelled) {
-          return;
-        }
-
-        if (Array.isArray(response?.profiles) && response.profiles.length > 0) {
-          // Always add 'advanced' as a special profile option
-          const allProfiles = [...response.profiles];
-          if (!allProfiles.includes("advanced")) {
-            allProfiles.push("advanced");
-          }
-          setProfiles(allProfiles);
-        }
-
-        // Only set active profile from backend if user hasn't selected 'advanced'
-        if (typeof response?.active_profile === "string" && response.active_profile) {
-          setActiveProfile((current) => {
-            // Preserve 'advanced' selection
-            if (current === "advanced") {
-              return current;
-            }
-            return response.active_profile;
-          });
-        }
-      })
-      .catch(() => {
-        // Keep defaults if the backend does not return profile metadata.
-      });
-
-    return () => {
-      cancelled = true;
-    };
-  }, []);
 
   const handlePickFolder = async () => {
     if (!isTauri) {
@@ -224,6 +188,7 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
       }
     } catch (err) {
       console.error("Failed to pick directory:", err);
+      setStartError(err instanceof Error ? err.message : "Failed to open the folder picker.");
     } finally {
       setSelecting(false);
     }
@@ -231,9 +196,10 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
 
   const handleStart = async () => {
     const scanPath = path.trim();
-    if (!scanPath) return;
+    if (!scanPath || starting) return;
 
     setStartError(null);
+    setStarting(true);
     const options: StartScanOptions = {
       path: scanPath,
       baseline_profile: activeProfile === "advanced" ? undefined : activeProfile,
@@ -247,7 +213,6 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
 
     try {
       if (scanMode === "changed") {
-        setPreflightLoading(true);
         const preflight = await ApiClient.detectProjectChanges(scanPath);
         const changedFiles = [...preflight.changes.added, ...preflight.changes.modified];
         if (changedFiles.length === 0) {
@@ -268,13 +233,14 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
     } catch (err) {
       setStartError(err instanceof Error ? err.message : "Failed to start scan");
     } finally {
-      setPreflightLoading(false);
+      setStarting(false);
     }
   };
 
   const handleAutoDetectContext = async () => {
     if (!path.trim()) return;
     try {
+      setStartError(null);
       setDetectingContext(true);
       const response = await ApiClient.suggestProjectContext(path.trim());
       const autoSuggested = response.suggested_context;
@@ -294,7 +260,7 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
       }
       setDetectedContext(response.project_context ?? null);
     } catch (err) {
-      alert(err instanceof Error ? err.message : "Failed to auto-detect project context");
+      setStartError(err instanceof Error ? err.message : "Failed to auto-detect project context");
     } finally {
       setDetectingContext(false);
     }
@@ -526,7 +492,7 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
               </div>
 
               <div className="grid gap-2 sm:grid-cols-2">
-                {profiles.map((profile) => {
+                {availableProfiles.map((profile) => {
                   const profileDetails = PROFILE_COPY[profile] ?? {
                     title: "Custom profile",
                     description: "Profile metadata is not described in the UI yet, but it is available for this scan.",
@@ -721,15 +687,15 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
                 variant="premium"
                 size="xl"
                 className="h-12 flex-1 rounded-xl font-semibold"
-                disabled={!path.trim() || selecting || preflightLoading}
+                disabled={!path.trim() || selecting || starting}
               >
-                {preflightLoading ? (
+                {starting ? (
                   <Loader2 className="mr-2 h-5 w-5 animate-spin" />
                 ) : (
                   <ScanSearch className="mr-2 h-5 w-5" />
                 )}
-                {preflightLoading
-                  ? "Checking changes..."
+                {starting
+                  ? scanMode === "changed" ? "Checking changes..." : "Starting analysis..."
                   : scanMode === "changed"
                     ? "Analyze Changed Files"
                     : scanMode === "pr_gate"

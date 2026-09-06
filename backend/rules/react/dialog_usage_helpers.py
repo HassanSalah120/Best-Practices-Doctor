@@ -1,9 +1,9 @@
 from __future__ import annotations
 
 import re
-from functools import lru_cache
 from pathlib import Path
 
+from core.source_store import read_text_cached
 _IMPORT_RE = re.compile(
     r"import\s+(?P<spec>[\s\S]*?)\s+from\s+['\"](?P<src>[^'\"]+)['\"]\s*;?",
     re.MULTILINE,
@@ -128,18 +128,8 @@ def _resolve_import_candidates(source: str, importer_file_path: str | None, proj
     return [path for path in _unique_paths(candidates) if path.is_file()]
 
 
-@lru_cache(maxsize=512)
 def _read_text(path_str: str) -> str:
-    path = Path(path_str)
-    try:
-        return path.read_text(encoding="utf-8")
-    except UnicodeDecodeError:
-        try:
-            return path.read_text(encoding="utf-8-sig")
-        except OSError:
-            return ""
-    except OSError:
-        return ""
+    return read_text_cached(path_str)
 
 
 def _rendered_component_tags(text: str) -> list[str]:

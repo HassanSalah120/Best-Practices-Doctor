@@ -28,6 +28,7 @@ class ApiDebugTraceLeakRule(Rule):
         re.IGNORECASE,
     )
     _DEBUG_EXPLICIT_FALSE = re.compile(r"APP_DEBUG\s*=\s*false\b", re.IGNORECASE)
+    _PRODUCTION_ENV = re.compile(r"APP_ENV\s*=\s*['\"]?production['\"]?\b", re.IGNORECASE)
     severity_weight = 0
     confidence = 'medium'
     fix_suggestion = 'Remove the api debug trace leak risk and enforce the relevant Laravel/React security control at the boundary. Add a regression test that proves unsafe input or configuration is rejected.'
@@ -60,12 +61,14 @@ class ApiDebugTraceLeakRule(Rule):
         norm = (file_path or "").replace("\\", "/").lower()
         if any(marker in norm for marker in self._ALLOWLIST):
             return []
-        if not (
-            norm.endswith(".env")
-            or norm.endswith(".env.example")
-            or norm.endswith("config/app.php")
-            or norm.endswith("/config/app.php")
-        ):
+        is_env = norm.endswith(".env") or "/.env." in f"/{norm}" or norm.startswith(".env.")
+        is_example = norm.endswith((".env.example", ".env.sample", ".env.template"))
+        is_production_env = (
+            any(token in norm for token in (".env.production", ".env.prod", "production.env"))
+            or bool(self._PRODUCTION_ENV.search(content or ""))
+        )
+        has_unsafe_php_default = bool(self._DEBUG_DEFAULT_TRUE.search(content or ""))
+        if not is_env and not has_unsafe_php_default:
             return []
 
         findings: list[Finding] = []
@@ -73,6 +76,10 @@ class ApiDebugTraceLeakRule(Rule):
 
         for i, line in enumerate(lines, start=1):
             if self._DEBUG_TRUE.search(line):
+                # Example/local environment files commonly enable debug for
+                # developer ergonomics. That is not production exposure.
+                if is_example or not is_production_env:
+                    continue
                 findings.append(
                     self.create_finding(
                         title="APP_DEBUG appears enabled in production-facing config",
@@ -122,20 +129,6 @@ class ApiDebugTraceLeakRule(Rule):
         if self._DEBUG_EXPLICIT_FALSE.search(content):
             return []
 
-        # For .env files missing explicit APP_DEBUG, emit a low-confidence warning.
-        if norm.endswith(".env") and "app_debug" not in content.lower():
-            return [
-                self.create_finding(
-                    title="APP_DEBUG not explicitly configured",
-                    context="APP_DEBUG missing",
-                    file=file_path,
-                    line_start=1,
-                    description="APP_DEBUG is not explicitly set; production-safe defaults may not be guaranteed.",
-                    why_it_matters="Implicit defaults can cause accidental debug exposure during deployment drift.",
-                    suggested_fix="Set `APP_DEBUG=false` explicitly in production environment files.",
-                    confidence=0.74,
-                    tags=["laravel", "security", "debug"],
-                    evidence_signals=["app_debug_missing=true"],
-                ),
-            ]
+        # Missing configuration is not evidence of exposure; deployment
+        # defaults and environment injection may live outside the repository.
         return []

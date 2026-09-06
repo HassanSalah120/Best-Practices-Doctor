@@ -53,7 +53,9 @@ def test_tests_missing_rule_uses_react_testing_guidance():
         test_files_count=0,
     )
 
-    findings = MissingTestsRule(RuleConfig()).run(facts).findings
+    findings = MissingTestsRule(
+        RuleConfig(thresholds={"min_source_files": 1}),
+    ).run(facts).findings
     assert len(findings) == 1
     fix = findings[0].suggested_fix
     assert "Vitest or Jest" in fix
@@ -62,8 +64,15 @@ def test_tests_missing_rule_uses_react_testing_guidance():
 
 
 def test_tests_missing_rule_description_is_not_phpunit_only():
-    facts = Facts(project_path=".", files=["package.json"], has_tests=False, test_files_count=0)
-    findings = MissingTestsRule(RuleConfig()).run(facts).findings
+    facts = Facts(
+        project_path=".",
+        files=["package.json", "src/App.tsx"],
+        has_tests=False,
+        test_files_count=0,
+    )
+    findings = MissingTestsRule(
+        RuleConfig(thresholds={"min_source_files": 1}),
+    ).run(facts).findings
     assert len(findings) == 1
     assert "phpunit.xml" not in findings[0].description.lower()
-    assert "__tests__" in findings[0].description
+    assert "automated test file" in findings[0].description.lower()

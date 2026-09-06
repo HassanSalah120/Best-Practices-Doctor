@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import pathspec
+
 from rules.base import Rule
 from schemas.facts import Facts
 from schemas.finding import Category, Finding, FindingClassification, Severity
 from schemas.metrics import MethodMetrics
 
-from ._helpers import is_laravel_project, read_project_file
+from ._helpers import is_laravel_project, project_root, read_project_file
 
 
 class StoragePathsNotInGitignoreRule(Rule):
@@ -32,19 +34,24 @@ class StoragePathsNotInGitignoreRule(Rule):
     tags = {"domain": "laravel", "type": "security", "concern": "generated-path-gitignore"}
 
     _REQUIRED = {
-        "/storage/*.key": {"storage/*.key", "/storage/*.key"},
-        "/bootstrap/cache/": {"bootstrap/cache/", "/bootstrap/cache/", "bootstrap/cache/*", "/bootstrap/cache/*"},
-        "/public/storage": {"public/storage", "/public/storage", "public/storage/", "/public/storage/"},
-        "/storage/app/public": {"storage/app/public", "/storage/app/public", "storage/app/public/", "/storage/app/public/"},
+        "/storage/*.key": ("storage", "storage/application-private.key"),
+        "/bootstrap/cache/": ("bootstrap/cache", "bootstrap/cache/config.php"),
     }
 
     def analyze(self, facts: Facts, metrics: dict[str, MethodMetrics] | None = None) -> list[Finding]:
         if not is_laravel_project(facts):
             return []
-        lines = self._normalized_lines(read_project_file(facts, ".gitignore"))
-        missing = [required for required, accepted in self._REQUIRED.items() if not (lines & accepted)]
+        root = project_root(facts)
+        content = read_project_file(facts, ".gitignore")
+        spec = pathspec.GitIgnoreSpec.from_lines((content or "").splitlines())
+        missing = [
+            required
+            for required, (directory, sample_path) in self._REQUIRED.items()
+            if (root / directory).exists() and not spec.match_file(sample_path)
+        ]
         if not missing:
             return []
+        severity = Severity.HIGH if "/storage/*.key" in missing else Severity.MEDIUM
         return [
             self.create_finding(
                 title="Generated Laravel paths are missing from .gitignore",
@@ -55,17 +62,13 @@ class StoragePathsNotInGitignoreRule(Rule):
                 why_it_matters="Generated keys, cached configs, and uploaded user files should not be committed.",
                 suggested_fix=self.fix_suggestion,
                 confidence=0.93,
+                severity=severity,
                 tags=["devops", "gitignore", "storage"],
-                evidence_signals=[f"missing_gitignore_paths={','.join(missing)}"],
+                evidence_signals=[
+                    f"missing_gitignore_paths={','.join(missing)}",
+                    "gitignore_semantics_resolved=true",
+                    "required_directories_exist=true",
+                ],
                 metadata={"missing_paths": missing},
             ),
         ]
-
-    def _normalized_lines(self, content: str) -> set[str]:
-        out: set[str] = set()
-        for line in (content or "").splitlines():
-            stripped = line.strip()
-            if not stripped or stripped.startswith("#") or stripped.startswith("!"):
-                continue
-            out.add(stripped.rstrip())
-        return out

@@ -77,6 +77,15 @@ export function RemediationRescanPanel({ run, onComparison }: RemediationRescanP
           </div>
           <div className="md:col-span-3 rounded-md border border-white/10 bg-slate-950/40 p-2">
             {allSelectedResolved ? "All selected findings resolved." : "Some selected findings are still present."}
+            <div className={comparison.gate_passed ? "mt-2 text-emerald-200" : "mt-2 text-red-200"}>
+              Regression gate: {comparison.gate_passed ? "passed" : "blocked"}
+              {comparison.blocking_new_fingerprints.length ? ` (${comparison.blocking_new_fingerprints.length} blocking new finding(s))` : ""}
+            </div>
+            {Object.keys(comparison.relocated_fingerprints).length ? (
+              <div className="mt-1 text-amber-200">
+                Relocation matches: {Object.keys(comparison.relocated_fingerprints).length}
+              </div>
+            ) : null}
             <div className="mt-2 flex flex-wrap gap-2">
               {Object.entries(comparison.score_delta).map(([key, value]) => (
                 <span key={key} className={value >= 0 ? "text-emerald-200" : "text-red-200"}>

@@ -220,7 +220,9 @@ export interface RuntimeContractSummary {
   scope: RuntimeRouteScope | string;
   routes_total: number;
   static_checked: number;
+  runtime_eligible?: number;
   runtime_probed: number;
+  runtime_status?: "not_requested" | "no_eligible_routes" | "unavailable" | "partial" | "verified" | string;
   generated_tests: number;
   skipped: Record<string, number>;
   warnings: string[];
@@ -251,7 +253,23 @@ export interface AgentRulesPreview {
   warnings: string[];
   signals?: Record<string, boolean>;
   false_positive_count?: number;
+  accepted_baseline?: {
+    exists: boolean;
+    matches_current_scan: boolean;
+    finding_count: number;
+    profile: string;
+    path: string;
+  };
   write_status: "preview" | "written" | "unchanged" | "partial" | "failed" | string;
+}
+
+export interface AgentRulesBaselineResult {
+  accepted: boolean;
+  scan_id: string;
+  profile: string;
+  finding_count: number;
+  path: string;
+  report_hash: string;
 }
 
 export interface AgentRulesWriteResult extends AgentRulesPreview {
@@ -317,6 +335,7 @@ export interface ScanReport {
   complexity_hotspots?: ComplexityHotspot[];
   duplication_hotspots?: DuplicationHotspot[];
   analysis_debug?: AnalysisDebug;
+  pipeline_cache?: PipelineCacheDebug;
   pr_gate?: Record<string, unknown> | null;
   runtime_contracts?: RuntimeContractSummary | null;
 }
@@ -424,7 +443,68 @@ export interface ProjectContextSuggestionResponse {
 export interface AnalysisDebug {
   project_context?: ProjectContextDebug;
   requested_project_context?: ScanProjectContextOverrides;
+  analysis_performance?: AnalysisPerformanceDebug;
+  pipeline_stages?: PipelineStagesDebug;
+  pipeline_cache?: PipelineCacheDebug;
   [key: string]: unknown;
+}
+
+export interface SourceStoreDebug {
+  candidate_files?: number;
+  candidate_test_files?: number;
+  disk_reads?: number;
+  cache_hits?: number;
+  read_failures?: number;
+  rejected_paths?: number;
+  files_over_size_limit?: number;
+  bytes_read?: number;
+}
+
+export interface SlowRuleDebug {
+  rule_id: string;
+  execution_time_ms: number;
+  findings: number;
+  skipped: boolean;
+}
+
+export interface AnalysisPerformanceDebug {
+  facts?: Record<string, unknown>;
+  rules?: {
+    phases?: Record<string, number>;
+    source_store?: SourceStoreDebug;
+    regex_rule_file_pairs?: number;
+    ast_rule_file_pairs?: number;
+    regex_file_errors?: number;
+    ast_file_errors?: number;
+    call_once_rule_errors?: number;
+    rule_load_errors?: number;
+    rule_setup_errors?: number;
+    rules_with_errors?: string[];
+    deduped_exact_findings?: number;
+    slowest_rules?: SlowRuleDebug[];
+    file_error_samples?: Array<Record<string, string>>;
+    [key: string]: unknown;
+  };
+  rule_engine_ms?: number;
+}
+
+export interface PipelineStagesDebug {
+  timings_ms?: Record<string, number>;
+  status?: Record<string, string>;
+  warnings?: string[];
+  warning_details?: Record<string, string>;
+}
+
+export interface PipelineCacheDebug {
+  hits?: Record<string, number>;
+  misses?: Record<string, number>;
+  invalidations?: Record<string, number>;
+  timings_ms?: Record<string, number>;
+  manifest?: {
+    files_hashed?: number;
+    inventory_limit_reached?: boolean;
+    compute_ms?: number;
+  };
 }
 
 export interface ProjectMapNode {

@@ -54,7 +54,6 @@ class MalformedAuthorizationCallRule(Rule):
         r'\$this\s*->\s*authorize\s*->\s*\w+\s*\(',
         re.IGNORECASE,
     )
-    _TARGET_PATHS = ("/controllers/", "/services/", "/repositories/", "/policies/")
 
     def analyze(
         self,
@@ -71,8 +70,6 @@ class MalformedAuthorizationCallRule(Rule):
         metrics: dict[str, MethodMetrics] | None = None,
     ) -> list[Finding]:
         norm = (file_path or "").replace("\\", "/").lower()
-        if not any(token in norm for token in self._TARGET_PATHS):
-            return []
         if "/tests/" in norm:
             return []
 

@@ -52,7 +52,17 @@ class User extends Authenticatable implements MustVerifyEmail
 
 def test_registration_missing_registered_event_flags_onboarding_user_creation():
     rule = RegistrationMissingRegisteredEventRule(RuleConfig())
-    facts = Facts(project_path=".")
+    facts = Facts(
+        project_path=".",
+        routes=[
+            RouteInfo(
+                method="GET",
+                uri="/billing",
+                middleware=["web", "auth", "verified"],
+                file_path="routes/web.php",
+            ),
+        ],
+    )
     content = """
 <?php
 class OnboardingController {
@@ -70,7 +80,17 @@ class OnboardingController {
 
 def test_registration_missing_registered_event_skips_when_registered_is_dispatched():
     rule = RegistrationMissingRegisteredEventRule(RuleConfig())
-    facts = Facts(project_path=".")
+    facts = Facts(
+        project_path=".",
+        routes=[
+            RouteInfo(
+                method="GET",
+                uri="/billing",
+                middleware=["web", "auth", "verified"],
+                file_path="routes/web.php",
+            ),
+        ],
+    )
     content = """
 <?php
 class OnboardingController {

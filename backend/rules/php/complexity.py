@@ -2,6 +2,7 @@
 High Complexity Rule
 Flags methods with high cyclomatic complexity.
 """
+from analysis.method_semantics import is_declarative_data_assembly, read_method_source
 from rules.base import Rule
 from schemas.facts import Facts, MethodInfo
 from schemas.finding import Category, Finding, Severity
@@ -63,6 +64,14 @@ class HighComplexityRule(Rule):
 
                 # Skip middleware classes - they often have legitimate high complexity
                 if self._is_middleware(method, facts):
+                    continue
+
+                # Cyclomatic counters commonly treat each DTO ternary/null
+                # normalization as an independent path. A linear projection
+                # builder is not operationally equivalent to nested workflow
+                # branching, so require executable control-flow evidence.
+                source = read_method_source(facts, method)
+                if is_declarative_data_assembly(source, method_metrics):
                     continue
 
                 findings.append(self._create_finding(method, method_metrics, max_cyclomatic))

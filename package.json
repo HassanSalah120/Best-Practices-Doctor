@@ -16,6 +16,7 @@
     "mcp": "npm --prefix bpdoctor-mcp run dev",
     "desktop": "node ./scripts/platform-runner.mjs start --skip-setup",
     "build:desktop": "node ./scripts/platform-runner.mjs build-desktop",
+    "build:windows": "node ./scripts/platform-runner.mjs build-windows",
     "test:backend": "node ./scripts/platform-runner.mjs test-backend",
     "test:frontend": "npm --prefix frontend run test",
     "test": "npm run test:backend && npm run test:frontend",

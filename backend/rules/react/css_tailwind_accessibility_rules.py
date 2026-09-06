@@ -81,7 +81,7 @@ class TailwindMotionReduceMissingRule(Rule):
                 guarded = "motion-safe" in variants or "motion-reduce" in variants
                 if guarded:
                     continue
-                if base.startswith("animate-") and base != "animate-none":
+                if base.startswith("animate-") and base not in {"animate-none", "animate-spin", "animate-pulse"}:
                     risky_tokens.append(token)
                 elif (
                     long_duration
@@ -267,6 +267,8 @@ class CssHoverOnlyInteractionRule(Rule):
     regex_file_extensions = [".css", ".scss", ".sass", ".less"]
 
     _BLOCK_RE = re.compile(r"(?P<selector>[^{]+)\{(?P<body>[^}]*)\}", re.IGNORECASE | re.DOTALL)
+    _INTERACTIVE_SELECTOR = re.compile(r"(?:^|[\s>+~,])(?:a|button|input|select|textarea)\b|\[(?:role\s*=\s*['\"]?button|tabindex)", re.IGNORECASE)
+    _INTERACTION_CHANGE = re.compile(r"\b(?:display|visibility|opacity|pointer-events|transform|content)\s*:", re.IGNORECASE)
     severity_weight = 0
     confidence = 'medium'
     fix_suggestion = 'Update the component markup and interaction contract so the css hover-only interaction is accessible by keyboard and assistive technology. Verify the expected ARIA/semantic state in a component test when practical.'
@@ -291,6 +293,9 @@ class CssHoverOnlyInteractionRule(Rule):
         focus_bases: set[str] = set()
         for m in self._BLOCK_RE.finditer(text):
             selector = (m.group("selector") or "").strip()
+            body = (m.group("body") or "").strip()
+            if not self._INTERACTIVE_SELECTOR.search(selector) or not self._INTERACTION_CHANGE.search(body):
+                continue
             base = selector.replace(":hover", "").replace(":focus-visible", "").replace(":focus", "").strip()
             if ":hover" in selector:
                 hover_bases.add(base)
@@ -303,7 +308,7 @@ class CssHoverOnlyInteractionRule(Rule):
         line = 1
         return [
             self.create_finding(
-                title="Hover-only interaction styles detected without focus equivalent",
+                title="Interactive element changes behavior on hover without a focus equivalent",
                 file=file_path,
                 line_start=line,
                 context=f"{file_path}:{line}",
@@ -311,8 +316,8 @@ class CssHoverOnlyInteractionRule(Rule):
                 why_it_matters="Keyboard users need equivalent interaction feedback when an element receives focus.",
                 suggested_fix="Add `:focus`/`:focus-visible` styles mirroring hover interaction affordances.",
                 tags=["css", "a11y", "keyboard", "wcag"],
-                confidence=0.88,
-                evidence_signals=["hover_styles_present=true", "focus_equivalent_missing=true"],
+                confidence=0.80,
+                evidence_signals=["interactive_selector=true", "behavioral_hover_change=true", "focus_equivalent_missing=true"],
             ),
         ]
 
@@ -348,6 +353,8 @@ class CssColorOnlyStateIndicatorRule(Rule):
 
     def analyze_regex(self, file_path: str, content: str, facts: Facts, metrics: dict[str, MethodMetrics] | None = None) -> list[Finding]:
         findings: list[Finding] = []
+        if not bool(self.get_threshold("review_color_only_css_states", False)):
+            return findings
         max_findings = max(1, int(self.get_threshold("max_findings_per_file", 2)))
         for m in self._BLOCK_RE.finditer(content or ""):
             if len(findings) >= max_findings:

@@ -12,7 +12,15 @@ from typing import Any
 
 from filelock import FileLock, Timeout
 
-from .models import LedgerEntry, RemediationRun, TaskState, ledger_entry_hash
+from .completion import refresh_completion_state
+from .models import (
+    FindingDispositionRecord,
+    LedgerEntry,
+    RemediationRun,
+    TaskEvidence,
+    TaskState,
+    ledger_entry_hash,
+)
 
 
 class LedgerCorruptionError(RuntimeError):
@@ -146,43 +154,76 @@ def _apply_entry(run: RemediationRun, entry: LedgerEntry) -> RemediationRun:
                 task.state = TaskState(str(state))
                 task.updated_at = now
         data.updated_at = now
-        return data
+        return refresh_completion_state(data, now=now)
     if entry.op == "evidence_recorded":
         task_id = str(entry.payload.get("task_id") or "")
         for task in data.tasks:
-            if task.task_id == task_id and task.state == TaskState.PENDING:
+            if task.task_id != task_id:
+                continue
+            task.evidence.append(
+                TaskEvidence(
+                    agent_notes=str(entry.payload.get("agent_notes") or ""),
+                    files_changed=[
+                        str(value)
+                        for value in (entry.payload.get("files_changed") or [])
+                        if str(value)
+                    ],
+                    strategy_applied=str(entry.payload.get("strategy_applied") or ""),
+                    recorded_at=now,
+                ),
+            )
+            if task.state == TaskState.PENDING:
                 task.state = TaskState.IN_PROGRESS
-                task.updated_at = now
+            task.updated_at = now
+        raw_dispositions = entry.payload.get("dispositions") or []
+        if isinstance(raw_dispositions, list):
+            for raw in raw_dispositions:
+                if not isinstance(raw, dict):
+                    continue
+                record = FindingDispositionRecord.model_validate(raw)
+                if record.fingerprint not in data.dispositions:
+                    continue
+                if record.decided_at is None:
+                    record.decided_at = now
+                data.dispositions[record.fingerprint] = record
         data.status = "active"
         data.updated_at = now
-        return data
+        return refresh_completion_state(data, now=now)
     if entry.op == "verification_recorded":
         results = entry.payload.get("results") or []
         if isinstance(results, list):
             from .models import VerificationResult
 
             data.verification_results = [VerificationResult.model_validate(item) for item in results]
-            if data.verification_results and all(r.exit_code == 0 and not r.timed_out and not r.command_not_found for r in data.verification_results):
-                for task in data.tasks:
-                    if task.state in {TaskState.PENDING, TaskState.IN_PROGRESS}:
-                        task.state = TaskState.VERIFIED
-                        task.updated_at = now
-                data.status = "verifying"
+            for task in data.tasks:
+                task_results = [
+                    result
+                    for result in data.verification_results
+                    if task.task_id in result.task_ids
+                    or (
+                        not result.task_ids
+                        and result.command in set(task.verification_commands)
+                    )
+                ]
+                task.verification_passed = bool(task_results) and all(
+                    result.exit_code == 0
+                    and not result.timed_out
+                    and not result.command_not_found
+                    and result.policy_allowed
+                    for result in task_results
+                )
+                if task.verification_passed and task.evidence:
+                    task.state = TaskState.VERIFIED
+                    task.updated_at = now
+            data.status = "verifying"
         data.updated_at = now
-        return data
+        return refresh_completion_state(data, now=now)
     if entry.op == "rescan_recorded":
         from .models import RescanComparison
 
         comparison = entry.payload.get("comparison")
         if isinstance(comparison, dict):
             data.rescan_comparison = RescanComparison.model_validate(comparison)
-            selected = set(data.selected_fingerprints)
-            resolved = set(data.rescan_comparison.resolved_fingerprints)
-            if selected and selected.issubset(resolved):
-                for task in data.tasks:
-                    task.state = TaskState.COMPLETE
-                    task.updated_at = now
-                data.status = "complete"
         data.updated_at = now
-        return data
+        return refresh_completion_state(data, now=now)
     return data

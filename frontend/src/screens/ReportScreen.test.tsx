@@ -19,6 +19,14 @@ vi.mock("@/lib/api", () => ({
     addSuppression: vi.fn(),
     submitFindingFeedback: vi.fn(),
     getFixSuggestions: vi.fn().mockResolvedValue({ fixes: {}, total_files: 0, total_fixes: 0 }),
+    getAiStatus: vi.fn().mockResolvedValue({
+      configured: false,
+      provider: "opencode",
+      model: "big-pickle",
+    }),
+    getLatestAiAnalysis: vi.fn().mockRejectedValue(new Error("No previous AI analysis")),
+    runAiAnalysis: vi.fn(),
+    getAiModels: vi.fn().mockResolvedValue({ models: [] }),
   },
 }));
 
@@ -74,6 +82,10 @@ vi.mock("@/components/report/RuntimeContractPanel", () => ({
 
 vi.mock("@/components/report/AgentRulesPanel", () => ({
   AgentRulesPanel: () => <section>AI Agent Rules</section>,
+}));
+
+vi.mock("@/components/report/AiAnalysisPanel", () => ({
+  AiAnalysisPanel: () => <section>AI Analysis Panel</section>,
 }));
 
 const finding = {
@@ -416,14 +428,13 @@ describe("ReportScreen redesigned workspaces", () => {
     expect(prompt).toContain("Advisory");
     expect(prompt).toContain("fp-security");
     expect(prompt).toContain("fp-advisory");
-    expect(prompt).toContain("Confidence: 93% (0.93)");
-    expect(prompt).toContain("Evidence signals: client_guard=true | server_guard=not_found");
-    expect(prompt).toContain("Analysis contract: semantic");
-    expect(prompt).toContain("Semantic evidence traces:");
-    expect(prompt).toContain("END_OF_FULL_EVIDENCE");
+    expect(prompt).toContain("confidence 93%");
+    expect(prompt).toContain("Signals: client_guard=true | server_guard=not_found");
+    expect(prompt).toContain("Trace: Admin branch reaches protected action");
+    expect(prompt).not.toContain("END_OF_FULL_EVIDENCE");
     expect(prompt).toContain("Required final dispositions: 2");
     expect(prompt).toContain("Complete finding disposition ledger");
-    expect(prompt).toContain("Never silently skip a rule, file, location, or fingerprint.");
+    expect(prompt).toContain("Account for every fingerprint exactly once");
     expect(prompt).toContain("Detected architecture: react/typescript");
     expect(prompt).not.toContain("Detected architecture: laravel / unknown");
     expect(prompt).not.toContain("============================================================");

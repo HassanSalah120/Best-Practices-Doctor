@@ -8,7 +8,9 @@ from __future__ import annotations
 
 import re
 
+from core.source_scopes import shares_function_scope
 from rules.base import Rule
+from rules.laravel._inertia_helpers import route_targets_controller_file
 from rules.laravel._route_helpers import is_api_route_file
 from schemas.facts import Facts
 from schemas.finding import Category, Finding, Severity
@@ -120,37 +122,52 @@ class MissingApiResourceRule(Rule):
         if require_api_context and not api_context:
             return findings
 
-        lines = text.split("\n")
+        lines = text.splitlines(keepends=True)
         min_confidence = float(self.get_threshold("min_confidence", 0.0) or 0.0)
         min_raw_return_signals = int(self.get_threshold("min_raw_return_signals", 1) or 1)
 
-        raw_vars = self._collect_raw_query_variables(lines)
+        raw_vars = self._collect_raw_query_variables(text)
         candidates: list[tuple[int, str, str, float]] = []
 
+        line_offset = 0
         for i, line in enumerate(lines, 1):
             stripped = line.strip()
             if stripped.startswith("//") or stripped.startswith("#") or stripped.startswith("*"):
+                line_offset += len(line)
                 continue
 
             if any(pattern.search(line) for pattern in self._RESOURCE_PATTERNS):
+                line_offset += len(line)
                 continue
             if any(pattern.search(line) for pattern in self._SAFE_RESPONSE_PATTERNS):
+                line_offset += len(line)
                 continue
 
             direct_query_return = any(pattern.search(line) for pattern in self._DIRECT_QUERY_RETURN_PATTERNS)
             return_var_match = self._RETURN_VARIABLE_PATTERN.search(line)
-            raw_var_return = bool(return_var_match and return_var_match.group(1).lower() in raw_vars)
+            raw_var_return = False
+            if return_var_match:
+                var_name = return_var_match.group(1).lower()
+                return_offset = line_offset + return_var_match.start()
+                raw_var_return = any(
+                    shares_function_scope(text, source_offset, return_offset, language="php")
+                    for source_offset in raw_vars.get(var_name, [])
+                )
             if not direct_query_return and not raw_var_return:
+                line_offset += len(line)
                 continue
 
             if re.search(r"return\s+\$[a-zA-Z_][a-zA-Z0-9_]*Resource", line, re.IGNORECASE):
+                line_offset += len(line)
                 continue
 
             return_kind = "direct_query_return" if direct_query_return else "raw_query_variable_return"
             confidence = 0.78 if direct_query_return else 0.67
             if confidence + 1e-9 < min_confidence:
+                line_offset += len(line)
                 continue
             candidates.append((i, stripped[:200], return_kind, confidence))
+            line_offset += len(line)
 
         if len(candidates) < min_raw_return_signals:
             return findings
@@ -231,38 +248,32 @@ class MissingApiResourceRule(Rule):
         evidence: list[str] = []
         norm_path = (file_path or "").replace("\\", "/").lower()
 
-        if "/http/controllers/api/" in norm_path:
-            evidence.append("api_context=controller_path")
-            return True, evidence
-        if norm_path.endswith("apicontroller.php"):
-            evidence.append("api_context=controller_name")
-            return True, evidence
-        if self._API_NAMESPACE_PATTERN.search(text or ""):
-            evidence.append("api_context=namespace")
-            return True, evidence
-
         class_match = self._CLASS_PATTERN.search(text or "")
         if not class_match:
             return False, evidence
-        class_name = class_match.group(1)
-        for route in facts.routes or []:
-            route_file = (route.file_path or "").replace("\\", "/").lower()
-            if not is_api_route_file(route):
-                continue
-            controller_ref = str(route.controller or "")
-            if class_name and class_name.lower() in controller_ref.lower():
-                evidence.append("api_context=api_route_controller_match")
-                return True, evidence
+
+        if facts.routes:
+            for route in facts.routes:
+                if not is_api_route_file(route):
+                    continue
+                if route_targets_controller_file(route, file_path, facts):
+                    evidence.append("api_context=api_route_controller_match")
+                    return True, evidence
+            return False, evidence
+
+        if "/http/controllers/api/" in norm_path:
+            evidence.append("api_context=controller_path_fallback")
+            return True, evidence
+        if norm_path.endswith("apicontroller.php"):
+            evidence.append("api_context=controller_name_fallback")
+            return True, evidence
+        if self._API_NAMESPACE_PATTERN.search(text or ""):
+            evidence.append("api_context=namespace_fallback")
+            return True, evidence
         return False, evidence
 
-    def _collect_raw_query_variables(self, lines: list[str]) -> set[str]:
-        raw_vars: set[str] = set()
-        for line in lines:
-            stripped = line.strip()
-            if not stripped or stripped.startswith("//") or stripped.startswith("#"):
-                continue
-            match = self._RAW_ASSIGNMENT_PATTERN.search(line)
-            if not match:
-                continue
-            raw_vars.add(match.group(1).lower())
+    def _collect_raw_query_variables(self, text: str) -> dict[str, list[int]]:
+        raw_vars: dict[str, list[int]] = {}
+        for match in self._RAW_ASSIGNMENT_PATTERN.finditer(text or ""):
+            raw_vars.setdefault(match.group(1).lower(), []).append(match.start())
         return raw_vars

@@ -203,7 +203,7 @@ export function IncrementalScanPanel({ jobId, projectPath }: IncrementalScanPane
           </div>
         </div>
         <CardDescription>
-          Track file changes to enable faster incremental scans.
+          Track file changes for differential triage and inspect the analyzer caches.
         </CardDescription>
       </CardHeader>
 
@@ -253,7 +253,7 @@ export function IncrementalScanPanel({ jobId, projectPath }: IncrementalScanPane
               <h4 className="text-sm font-medium text-slate-300">AST Cache</h4>
               <p className="mt-1 text-xs text-slate-500">
                 {cacheStats
-                  ? `${cacheStats.total_entries} entries / ${formatBytes(cacheStats.total_size_bytes)}`
+                  ? `${cacheStats.total_files} files / ${formatBytes(cacheStats.total_size_bytes)}`
                   : cacheLoading
                     ? "Loading cache stats..."
                     : "Cache stats unavailable"}
@@ -273,6 +273,14 @@ export function IncrementalScanPanel({ jobId, projectPath }: IncrementalScanPane
               Clear AST Cache
             </Button>
           </div>
+          {cacheStats ? (
+            <div className="mt-3 grid grid-cols-2 gap-2 text-xs text-slate-400 sm:grid-cols-4">
+              <span>{cacheStats.memory_tree_hits} memory hits</span>
+              <span>{cacheStats.persistent_metadata_hits} metadata hits</span>
+              <span>{cacheStats.parses} parses</span>
+              <span>{cacheStats.parse_failures} failures</span>
+            </div>
+          ) : null}
         </div>
 
         {/* Changes */}
@@ -305,6 +313,20 @@ export function IncrementalScanPanel({ jobId, projectPath }: IncrementalScanPane
                 <div className="text-xs text-slate-400">Unchanged</div>
               </div>
             </div>
+
+            {changes.detection_stats ? (
+              <div className="flex flex-wrap gap-2 text-xs text-slate-400">
+                <span className="rounded-full border border-slate-700/60 px-2.5 py-1">
+                  {changes.detection_stats.metadata_fast_paths} metadata fast paths
+                </span>
+                <span className="rounded-full border border-slate-700/60 px-2.5 py-1">
+                  {changes.detection_stats.content_hashes} content hashes
+                </span>
+                <span className="rounded-full border border-slate-700/60 px-2.5 py-1">
+                  {changes.detection_stats.current_files} files considered
+                </span>
+              </div>
+            ) : null}
 
             {/* Changed files list */}
             {(changes.changes.added.length > 0 || changes.changes.modified.length > 0 || changes.changes.deleted.length > 0) && (

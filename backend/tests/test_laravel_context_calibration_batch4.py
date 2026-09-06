@@ -197,6 +197,7 @@ def test_registration_missing_registered_event_batch4_valid_near_invalid():
                 "min_confidence": 0.7,
                 "min_self_service_signals": 1,
                 "require_self_service_context": True,
+                "require_verification_workflow": False,
                 "suppress_admin_only_flows": True,
             },
         ),

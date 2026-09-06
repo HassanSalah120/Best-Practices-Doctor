@@ -22,7 +22,7 @@ from schemas.metrics import MethodMetrics
 class ExhaustiveDepsASTRule(Rule):
     id = "exhaustive-deps-ast"
     name = "Exhaustive Dependencies (AST)"
-    description = "AST-based detection of missing dependencies in React hooks"
+    description = "Legacy Python-AST adapter retained for compatibility; disabled because JavaScript requires a native parser"
     category = Category.REACT_BEST_PRACTICE
     default_severity = Severity.HIGH
     type = "ast"

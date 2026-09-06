@@ -33,23 +33,23 @@
   "classes_found": 0,
   "methods_found": 0,
   "score": {
-    "overall": 95,
-    "security": 89,
+    "overall": 98,
+    "security": 95,
     "performance": 100,
-    "architecture": 99,
+    "architecture": 100,
     "quality": 98,
     "accessibility": 100
   },
   "findings": [
     {
-      "id": "finding_0b348cb19136",
-      "fingerprint": "0b348cb19136",
-      "rule_id": "storage-paths-not-in-gitignore",
-      "category": "security",
-      "severity": "high",
-      "classification": "risk",
-      "file": ".gitignore",
-      "context": "project:.gitignore:storage-paths"
+      "id": "finding_22ec5beb98cf",
+      "fingerprint": "22ec5beb98cf",
+      "rule_id": "error-pages-missing",
+      "category": "laravel_best_practice",
+      "severity": "medium",
+      "classification": "advisory",
+      "file": "",
+      "context": "detected Inertia/React or Blade error surface"
     },
     {
       "id": "finding_3644150170c3",
@@ -100,36 +100,6 @@
       "classification": "advisory",
       "file": "resources/js/Pages/BigPage.tsx",
       "context": "BigPage"
-    },
-    {
-      "id": "finding_8d6239219940",
-      "fingerprint": "8d6239219940",
-      "rule_id": "env-example-missing-or-out-of-sync",
-      "category": "security",
-      "severity": "high",
-      "classification": "risk",
-      "file": ".env.example",
-      "context": "project:.env.example"
-    },
-    {
-      "id": "finding_b7000e733269",
-      "fingerprint": "b7000e733269",
-      "rule_id": "error-pages-missing",
-      "category": "laravel_best_practice",
-      "severity": "high",
-      "classification": "advisory",
-      "file": "",
-      "context": "resources/js/pages/errors (Inertia) or resources/views/errors"
-    },
-    {
-      "id": "finding_e255b1ef5e9f",
-      "fingerprint": "e255b1ef5e9f",
-      "rule_id": "tests-missing",
-      "category": "maintainability",
-      "severity": "medium",
-      "classification": "advisory",
-      "file": "package.json",
-      "context": "project:test-suite"
     }
   ],
   "findings_by_file": {},
@@ -138,5 +108,6 @@
   "findings_by_classification": {},
   "file_summaries": [],
   "summary": "",
-  "ruleset_path": null
+  "ruleset_path": null,
+  "rules_effective": []
 }

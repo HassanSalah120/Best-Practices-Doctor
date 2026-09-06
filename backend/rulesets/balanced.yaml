@@ -80,7 +80,7 @@ rules:
     version: 1
     thresholds: {}
   unused-service-class:
-    enabled: true
+    enabled: false
     severity: low
     category: maintainability
     version: 1
@@ -99,7 +99,7 @@ rules:
     category: maintainability
     version: 1
     thresholds:
-      min_test_files: 3
+      min_source_files: 10
   low-coverage-files:
     enabled: true
     severity: medium
@@ -141,23 +141,43 @@ rules:
     version: 1
     thresholds: {}
   exhaustive-deps-ast:
-    enabled: true
+    enabled: false
     severity: medium
     category: react_best_practice
     version: 1
     thresholds: {}
   usecallback-ast:
-    enabled: true
+    enabled: false
     severity: medium
     category: react_best_practice
     version: 1
     thresholds: {}
   usememo-ast:
-    enabled: true
+    enabled: false
     severity: medium
     category: react_best_practice
     version: 1
     thresholds: {}
+  missing-usecallback-for-event-handlers:
+    enabled: false
+    severity: low
+    category: react_best_practice
+    version: 1
+    thresholds:
+      max_findings_per_file: 2
+      min_handler_complexity_score: 2
+      require_memoized_child_context: true
+      require_nontrivial_handler: true
+  missing-usememo-for-expensive-calc:
+    enabled: false
+    severity: low
+    category: react_best_practice
+    version: 1
+    thresholds:
+      max_findings_per_file: 2
+      min_chain_ops: 2
+      min_complexity_score: 3
+      require_assignment_or_return_context: true
   react-no-array-index-key:
     enabled: true
     severity: medium
@@ -221,7 +241,7 @@ rules:
     category: accessibility
     version: 1
     thresholds:
-      min_touch_target_px: 44
+      min_touch_target_px: 24
       max_findings_per_file: 3
   semantic-wrapper-breakage:
     enabled: true
@@ -601,7 +621,7 @@ rules:
     thresholds:
       max_findings_per_file: 2
   css-color-only-state-indicator:
-    enabled: true
+    enabled: false
     severity: medium
     category: accessibility
     version: 1
@@ -691,6 +711,8 @@ rules:
     thresholds:
       allow_entrypoint_import: true
       max_findings_per_file: 3
+      require_feature_boundary_convention: true
+      min_feature_entrypoints: 2
   query-key-instability:
     enabled: true
     severity: medium
@@ -877,13 +899,13 @@ rules:
     thresholds: {}
   user-model-missing-must-verify-email:
     enabled: true
-    severity: high
+    severity: medium
     category: security
     version: 1
     thresholds: {}
   registration-missing-registered-event:
     enabled: true
-    severity: high
+    severity: medium
     category: security
     version: 1
     thresholds: {}
@@ -924,7 +946,7 @@ rules:
       min_confidence: 0.86
   sensitive-routes-missing-verified-middleware:
     enabled: true
-    severity: high
+    severity: medium
     category: security
     version: 1
     thresholds: {}
@@ -1072,7 +1094,7 @@ rules:
       min_confidence: 0.8
   sensitive-response-cache-control-missing:
     enabled: true
-    severity: medium
+    severity: low
     category: security
     version: 1
     thresholds:
@@ -1093,13 +1115,13 @@ rules:
       min_confidence: 0.74
   api-endpoint-missing-idempotency-key:
     enabled: true
-    severity: high
-    category: security
+    severity: medium
+    category: reliability
     version: 1
     thresholds: {}
   webhook-replay-protection-missing:
     enabled: true
-    severity: high
+    severity: medium
     category: security
     version: 1
     thresholds:
@@ -1107,7 +1129,7 @@ rules:
       min_confidence: 0.8
   authorization-missing-on-sensitive-reads:
     enabled: true
-    severity: high
+    severity: medium
     category: security
     version: 1
     thresholds: {}
@@ -1122,7 +1144,8 @@ rules:
     severity: high
     category: security
     version: 1
-    thresholds: {}
+    thresholds:
+      report_style_inline: false
   job-missing-idempotency-guard:
     enabled: true
     severity: medium
@@ -1217,7 +1240,7 @@ rules:
     thresholds: {}
   error-pages-missing:
     enabled: true
-    severity: medium
+    severity: low
     category: laravel_best_practice
     version: 1
     thresholds:
@@ -1247,7 +1270,7 @@ rules:
     version: 1
     thresholds: {}
   no-log-debug-in-app:
-    enabled: true
+    enabled: false
     severity: low
     category: maintainability
     version: 1
@@ -1319,7 +1342,7 @@ rules:
     version: 1
     thresholds: {}
   action-class-naming-consistency:
-    enabled: true
+    enabled: false
     severity: low
     category: architecture
     version: 1
@@ -1365,11 +1388,12 @@ rules:
     thresholds:
       max_dependencies: 5
   raw-sql:
-    enabled: true
-    severity: high
-    category: security
+    enabled: false
+    severity: low
+    category: maintainability
     version: 1
-    thresholds: {}
+    thresholds:
+      max_findings_per_file: 3
   unsafe-eval:
     enabled: true
     severity: high
@@ -1448,7 +1472,7 @@ rules:
     thresholds: {}
   cookie-samesite-missing:
     enabled: true
-    severity: high
+    severity: medium
     category: security
     version: 1
     thresholds: {}
@@ -1550,7 +1574,7 @@ rules:
     thresholds: {}
   bulk-insert-missing:
     enabled: true
-    severity: high
+    severity: medium
     category: performance
     version: 1
     thresholds: {}
@@ -1568,10 +1592,11 @@ rules:
     thresholds: {}
   synchronous-mail-in-request:
     enabled: true
-    severity: high
+    severity: medium
     category: performance
     version: 1
-    thresholds: {}
+    thresholds:
+      include_unproven_services: false
   service-provider-heavy-boot:
     enabled: true
     severity: high
@@ -1589,7 +1614,8 @@ rules:
     severity: medium
     category: architecture
     version: 1
-    thresholds: {}
+    thresholds:
+      require_production_deployment_signal: true
   realtime-inmemory-state-scalability:
     enabled: true
     severity: low
@@ -1618,15 +1644,17 @@ rules:
     version: 1
     thresholds:
       min_confidence: 0.79
+      report_controlled_endpoints: false
   missing-model-factory:
     enabled: true
     severity: medium
     category: maintainability
     version: 1
-    thresholds: {}
+    thresholds:
+      require_factory_intent: true
   test-no-database-trait:
     enabled: true
-    severity: high
+    severity: medium
     category: maintainability
     version: 1
     thresholds: {}
@@ -1650,7 +1678,7 @@ rules:
     thresholds: {}
   chunk-missing-for-large-datasets:
     enabled: true
-    severity: high
+    severity: medium
     category: performance
     version: 1
     thresholds: {}
@@ -1680,24 +1708,24 @@ rules:
     thresholds: {}
   missing-list-virtualization:
     enabled: true
-    severity: high
+    severity: medium
     category: performance
     version: 1
     thresholds: {}
   input-debounce-missing:
     enabled: true
-    severity: high
+    severity: medium
     category: performance
     version: 1
     thresholds: {}
   missing-route-code-splitting:
     enabled: true
-    severity: high
+    severity: medium
     category: performance
     version: 1
     thresholds: {}
   missing-error-boundary-general:
-    enabled: true
+    enabled: false
     severity: high
     category: react_best_practice
     version: 1
@@ -1782,7 +1810,7 @@ rules:
     thresholds: {}
   env-example-missing-or-out-of-sync:
     enabled: true
-    severity: high
+    severity: medium
     category: security
     version: 1
     thresholds: {}
@@ -1806,7 +1834,7 @@ rules:
     thresholds: {}
   missing-queue-worker-supervision:
     enabled: true
-    severity: high
+    severity: medium
     category: performance
     version: 1
     thresholds: {}
@@ -1853,7 +1881,7 @@ rules:
     version: 1
     thresholds: {}
   inertia-page-missing-error-boundary:
-    enabled: true
+    enabled: false
     severity: medium
     category: react_best_practice
     version: 1

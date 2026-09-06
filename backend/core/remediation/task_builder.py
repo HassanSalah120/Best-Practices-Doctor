@@ -76,6 +76,7 @@ def build_tasks(
             affected_files = sorted({item.ref.file_path for item in chunk})
             rankings = rank_fix_strategies(chunk, affected_files)
             chosen = rankings[0].strategy
+            task_commands = _verification_commands_for_files(commands, affected_files)
             task = RemediationTask(
                 task_id=f"task_{uuid.uuid4().hex[:12]}",
                 group_key=key,
@@ -86,8 +87,8 @@ def build_tasks(
                 fix_rankings=rankings,
                 chosen_strategy=chosen,
                 risk_notes=_risk_notes(chunk, rankings[0]),
-                verification_commands=commands,
-                agent_brief=_agent_brief(key, rankings[0], chunk, affected_files, commands),
+                verification_commands=task_commands,
+                agent_brief=_agent_brief(key, rankings[0], chunk, affected_files, task_commands),
                 created_at=now,
                 updated_at=now,
             )
@@ -102,7 +103,14 @@ def rank_fix_strategies(items: list[EnrichedFinding], affected_files: list[str])
         strategies.append((FixStrategy.SAFE_EDIT, "All findings are high-confidence, auto-fixable, and scoped to one file."))
     if _should_defer(items):
         strategies.append((FixStrategy.DEFER, "Project feedback or low-confidence severity makes documentation safer than editing."))
-    if any(item.ref.false_positive_notes for item in items):
+    if any(item.feedback_type == "false_positive" for item in items):
+        strategies.append(
+            (
+                FixStrategy.SUPPRESS_WITH_EVIDENCE,
+                "Prior project feedback marked this finding false-positive; revalidate and record current evidence.",
+            ),
+        )
+    elif any(item.ref.false_positive_notes for item in items):
         strategies.append((FixStrategy.SUPPRESS_WITH_EVIDENCE, "Rule has known false-positive guidance; require evidence before suppression."))
     strategies.append((FixStrategy.GUIDED_EDIT, "Apply the rule guidance manually with verification after the edit."))
     if _requires_manual_review(items, affected_files):
@@ -137,9 +145,14 @@ def _enrich_findings(
             continue
         rule = REGISTERED_RULES.get(str(finding.rule_id))
         feedback_type = feedback_by_key.get((str(finding.fingerprint), str(finding.rule_id)), "")
-        if feedback_type == "false_positive":
-            continue
         severity = str(getattr(getattr(finding, "severity", ""), "value", getattr(finding, "severity", "")) or "")
+        confidence_value = float(getattr(finding, "confidence", 0.0) or 0.0)
+        finding_confidence = "high" if confidence_value >= 0.85 else ("medium" if confidence_value >= 0.6 else "low")
+        rule_confidence = str(getattr(rule, "confidence", "medium") or "medium").strip().lower() if rule else "medium"
+        confidence = min(
+            (finding_confidence, rule_confidence if rule_confidence in CONFIDENCE_SCORE else "medium"),
+            key=lambda value: CONFIDENCE_SCORE[value],
+        )
         ref = RemediationFindingRef(
             fingerprint=str(finding.fingerprint),
             rule_id=str(finding.rule_id),
@@ -147,7 +160,7 @@ def _enrich_findings(
             line=int(finding.line_start) if finding.line_start else None,
             severity=severity,
             severity_weight=int(getattr(rule, "severity_weight", 5) or 5) if rule else 5,
-            confidence=str(getattr(rule, "confidence", "medium") or "medium") if rule else "medium",
+            confidence=confidence,
             fix_suggestion=str(getattr(rule, "fix_suggestion", "") or finding.description or ""),
             false_positive_notes=str(getattr(rule, "false_positive_notes", "") or "") if rule else "",
             related_rules=list(getattr(rule, "related_rules", []) or []) if rule else [],
@@ -276,6 +289,31 @@ def _scope_score(file_count: int) -> float:
     if file_count <= 10:
         return 0.4
     return 0.1
+
+
+def _verification_commands_for_files(commands: list[str], affected_files: list[str]) -> list[str]:
+    """Select verification commands for the task's language and scope."""
+
+    lower_paths = [str(path or "").replace("\\", "/").lower() for path in affected_files]
+    has_php = any(path.endswith((".php", ".blade.php")) for path in lower_paths)
+    has_frontend = any(path.endswith((".js", ".jsx", ".ts", ".tsx", ".vue", ".css", ".scss")) for path in lower_paths)
+    has_python = any(path.endswith(".py") for path in lower_paths)
+    mixed_or_config = not (has_php or has_frontend or has_python) or sum((has_php, has_frontend, has_python)) > 1
+    if mixed_or_config:
+        return list(commands)
+
+    selected: list[str] = []
+    for command in commands:
+        executable = command.strip().split(" ", 1)[0].lower()
+        if has_php and executable in {"php", "composer"}:
+            selected.append(command)
+        elif has_frontend and executable in {"npm", "npx", "pnpm", "yarn", "bun", "node"}:
+            selected.append(command)
+        elif has_python and executable in {"python", "python3", "pytest", "ruff", "mypy"}:
+            selected.append(command)
+        elif executable == "echo":
+            selected.append(command)
+    return selected or list(commands)
 
 
 def _sort_rankings_conservatively(rankings: list[FixRanking]) -> list[FixRanking]:

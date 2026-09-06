@@ -9,7 +9,7 @@ from __future__ import annotations
 import re
 
 from rules.base import Rule
-from rules.laravel._route_helpers import is_api_route_file
+from rules.laravel._route_helpers import is_api_route_file, middleware_bases
 from rules.laravel.missing_throttle_on_auth_api_routes import MissingThrottleOnAuthApiRoutesRule
 from rules.laravel.sensitive_route_rate_limit_missing import SensitiveRouteRateLimitMissingRule
 from schemas.facts import Facts, RouteInfo
@@ -35,7 +35,6 @@ class MissingRateLimitingRule(Rule):
         r"(^|/)(login|logout|register|verify|verification|token|otp|2fa|session)(/|$)",
         re.IGNORECASE,
     )
-    _RATE_LIMIT_TOKEN = re.compile(r"(throttle|rate|limiter)", re.IGNORECASE)
     _MUTATING_METHOD = {"post", "put", "patch", "delete", "any", "match"}
     severity_weight = 0
     confidence = 'high'
@@ -64,9 +63,13 @@ class MissingRateLimitingRule(Rule):
         internal_findings.extend(auth_api_detector.analyze(facts, metrics))
         internal_findings.extend(sensitive_detector.analyze(facts, metrics))
 
+        require_public_surface = bool(self.get_threshold("require_public_surface_capability", False))
+        public_surface_present = self._has_public_surface_capability(facts)
         for route in facts.routes or []:
             endpoint_type = self._endpoint_type(route)
             if endpoint_type not in {"public_form", "password_reset"}:
+                continue
+            if require_public_surface and not public_surface_present:
                 continue
             if self._has_rate_limit(route):
                 continue
@@ -160,8 +163,21 @@ class MissingRateLimitingRule(Rule):
         return "api"
 
     def _has_rate_limit(self, route: RouteInfo) -> bool:
-        payload = " ".join(str(item or "") for item in (route.middleware or []))
-        return bool(self._RATE_LIMIT_TOKEN.search(payload))
+        return "throttle" in middleware_bases(route.middleware or [])
+
+    def _has_public_surface_capability(self, facts: Facts) -> bool:
+        context = getattr(facts, "project_context", None)
+        if context is None:
+            return False
+        for source in (
+            getattr(context, "capabilities", {}) or {},
+            getattr(context, "backend_capabilities", {}) or {},
+        ):
+            for key in ("mixed_public_dashboard", "public_marketing_site"):
+                value = source.get(key)
+                if isinstance(value, dict) and value.get("enabled"):
+                    return True
+        return False
 
     def _is_mutating(self, route: RouteInfo) -> bool:
         method = str(route.method or "").strip().lower()

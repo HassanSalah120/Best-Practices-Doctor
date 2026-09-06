@@ -128,7 +128,13 @@ export function useSmallHook() {
 
 def test_cross_feature_import_boundary_valid_near_invalid():
     rule = CrossFeatureImportBoundaryRule(RuleConfig())
-    facts = Facts(project_path=".")
+    facts = Facts(
+        project_path=".",
+        files=[
+            "src/features/dashboard/index.ts",
+            "src/features/users/index.ts",
+        ],
+    )
 
     valid = "import { getUser } from '@/features/users';\n"
     assert rule.analyze_regex("src/features/dashboard/widgets/Chart.tsx", valid, facts) == []
@@ -140,6 +146,19 @@ def test_cross_feature_import_boundary_valid_near_invalid():
     findings = rule.analyze_regex("src/features/dashboard/pages/Home.tsx", invalid, facts)
     assert len(findings) == 1
     assert findings[0].rule_id == "cross-feature-import-boundary"
+
+    no_public_api_convention = Facts(
+        project_path=".",
+        files=[
+            "src/features/dashboard/pages/Home.tsx",
+            "src/features/users/internal/useUserInternal.ts",
+        ],
+    )
+    assert rule.analyze_regex(
+        "src/features/dashboard/pages/Home.tsx",
+        invalid,
+        no_public_api_convention,
+    ) == []
 
 
 def test_query_key_instability_valid_near_invalid():

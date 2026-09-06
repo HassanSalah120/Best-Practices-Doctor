@@ -7,7 +7,9 @@ without visible ownership/policy checks.
 
 from __future__ import annotations
 
+from core.path_utils import normalize_rel_path
 from rules.base import Rule
+from rules.laravel._inertia_helpers import index_routes_by_controller_method
 from schemas.facts import Facts, MethodInfo, QueryUsage, RouteInfo
 from schemas.finding import Category, Finding, FindingClassification, Severity
 from schemas.metrics import MethodMetrics
@@ -39,6 +41,8 @@ class IdorRiskMissingOwnershipCheckRule(Rule):
         "where('clinic_id'",
         "where(\"clinic_id\"",
         "wherebelongsto(",
+        "scopebindings(",
+        "enforcescopedbindings(",
     )
     _PARAM_EXCLUSIONS = ("token", "signature", "hash", "slug")
     _MUTATING_METHODS = {"post", "put", "patch", "delete"}
@@ -68,24 +72,30 @@ class IdorRiskMissingOwnershipCheckRule(Rule):
 
         min_confidence = float(self.get_threshold("min_confidence", 0.0) or 0.0)
         findings: list[Finding] = []
-        routes_by_target = self._routes_by_target(facts.routes or [])
-        methods_by_key = {
-            (str(method.class_name or "").replace("Controller", "").lower(), str(method.name or "").lower()): method
-            for method in (facts.methods or [])
-        }
+        routes_by_target = index_routes_by_controller_method(facts)
         queries_by_method: dict[tuple[str, str], list[QueryUsage]] = {}
         for query in facts.queries or []:
-            key = (str(query.file_path or "").lower(), str(query.method_name or "").lower())
+            key = (
+                normalize_rel_path(str(query.file_path or "")).lower(),
+                str(query.method_name or "").lower(),
+            )
             queries_by_method.setdefault(key, []).append(query)
 
-        for target, routes in routes_by_target.items():
-            method = methods_by_key.get(target)
-            if method is None:
+        authorized_classes = self._classes_with_authorization(facts.methods or [])
+        for method in facts.methods or []:
+            method_key = (
+                normalize_rel_path(str(method.file_path or "")).lower(),
+                str(method.name or "").lower(),
+            )
+            routes = routes_by_target.get(method_key, [])
+            if not routes:
                 continue
             if self._method_has_ownership_guard(method):
                 continue
+            if str(method.class_fqcn or "").lower() in authorized_classes:
+                continue
 
-            method_queries = queries_by_method.get((str(method.file_path or "").lower(), str(method.name or "").lower()), [])
+            method_queries = queries_by_method.get(method_key, [])
             if not any(self._looks_like_resource_fetch(query) for query in method_queries):
                 continue
             if self._queries_have_ownership_scope(method_queries):
@@ -135,26 +145,19 @@ class IdorRiskMissingOwnershipCheckRule(Rule):
 
         return findings
 
-    def _routes_by_target(self, routes: list[RouteInfo]) -> dict[tuple[str, str], list[RouteInfo]]:
-        grouped: dict[tuple[str, str], list[RouteInfo]] = {}
-        for route in routes:
-            controller = str(route.controller or "").split("\\")[-1].replace("Controller", "").lower()
-            action = str(route.action or "").strip()
-            if "@" in action:
-                action = action.rsplit("@", 1)[-1]
-            action = action.lower()
-            if not controller or not action:
-                continue
-            grouped.setdefault((controller, action), []).append(route)
-        return grouped
-
     def _route_is_idor_candidate(self, route: RouteInfo) -> bool:
-        middleware_text = " ".join(str(item or "").lower() for item in (route.middleware or []))
-        if "auth" not in middleware_text and "sanctum" not in middleware_text:
+        middleware = [str(item or "").strip().lower() for item in (route.middleware or [])]
+        middleware_bases = {item.split(":", 1)[0] for item in middleware}
+        if not (middleware_bases & {"auth", "sanctum", "passport", "jwt"}):
             return False
 
         uri = str(route.uri or "").lower()
         if "{" not in uri:
+            return False
+        if (
+            middleware_bases & {"can", "role", "permission", "admin", "superadmin", "super-admin"}
+            or any(item in {"scopebindings", "scoped"} for item in middleware)
+        ):
             return False
         return not any(f"{{{marker}" in uri for marker in self._PARAM_EXCLUSIONS)
 
@@ -171,12 +174,22 @@ class IdorRiskMissingOwnershipCheckRule(Rule):
         return any(any(marker in call for marker in self._OWNERSHIP_MARKERS) for call in calls)
 
     def _queries_have_ownership_scope(self, queries: list[QueryUsage]) -> bool:
-        ownership_tokens = ("where('user_id'", 'where("user_id"', "where('owner_id'", 'where("owner_id"', "where('tenant_id'", 'where("tenant_id"', "where('clinic_id'", 'where("clinic_id"', "wherebelongsto(")
+        ownership_tokens = ("where('user_id'", 'where("user_id"', "where('owner_id'", 'where("owner_id"', "where('tenant_id'", 'where("tenant_id"', "where('clinic_id'", 'where("clinic_id"', "wherebelongsto(", "auth()->id", "auth::id", "request()->user")
         for query in queries:
             chain = str(query.method_chain or "").lower()
             if any(token in chain for token in ownership_tokens):
                 return True
         return False
+
+    def _classes_with_authorization(self, methods: list[MethodInfo]) -> set[str]:
+        authorized: set[str] = set()
+        for candidate in methods:
+            calls = " ".join(str(call or "").lower() for call in (candidate.call_sites or []))
+            if "authorizeresource(" in calls or "middleware('can:" in calls or 'middleware("can:' in calls:
+                class_fqcn = str(candidate.class_fqcn or "").lower()
+                if class_fqcn:
+                    authorized.add(class_fqcn)
+        return authorized
 
     def _capability_enabled(self, facts: Facts, key: str) -> bool:
         project_context = getattr(facts, "project_context", None)

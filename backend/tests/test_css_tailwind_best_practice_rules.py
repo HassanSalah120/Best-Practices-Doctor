@@ -18,7 +18,9 @@ from schemas.facts import Facts
 
 
 def test_css_font_size_px_flags_px_typography():
-    rule = CssFontSizePxRule(RuleConfig())
+    rule = CssFontSizePxRule(
+        RuleConfig(thresholds={"enforce_relative_typography_units": True}),
+    )
     facts = Facts(project_path=".")
     findings = rule.analyze_regex(
         "resources/css/app.css",
@@ -41,7 +43,9 @@ def test_css_font_size_px_allows_rem():
 
 
 def test_css_spacing_px_flags_large_px_spacing():
-    rule = CssSpacingPxRule(RuleConfig())
+    rule = CssSpacingPxRule(
+        RuleConfig(thresholds={"enforce_spacing_scale": True}),
+    )
     facts = Facts(project_path=".")
     findings = rule.analyze_regex(
         "resources/css/app.css",
@@ -53,7 +57,9 @@ def test_css_spacing_px_flags_large_px_spacing():
 
 
 def test_css_fixed_layout_px_flags_rigid_dimensions():
-    rule = CssFixedLayoutPxRule(RuleConfig())
+    rule = CssFixedLayoutPxRule(
+        RuleConfig(thresholds={"review_fixed_pixel_layouts": True}),
+    )
     facts = Facts(project_path=".")
     findings = rule.analyze_regex(
         "resources/css/app.css",
@@ -119,17 +125,23 @@ def test_css_tailwind_rules_registered_in_profiles():
     balanced = Ruleset.load(backend_root / "rulesets" / "balanced.yaml")
     strict = Ruleset.load(backend_root / "rulesets" / "strict.yaml")
 
-    rule_ids = [
+    opt_in_rule_ids = [
         "css-font-size-px",
         "css-spacing-px",
         "css-fixed-layout-px",
+    ]
+    strict_rule_ids = [
         "tailwind-arbitrary-value-overuse",
         "tailwind-arbitrary-text-size",
         "tailwind-arbitrary-spacing",
         "tailwind-arbitrary-layout-size",
         "tailwind-arbitrary-radius-shadow",
     ]
-    for rid in rule_ids:
+    for rid in opt_in_rule_ids:
+        assert startup.get_rule_config(rid).enabled is False
+        assert balanced.get_rule_config(rid).enabled is False
+        assert strict.get_rule_config(rid).enabled is False
+    for rid in strict_rule_ids:
         assert startup.get_rule_config(rid).enabled is False
         assert balanced.get_rule_config(rid).enabled is False
         assert strict.get_rule_config(rid).enabled is True

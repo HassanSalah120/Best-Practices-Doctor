@@ -13,20 +13,27 @@ Best Practices Doctor is a local-first desktop analyzer for Laravel, PHP, React,
 - Incremental scanning, baselines, suppression management, SARIF, and PR-gate support
 - Optional MCP bridge for agent-assisted workflows
 
-## Requirements
+## Install the packaged application
 
-- Windows 10 or newer
-- macOS Catalina 10.15 or newer on Intel, or macOS 11 or newer on Apple Silicon, when running from source
+Normal users do **not** need Node.js, Python, Rust, npm, Cargo, or the source repository.
+
+- Windows 10/11 x64: download the Windows artifact from a successful GitHub Actions run or a tagged GitHub Release. Use the NSIS `.exe`, the `.msi`, or extract the portable ZIP and run `Best Practices Doctor.exe`. See the [Windows guide](docs/windows.md).
+- macOS Apple Silicon: download the `.dmg` artifact or tagged release. See the [macOS guide](docs/macos.md).
+
+The installer contains the compiled React interface, Tauri desktop shell, and packaged Python analysis backend. On Windows, the installer silently installs Microsoft Edge WebView2 only when the system does not already provide it.
+
+GitHub Release assets are built when a `v*` tag is pushed. The CI workflow also produces temporary downloadable artifacts for every main-branch build.
+
+## Build or run from source
+
+Only contributors and source-build users need:
+
 - Node.js 20 LTS or newer
 - Python 3.11 or newer
 - Rust installed through [rustup](https://rustup.rs/) for the desktop application
-- Xcode Command Line Tools on macOS for the desktop application (`xcode-select --install`)
+- Xcode Command Line Tools on macOS (`xcode-select --install`)
 
-These development tools are required when running or building from source. The prebuilt macOS GitHub artifact contains the packaged backend and does not require Node.js, Python, Rust, or Xcode. Rust and Xcode Command Line Tools are also optional in browser-only mode.
-
-## Quick start
-
-Clone the repository, then run these commands from its root:
+Clone the repository, then run:
 
 ```shell
 npm run setup
@@ -35,10 +42,10 @@ npm start
 
 `npm start` is the canonical application command. It performs a lightweight setup check and starts the Tauri desktop application. Tauri owns the frontend and Python backend lifecycle, including startup, authenticated backend discovery, and shutdown.
 
-Windows users can also double-click `setup.cmd` once and then use `start.cmd`.
-macOS users can use the same npm commands or run `bash scripts/macos/setup.sh` and `bash scripts/macos/start.sh` directly. See the [macOS guide](docs/macos.md) for installation, native builds, signing, and troubleshooting.
+Windows contributors can also double-click `setup.cmd` once and then use `start.cmd`.
+macOS contributors can use the same npm commands or run `bash scripts/macos/setup.sh` and `bash scripts/macos/start.sh` directly.
 
-An Apple Silicon `.app` and `.dmg` are also built and tested by [GitHub Actions](https://github.com/HassanSalah120/Best-Practices-Doctor/actions). Open the latest successful **CI** run and download `best-practices-doctor-macos-arm64` from its **Artifacts** section. The artifact is tested on GitHub's current Apple Silicon runner; compatibility with older macOS releases is not yet certified. It is intended for testing and is ad-hoc signed rather than Apple-notarized; see the macOS guide for the first-open steps.
+Windows installers and an Apple Silicon `.dmg` are built by [GitHub Actions](https://github.com/HassanSalah120/Best-Practices-Doctor/actions). Unsigned CI artifacts are intended for testing; public distribution should use code-signed Windows installers and an Apple-signed/notarized macOS bundle.
 
 ### Browser-only mode
 
@@ -55,6 +62,55 @@ npm run dev:full
 Contributor mode starts the desktop app plus the MCP bridge and service monitoring. It is intentionally separate from normal application startup.
 The combined `dev:full` monitor is currently a Windows contributor convenience. On macOS, run `npm start` and `npm run mcp` in separate Terminal tabs after `npm run setup:mcp`.
 
+## Optional OpenCode AI audit
+
+Completed scan reports can be audited with OpenCode Zen's `big-pickle` model from the report's **Tools** tab. AI analysis is deliberately post-scan and opt-in: BPD never uploads project source automatically.
+
+Configure the backend environment before running `npm start`:
+
+```powershell
+# Windows PowerShell
+$env:BPD_OPENCODE_API_KEY = "your-opencode-zen-key"
+$env:BPD_OPENCODE_MODEL = "big-pickle"
+npm start
+```
+
+```bash
+# macOS / Linux
+export BPD_OPENCODE_API_KEY="your-opencode-zen-key"
+export BPD_OPENCODE_MODEL="big-pickle"
+npm start
+```
+
+Optional settings:
+
+- `BPD_OPENCODE_URL` defaults to `https://opencode.ai/zen/v1`.
+- `BPD_OPENCODE_ALLOWED_MODELS` is a comma-separated allow-list and defaults to the configured model.
+- Remote provider URLs must use HTTPS; HTTP is accepted only for localhost-compatible development providers.
+- Non-OpenCode remote hosts are rejected unless `BPD_OPENCODE_ALLOW_CUSTOM_HOST=true` is set explicitly for a trusted compatible provider.
+
+Every AI request requires explicit approval because finding metadata leaves the machine. Source context is a separate opt-in choice. When enabled, BPD blocks common secret-bearing files, redacts common credential patterns, batches findings by exact fingerprint, and reports omitted or unassessed findings instead of silently fabricating an AI result. Redaction is best-effort and is not a guarantee that source is free of confidential information.
+
+OpenCode states that data collected by Big Pickle during its free period may be used to improve the model. Review the current [OpenCode Zen privacy information](https://opencode.ai/docs/zen) before sharing proprietary code.
+
+## Runtime Contract Guard
+
+The Runtime Contract Guard always performs static Laravel route, request/DTO, and Inertia contract checks. In `hybrid` mode it also probes eligible local `GET`/`HEAD` routes. A clean static result is reported separately from runtime coverage: if the target application is not running, the report is marked **Runtime unavailable** rather than presented as runtime-clean.
+
+Dynamic route discovery uses `php artisan route:list --json`. PHP is discovered from `PATH` and common Windows/macOS installations. If the desktop application cannot see the same PHP installation as your terminal, set its executable explicitly before starting BPD:
+
+```powershell
+$env:BPD_PHP_BINARY = "C:\xampp\php\php.exe"
+npm start
+```
+
+```bash
+export BPD_PHP_BINARY="$(command -v php)"
+npm start
+```
+
+For runtime probes, start the analyzed Laravel application at its local `APP_URL` (or supply the guard's local runtime URL). Mutating routes are never sent to the running application by the default safe probe flow. Their generated Pest artifacts are reviewable smoke-test scaffolds: add the correct factories, authentication, and domain-valid payloads before committing them to the analyzed project.
+
 ## Commands
 
 | Command | Purpose |
@@ -68,6 +124,7 @@ The combined `dev:full` monitor is currently a Windows contributor convenience. 
 | `npm run setup:mcp` | Install normal dependencies plus the optional MCP bridge |
 | `npm test` | Run backend and frontend tests |
 | `npm run build` | Build the frontend and MCP bridge |
+| `npm run build:windows` | Build Windows NSIS, MSI, and portable packages on Windows |
 | `npm run build:mac` | Build a native macOS app and DMG on the current Mac |
 | `npm run lint` | Run frontend linting |
 
@@ -102,7 +159,7 @@ npm run build:frontend
 npm run build:mcp
 ```
 
-The desktop shell starts the backend from `backend/.venv` during development. Production bundles use the packaged Python sidecar.
+The desktop shell starts the backend from `backend/.venv` during development. Production bundles use the packaged Python sidecar, so end users do not install Python or backend packages.
 
 Runtime discovery files, MCP tokens, logs, local suppressions, generated reports, caches, and analyzer calibration notes are excluded from version control. `mcp-config-portable.json` is a token-free example; contributor mode writes usable runtime configuration under `.bpdoctor/runtime/`.
 
@@ -117,6 +174,10 @@ Useful endpoints include:
 - `GET /api/rulesets`
 - `GET /api/scan/{job_id}/project-map`
 - `GET /api/scan/{job_id}/project-explainer`
+- `GET /api/ai/status`
+- `GET /api/ai/models`
+- `POST /api/scan/{job_id}/ai-analyze`
+- `GET /api/scan/{job_id}/ai-analysis`
 
 ## Contributing and security
 

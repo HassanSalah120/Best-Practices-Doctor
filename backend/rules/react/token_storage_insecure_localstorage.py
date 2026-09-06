@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import re
 
+from core.semantic_tokens import contains_concept, semantic_words
+from core.test_detection import is_test_like_path
 from rules.base import Rule
 from schemas.facts import Facts
 from schemas.finding import Category, Finding, FindingClassification, Severity
@@ -32,7 +34,6 @@ class TokenStorageInsecureLocalStorageRule(Rule):
         r"\b(?:localStorage|sessionStorage)\.(?P<key>[A-Za-z_][A-Za-z0-9_]*)\s*=",
         re.IGNORECASE,
     )
-    _SENSITIVE_KEY_TOKENS = ("token", "jwt", "auth", "bearer", "refresh")
     _EXACT_SESSION_KEYS = {"session", "session_id", "sessionid", "sid"}
     _CLIENT_GENERATED_ID_SIGNAL = re.compile(
         r"\b(?:crypto\.randomUUID|randomUUID|uuidv4|uuid)\s*\(",
@@ -42,7 +43,6 @@ class TokenStorageInsecureLocalStorageRule(Rule):
         r"\b(?:access[_-]?token|refresh[_-]?token|jwt|bearer|auth[_-]?token|id[_-]?token)\b",
         re.IGNORECASE,
     )
-    _SAFE_KEY_EXCLUSIONS = ("theme", "locale", "language", "timezone", "dismissed", "onboarding", "layout")
     _ALLOWLIST_PATH_MARKERS = (
         "__tests__",
         ".test.",
@@ -83,7 +83,7 @@ class TokenStorageInsecureLocalStorageRule(Rule):
     ) -> list[Finding]:
         text = content or ""
         low_path = str(file_path or "").lower().replace("\\", "/")
-        if any(marker in low_path for marker in self._ALLOWLIST_PATH_MARKERS):
+        if is_test_like_path(file_path) or any(marker in low_path for marker in self._ALLOWLIST_PATH_MARKERS):
             return []
         if "localstorage" not in text.lower() and "sessionstorage" not in text.lower():
             return []
@@ -96,8 +96,6 @@ class TokenStorageInsecureLocalStorageRule(Rule):
 
         for match, key in self._iter_storage_keys(text):
             key_low = key.lower()
-            if any(token in key_low for token in self._SAFE_KEY_EXCLUSIONS):
-                continue
             if not self._is_sensitive_storage_key(key_low, text, match.start()):
                 continue
             line = text.count("\n", 0, match.start()) + 1
@@ -132,11 +130,16 @@ class TokenStorageInsecureLocalStorageRule(Rule):
         return []
 
     def _is_sensitive_storage_key(self, key_low: str, text: str, offset: int) -> bool:
-        if any(token in key_low for token in self._SENSITIVE_KEY_TOKENS):
+        words = set(semantic_words(key_low))
+        if words & {"jwt", "bearer"}:
             return True
 
-        if "session" not in key_low and key_low not in self._EXACT_SESSION_KEYS:
-            return False
+        if "token" in words and words & {"access", "refresh", "auth", "api", "identity", "id"}:
+            return True
+
+        if not contains_concept(key_low, ("session",)) and key_low not in self._EXACT_SESSION_KEYS:
+            window = text[max(0, offset - 300): min(len(text), offset + 300)]
+            return "token" in words and bool(self._AUTH_VALUE_SIGNAL.search(window))
 
         if key_low in self._EXACT_SESSION_KEYS:
             return True

@@ -58,5 +58,5 @@ def infer_verification_commands(project_path: Path) -> list[str]:
                 commands.append("npm run lint")
 
     if (project_path / "tsconfig.json").exists() and not commands:
-        commands.append("npx tsc --noEmit")
+        commands.append("npx --no-install tsc --noEmit")
     return commands or ["echo 'No verification commands detected'"]

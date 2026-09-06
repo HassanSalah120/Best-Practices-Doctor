@@ -84,6 +84,11 @@ def test_missing_model_observer_registration_cases(tmp_path: Path) -> None:
     _write(registered, "app/Providers/AppServiceProvider.php", "<?php Order::observe(OrderObserver::class);")
     assert rule.analyze(_facts(registered)) == []
 
+    modular = tmp_path / "observer_modular"
+    _write(modular, "modules/orders/Lifecycle/OrderObserver.php", "<?php class OrderObserver { public function created($order) {} }")
+    _write(modular, "modules/orders/Order.php", "<?php #[ObservedBy([OrderObserver::class])] class Order {}")
+    assert rule.analyze(_facts(modular)) == []
+
     none = tmp_path / "observer_none"
     none.mkdir()
     assert rule.analyze(_facts(none)) == []
@@ -111,9 +116,14 @@ def test_api_response_inconsistent_shape_cases() -> None:
     assert rule.analyze_ast("app/Http/Controllers/UserController.php", safe, facts) == []
     assert rule.analyze_ast("app/Http/Controllers/UserController.php", "<?php class C { function a(){return response()->json($x);} }", facts) == []
 
+    relocated = "<?php class UserEndpoint extends Controller { function a(){return response()->json(['data'=>$users]);} function b(){return response()->json($users);} }"
+    assert len(rule.analyze_ast("modules/Accounts/Http/UserEndpoint.php", relocated, facts)) == 1
+
 
 def test_no_pagination_on_relationship_cases() -> None:
-    rule = NoPaginationOnRelationshipRule()
+    rule = NoPaginationOnRelationshipRule(
+        RuleConfig(thresholds={"review_unbounded_relationships": True}),
+    )
     facts = Facts(project_path=".")
     invalid = "<?php class Post { public function comments(){ return $this->hasMany(Comment::class); } public function loadAll($post){ return $post->comments()->get(); } }"
     assert len(rule.analyze_ast("app/Models/Post.php", invalid, facts)) == 1
@@ -142,6 +152,10 @@ def test_catch_too_broad_cases() -> None:
     safe_log = "<?php try { run(); } catch (\\Throwable $e) { report($e); return false; }"
     assert rule.analyze_regex("app/Service.php", safe_log, facts) == []
     assert rule.analyze_regex("app/Service.php", "<?php try { run(); } catch (\\Throwable $e) { throw $e; }", facts) == []
+    global_handler = "<?php class FailureBoundary extends ExceptionHandler { function render($request, Throwable $e) { try { run(); } catch (Throwable $e) { return response('error'); } } }"
+    assert rule.analyze_regex("modules/Foundation/FailureBoundary.php", global_handler, facts) == []
+    middleware = "<?php class ApiFallbackMiddleware { function handle($request, Closure $next) { try { return $next($request); } catch (Throwable $e) { return response('error'); } } }"
+    assert len(rule.analyze_regex("modules/Http/ApiFallbackMiddleware.php", middleware, facts)) == 1
 
 
 def test_console_log_in_production_code_cases() -> None:

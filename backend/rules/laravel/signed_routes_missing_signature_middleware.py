@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import re
 
+from core.semantic_tokens import contains_concept
 from rules.base import Rule
 from schemas.facts import Facts
 from schemas.finding import Category, Finding, Severity
@@ -73,24 +74,27 @@ class SignedRoutesMissingSignatureMiddlewareRule(Rule):
                     str(route.name or "").lower(),
                 ],
             )
-            if not any(tok in descriptor for tok in self._SIGNED_TOKENS):
+            if not contains_concept(descriptor, self._SIGNED_TOKENS):
                 continue
 
             # Skip notice/info pages that don't need signature (e.g., verify-email notice)
-            if any(tok in descriptor for tok in self._NOTICE_TOKENS):
+            if contains_concept(descriptor, self._NOTICE_TOKENS):
                 continue
 
             mw_text = " ".join(str(x).lower() for x in (route.middleware or []))
-            if "signed" in mw_text:
+            from rules.laravel._route_helpers import middleware_bases
+
+            middleware = middleware_bases(route.middleware or [])
+            if "signed" in middleware:
                 continue
-            if self._is_internal_auth_route(descriptor, mw_text):
+            if self._is_internal_auth_route(descriptor, middleware):
                 continue
             signal_count, signal_evidence = self._intent_signals(route, descriptor)
             if signal_count < min_signal_count:
                 continue
 
             confidence = min(0.95, 0.55 + (0.11 * signal_count))
-            if "auth" in mw_text or "verified" in mw_text:
+            if middleware & {"auth", "verified", "sanctum", "passport"}:
                 confidence = max(0.5, confidence - 0.12)
             if confidence < min_confidence:
                 continue
@@ -127,31 +131,31 @@ class SignedRoutesMissingSignatureMiddlewareRule(Rule):
             )
         return findings
 
-    def _is_internal_auth_route(self, descriptor: str, middleware_text: str) -> bool:
-        if any(tok in descriptor for tok in self._PUBLIC_LINK_TOKENS):
+    def _is_internal_auth_route(self, descriptor: str, middleware: set[str]) -> bool:
+        if contains_concept(descriptor, self._PUBLIC_LINK_TOKENS):
             return False
-        if "signed" in middleware_text:
+        if "signed" in middleware:
             return False
-        if "auth" in middleware_text or "verified" in middleware_text:
+        if middleware & {"auth", "verified", "sanctum", "passport"}:
             return True
-        return any(tok in descriptor for tok in self._INTERNAL_AUTH_TOKENS)
+        return contains_concept(descriptor, self._INTERNAL_AUTH_TOKENS)
 
     def _intent_signals(self, route, descriptor: str) -> tuple[int, list[str]]:
         signals: list[str] = []
         route_name = str(getattr(route, "name", "") or "").lower()
         uri = str(getattr(route, "uri", "") or "").lower()
 
-        if any(tok in descriptor for tok in self._PUBLIC_LINK_TOKENS):
+        if contains_concept(descriptor, self._PUBLIC_LINK_TOKENS):
             signals.append("public_link_token=true")
-        if "invitation" in descriptor or "invite" in descriptor:
+        if contains_concept(descriptor, ("invitation", "invite")):
             signals.append("invitation_token=true")
-        if "verify" in descriptor and "email/verify" not in uri:
+        if contains_concept(descriptor, ("verify",)) and "email/verify" not in uri:
             signals.append("verify_token=true")
-        if route_name and any(tok in route_name for tok in self._SIGNED_TOKENS):
+        if route_name and contains_concept(route_name, self._SIGNED_TOKENS):
             signals.append("route_name_hint=true")
 
         params = [str(m.groupdict().get("name") or "").lower() for m in self._ROUTE_PARAM_RE.finditer(uri)]
-        if any(any(hint in param for hint in self._ROUTE_PARAM_HINTS) for param in params):
+        if any(contains_concept(param, self._ROUTE_PARAM_HINTS) for param in params):
             signals.append("route_param_hint=true")
 
         unique = list(dict.fromkeys(signals))

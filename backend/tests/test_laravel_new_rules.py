@@ -41,13 +41,49 @@ def test_cache_stampede_risk_valid_invalid_fp_guard():
 
 def test_synchronous_mail_in_request_valid_invalid_fp_guard():
     rule = SynchronousMailInRequestRule()
-    valid = "<?php\nMail::to($user)->queue(new WelcomeMail($user));"
-    invalid = "<?php\nMail::to($user)->send(new WelcomeMail($user));"
+    valid = "<?php\nclass UserController extends Controller { public function store() { Mail::to($user)->queue(new WelcomeMail($user)); } }"
+    invalid = "<?php\nclass UserController extends Controller { public function store() { Mail::to($user)->send(new WelcomeMail($user)); } }"
     fp_guard = "<?php\nMail::to($user)->send(new WelcomeMail($user));"
 
-    assert rule.analyze_regex("app/Http/Controllers/UserController.php", valid, _facts()) == []
-    assert len(rule.analyze_regex("app/Http/Controllers/UserController.php", invalid, _facts())) == 1
+    relocated = "modules/Accounts/Delivery/UserController.php"
+    assert rule.analyze_regex(relocated, valid, _facts()) == []
+    assert len(rule.analyze_regex(relocated, invalid, _facts())) == 1
     assert rule.analyze_regex("database/seeders/UserSeeder.php", fp_guard, _facts()) == []
+
+
+def test_synchronous_mail_does_not_treat_unrelated_send_methods_as_mail():
+    rule = SynchronousMailInRequestRule()
+    content = """
+<?php
+class WebhookController extends Controller
+{
+    public function store(): void
+    {
+        $transport->send(new WebhookRequest());
+    }
+}
+"""
+
+    assert rule.analyze_regex("modules/Webhooks/WebhookController.php", content, _facts()) == []
+
+
+def test_synchronous_mail_resolves_facade_alias():
+    rule = SynchronousMailInRequestRule()
+    content = """
+<?php
+use Illuminate\\Support\\Facades\\Mail as Mailer;
+class WelcomeController extends Controller
+{
+    public function store(): void
+    {
+        Mailer::to($user)->send(new WelcomeMail($user));
+    }
+}
+"""
+
+    findings = rule.analyze_regex("modules/Welcome/WelcomeController.php", content, _facts())
+    assert len(findings) == 1
+    assert "mail_facade_alias=Mailer" in findings[0].evidence_signals
 
 
 def test_service_provider_heavy_boot_valid_invalid_fp_guard():
@@ -78,9 +114,11 @@ def test_missing_health_check_endpoint_valid_invalid_fp_guard():
     invalid = _facts(); invalid.routes = [_route("/dashboard")]
     fp_guard = _facts(); fp_guard.files = ["composer/spatie/laravel-health"]
     api_prefixed = _facts(); api_prefixed.routes = [_route("/api/health")]
+    laravel_default = _facts(); laravel_default.routes = [_route("/up")]
 
     assert rule.analyze(valid) == []
     assert rule.analyze(api_prefixed) == []
+    assert rule.analyze(laravel_default) == []
     assert len(rule.analyze(invalid)) == 1
     assert rule.analyze(fp_guard) == []
 
@@ -135,13 +173,19 @@ def test_missing_circuit_breaker_valid_invalid_fp_guard():
 
 def test_missing_domain_event_valid_invalid_fp_guard():
     rule = MissingDomainEventRule()
-    valid = "<?php\n$order->save(); OrderPlaced::dispatch($order);"
-    invalid = "<?php\n$order->save();"
-    fp_guard = "<?php\nclass OrderTest { public function test_save() { $order->save(); } }"
+    facts = _facts()
+    facts.models = [_model("Order")]
+    facts.events = [
+        ClassInfo(name=name, fqcn=f"Domain\\Events\\{name}", file_path=f"domain/Events/{name}.php", file_hash="fixture")
+        for name in ("OrderPlaced", "OrderPaid", "OrderCancelled")
+    ]
+    valid = "<?php\nclass CheckoutService { public function completeOrder() { $order->save(); OrderPlaced::dispatch($order); } }"
+    invalid = "<?php\nclass CheckoutService { public function completeOrder() { $order->save(); } }"
+    fp_guard = "<?php\nclass OrderTest { public function completeOrder() { $order->save(); } }"
 
-    assert rule.analyze_regex("app/Services/CheckoutService.php", valid, _facts()) == []
-    assert len(rule.analyze_regex("app/Services/CheckoutService.php", invalid, _facts())) == 1
-    assert rule.analyze_regex("tests/Feature/OrderTest.php", fp_guard, _facts()) == []
+    assert rule.analyze_regex("modules/Checkout/CheckoutService.php", valid, facts) == []
+    assert len(rule.analyze_regex("modules/Checkout/CheckoutService.php", invalid, facts)) == 1
+    assert rule.analyze_regex("tests/Feature/OrderTest.php", fp_guard, facts) == []
 
 
 def test_chunk_missing_for_large_datasets_valid_invalid_fp_guard():

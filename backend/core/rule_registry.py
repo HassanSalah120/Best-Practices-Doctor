@@ -5,26 +5,11 @@ Rule class registry, discovery, aliases, and validation.
 Extracted from rule_engine.py for modularity.
 """
 
-import contextlib
 import logging
-import os
 import pkgutil
-import re
-from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
-from datetime import date
 from importlib import import_module
-from pathlib import Path
 
-from core.context_profiles import (
-    ContextProfileMatrix,
-    ContextSignalState,
-    EffectiveContext,
-    load_react_context_matrix,
-)
-from core.path_utils import normalize_rel_path
-from core.ruleset import RuleConfig, Ruleset
 from rules.base import Rule, RuleResult
 from rules.devops import (
     AppDebugNotFalseInProductionRule,
@@ -41,7 +26,6 @@ from rules.devops import (
 from rules.laravel import (
     ActionClassNamingConsistencyRule,
     ActionClassSuggestionRule,
-    ApiDebugTraceLeakRule,
     ApiEndpointMissingIdempotencyKeyRule,
     ApiResourceUsageRule,
     ApiResponseInconsistentShapeRule,
@@ -75,7 +59,6 @@ from rules.laravel import (
     CustomExceptionSuggestionRule,
     DateFormatMissingCastRule,
     DebugExposureRiskRule,
-    DebugModeExposureRule,
     DestructiveMigrationWithoutSafetyGuardRule,
     DtoSuggestionRule,
     DuplicateRouteDefinitionRule,
@@ -138,7 +121,6 @@ from rules.laravel import (
     MissingNullGuardAfterRelationLoadRule,
     MissingPaginationRule,
     MissingRateLimitingRule,
-    MissingThrottleOnAuthApiRoutesRule,
     ModelCrossModelQueryRule,
     ModelHiddenSensitiveAttributesMissingRule,
     NegativeStockNotGuardedRule,
@@ -168,7 +150,6 @@ from rules.laravel import (
     SensitiveDataLoggingRule,
     SensitiveModelAppendsRiskRule,
     SensitiveResponseCacheControlMissingRule,
-    SensitiveRouteRateLimitMissingRule,
     SensitiveRoutesMissingVerifiedMiddlewareRule,
     ServiceExtractionRule,
     ServiceProviderHeavyBootRule,
@@ -176,7 +157,6 @@ from rules.laravel import (
     SignedRoutesMissingSignatureMiddlewareRule,
     SsrfRiskHttpClientRule,
     SynchronousMailInRequestRule,
-    SqlInjectionRiskRule as LaravelSqlInjectionRiskRule,
     TenantAccessMiddlewareMissingRule,
     TenantScopeEnforcementRule,
     TestNoDatabaseTraitRule,
@@ -185,9 +165,7 @@ from rules.laravel import (
     UnsafeCspPolicyRule,
     UnsafeFileUploadRule,
     UnsafeRedirectRule,
-    UnsafeExternalRedirectRule,
     UnusedServiceClassRule,
-    UnvalidatedLoginRedirectRule,
     UploadMimeExtensionMismatchRule,
     UploadSizeLimitMissingRule,
     UrlValidationProtocolBypassRule,
@@ -203,7 +181,6 @@ from rules.laravel import (
     PhiEncryptionMissingRule,
     ObsoleteXXssHeaderRule,
     ControllerInheritanceInconsistencyRule,
-    CompositeIndexOnTenantModelsRule,
     TenantGlobalScopeMissingRule,
 )
 from rules.php import (
@@ -390,9 +367,7 @@ from rules.react import (
     WindowAnyTypingRule,
     ViteChunkConfigMissingRule,
 )
-from schemas.facts import Facts
-from schemas.finding import Category, Finding, FindingClassification, Severity
-from schemas.metrics import MethodMetrics
+from schemas.finding import Category, Finding, Severity
 
 logger = logging.getLogger(__name__)
 
@@ -966,5 +941,3 @@ for _rule_id in UNACCOUNTED_DISCOVERED_RULE_IDS:
         "Rule discovery found non-runtime rule id '%s' without explicit wrapper mapping",
         _rule_id,
     )
-
-

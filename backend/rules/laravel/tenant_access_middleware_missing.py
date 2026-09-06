@@ -13,6 +13,7 @@ from core.project_recommendations import (
     project_aware_guidance,
     recommendation_context_tags,
 )
+from core.semantic_tokens import contains_concept, matched_concepts
 from rules.base import Rule
 from schemas.facts import Facts
 from schemas.finding import Category, Finding, Severity
@@ -54,6 +55,9 @@ class TenantAccessMiddlewareMissingRule(Rule):
         "can:",
         "permission:",
         "role:",
+        "admin",
+        "superadmin",
+        "super-admin",
     )
     _AUTH_TOKENS = ("auth", "sanctum", "passport", "verified")
     _PUBLIC_ROUTE_TOKENS = ("login", "logout", "register", "password", "reset", "forgot", "webhook", "health", "status")
@@ -106,13 +110,18 @@ class TenantAccessMiddlewareMissingRule(Rule):
                 continue
             if project_signal_score < min_signals and route_score < 2:
                 continue
-            if any(tok in descriptor for tok in self._PUBLIC_ROUTE_TOKENS):
+            if contains_concept(descriptor, self._PUBLIC_ROUTE_TOKENS):
                 continue
 
             mw_text = " ".join(str(x).lower() for x in (route.middleware or []))
-            if not any(tok in mw_text for tok in self._AUTH_TOKENS):
+            from rules.laravel._route_helpers import middleware_bases
+
+            bases = middleware_bases(route.middleware or [])
+            if not (bases & set(self._AUTH_TOKENS)):
                 continue
-            if any(tok in mw_text for tok in self._ACCESS_TOKENS):
+            if bases & {"can", "permission", "role", "admin", "superadmin", "super-admin"}:
+                continue
+            if contains_concept(route.middleware or [], ("clinic_access", "tenant_access", "workspace_access", "organization_access", "account_access")):
                 continue
 
             confidence = min(0.9, 0.68 + (0.05 * min(route_strong_hits, 3)) + (0.02 if "verified" in mw_text else 0.0))
@@ -185,7 +194,6 @@ class TenantAccessMiddlewareMissingRule(Rule):
         return score, strong_hits
 
     def _tenant_marker_score(self, text: str) -> tuple[int, int]:
-        low = str(text or "").lower().replace("\\", "/")
-        strong = sum(1 for marker in self._STRONG_TENANT_MARKERS if marker in low)
-        weak = sum(1 for marker in self._WEAK_TENANT_MARKERS if marker in low)
+        strong = len(matched_concepts(text, self._STRONG_TENANT_MARKERS))
+        weak = len(matched_concepts(text, self._WEAK_TENANT_MARKERS))
         return (strong * 2) + weak, strong

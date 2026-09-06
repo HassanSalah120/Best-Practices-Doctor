@@ -42,23 +42,23 @@ def _parse_param_type(raw: str) -> str | None:
     if not raw:
         return None
 
-    s = str(raw).strip()
-    s = re.sub(r"^\s*(?:public|protected|private)\s+", "", s)
-    s = re.sub(r"^\s*readonly\s+", "", s)
-
-    # Extract first token (type) and variable name token.
-    m = re.match(r"^(?P<type>[^\s$]+)\s+(?P<var>\$\w+)\b", s)
-    if not m:
+    s = re.sub(r"#\[[^\]]*\]\s*", "", str(raw).strip())
+    s = re.sub(r"^(?:(?:public|protected|private|readonly)\s+)+", "", s)
+    variable = re.search(r"\$\w+\b", s)
+    if not variable:
         return None
-
-    t = (m.group("type") or "").strip()
+    t = re.sub(r"\s*([|&])\s*", r"\1", s[: variable.start()].strip())
     if not t:
         return None
 
     # Union/nullable normalization.
     t = t.lstrip("?")
-    if "|" in t:
-        parts = [p for p in t.split("|") if p and p.lower() != "null"]
+    if "|" in t or "&" in t:
+        parts = [
+            part.strip("()")
+            for part in re.split(r"[|&]", t)
+            if part.strip("()").lower() != "null"
+        ]
         if not parts:
             return None
         t = parts[0].lstrip("?")
@@ -117,6 +117,39 @@ def build_call_graph_index(facts: Facts) -> CallGraphIndex:
         if m.class_fqcn:
             idx.methods_by_class.setdefault(m.class_fqcn, []).append(m)
 
+    imports_by_file: dict[str, dict[str, str]] = {}
+    for imported in getattr(facts, "use_imports", []) or []:
+        if str(getattr(imported, "import_type", "class") or "class") != "class":
+            continue
+        fqcn = str(getattr(imported, "fqcn", "") or "").strip().lstrip("\\")
+        file_path = str(getattr(imported, "file_path", "") or "")
+        if not fqcn or not file_path:
+            continue
+        alias = str(getattr(imported, "alias", "") or _base_name(fqcn)).lower()
+        imports_by_file.setdefault(file_path, {})[alias] = fqcn
+
+    known_by_basename: dict[str, set[str]] = {}
+    for fqcn in idx.classes_by_fqcn:
+        known_by_basename.setdefault(_base_name(fqcn).lower(), set()).add(fqcn)
+    namespaces_by_file = dict(getattr(facts, "php_namespaces", {}) or {})
+
+    def _resolve_reference(raw: str, file_path: str) -> str:
+        value = str(raw or "").strip().lstrip("\\")
+        if not value:
+            return ""
+        first, separator, remainder = value.partition("\\")
+        imported = imports_by_file.get(file_path, {}).get(first.lower())
+        if imported:
+            return imported + (f"\\{remainder}" if separator else "")
+        if value in idx.classes_by_fqcn:
+            return value
+        namespace = str(namespaces_by_file.get(file_path, "") or "").strip("\\")
+        namespaced = f"{namespace}\\{value}" if namespace else ""
+        if namespaced in idx.classes_by_fqcn:
+            return namespaced
+        candidates = known_by_basename.get(_base_name(value).lower(), set())
+        return next(iter(candidates)) if len(candidates) == 1 else value
+
     # 2) References from methods
     for m in facts.methods:
         cls = m.class_fqcn
@@ -126,16 +159,18 @@ def build_call_graph_index(facts: Facts) -> CallGraphIndex:
             t = _parse_param_type(p)
             if not t:
                 continue
-            idx.referenced_class_fqcns.add(t)
-            idx.referenced_class_basenames.add(_base_name(t))
+            resolved = _resolve_reference(t, m.file_path)
+            idx.referenced_class_fqcns.add(resolved)
+            idx.referenced_class_basenames.add(_base_name(resolved))
 
         # Instantiations
         for inst in m.instantiations or []:
             s = str(inst).strip().lstrip("\\")
             if not s:
                 continue
-            idx.referenced_class_fqcns.add(s)
-            idx.referenced_class_basenames.add(_base_name(s))
+            resolved = _resolve_reference(s, m.file_path)
+            idx.referenced_class_fqcns.add(resolved)
+            idx.referenced_class_basenames.add(_base_name(resolved))
 
         # Calls
         for cs in m.call_sites or []:
@@ -152,8 +187,9 @@ def build_call_graph_index(facts: Facts) -> CallGraphIndex:
             if cm:
                 c_name = (cm.group("class") or "").strip().lstrip("\\")
                 if c_name:
-                    idx.referenced_class_fqcns.add(c_name)
-                    idx.referenced_class_basenames.add(_base_name(c_name))
+                    resolved = _resolve_reference(c_name, m.file_path)
+                    idx.referenced_class_fqcns.add(resolved)
+                    idx.referenced_class_basenames.add(_base_name(resolved))
 
             # Also collect class references embedded within expressions, e.g. `app(Foo::class)`.
             for rm in _SCOPED_CLASS_REF.finditer(call):
@@ -162,8 +198,9 @@ def build_call_graph_index(facts: Facts) -> CallGraphIndex:
                     continue
                 if c_name.lower() in {"self", "static", "parent"}:
                     continue
-                idx.referenced_class_fqcns.add(c_name)
-                idx.referenced_class_basenames.add(_base_name(c_name))
+                resolved = _resolve_reference(c_name, m.file_path)
+                idx.referenced_class_fqcns.add(resolved)
+                idx.referenced_class_basenames.add(_base_name(resolved))
 
     # 2.1) References from class-constant access expressions (global)
     # This matters for Laravel container binding maps that live in class constants/properties.
@@ -175,8 +212,9 @@ def build_call_graph_index(facts: Facts) -> CallGraphIndex:
                 continue
             if c_name.lower() in {"self", "static", "parent"}:
                 continue
-            idx.referenced_class_fqcns.add(c_name)
-            idx.referenced_class_basenames.add(_base_name(c_name))
+            resolved = _resolve_reference(c_name, str(getattr(ref, "file_path", "") or ""))
+            idx.referenced_class_fqcns.add(resolved)
+            idx.referenced_class_basenames.add(_base_name(resolved))
 
     # 3) Route targets (controller -> action)
     for r in facts.routes:
@@ -185,9 +223,10 @@ def build_call_graph_index(facts: Facts) -> CallGraphIndex:
         if not controller or not action:
             continue
         controller = controller.lstrip("\\")
-        idx.route_targets.setdefault(controller, set()).add(action)
-        idx.referenced_class_fqcns.add(controller)
-        idx.referenced_class_basenames.add(_base_name(controller))
+        resolved_controller = _resolve_reference(controller, str(getattr(r, "file_path", "") or ""))
+        idx.route_targets.setdefault(resolved_controller, set()).add(action)
+        idx.referenced_class_fqcns.add(resolved_controller)
+        idx.referenced_class_basenames.add(_base_name(resolved_controller))
 
     return idx
 

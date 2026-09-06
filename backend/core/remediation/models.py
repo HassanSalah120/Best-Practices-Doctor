@@ -32,6 +32,16 @@ class TaskState(StrEnum):
     SKIPPED = "skipped"
 
 
+class FindingDisposition(StrEnum):
+    PENDING = "pending"
+    FIXED = "fixed"
+    CONFIRMED_FALSE_POSITIVE = "confirmed_false_positive"
+    INTENTIONAL_DEVIATION = "intentional_deviation"
+    DEFERRED_WITH_TICKET = "deferred_with_ticket"
+    BLOCKED = "blocked"
+    STALE_NOT_REPRODUCED = "stale_or_not_reproduced"
+
+
 class RemediationFindingRef(StrictModel):
     fingerprint: str
     rule_id: str
@@ -43,6 +53,21 @@ class RemediationFindingRef(StrictModel):
     fix_suggestion: str
     false_positive_notes: str
     related_rules: list[str] = Field(default_factory=list)
+
+
+class FindingDispositionRecord(StrictModel):
+    fingerprint: str
+    status: FindingDisposition = FindingDisposition.PENDING
+    evidence: str = ""
+    ticket: str = ""
+    decided_at: datetime | None = None
+
+
+class TaskEvidence(StrictModel):
+    agent_notes: str = ""
+    files_changed: list[str] = Field(default_factory=list)
+    strategy_applied: str = ""
+    recorded_at: datetime
 
 
 class FixRanking(StrictModel):
@@ -65,6 +90,8 @@ class RemediationTask(StrictModel):
     chosen_strategy: FixStrategy
     risk_notes: list[str] = Field(default_factory=list)
     verification_commands: list[str] = Field(default_factory=list)
+    verification_passed: bool = False
+    evidence: list[TaskEvidence] = Field(default_factory=list)
     agent_brief: str
     created_at: datetime
     updated_at: datetime
@@ -80,6 +107,10 @@ class VerificationResult(StrictModel):
     stderr_truncated: str
     timed_out: bool
     command_not_found: bool
+    policy_allowed: bool = True
+    policy_reason: str = ""
+    task_ids: list[str] = Field(default_factory=list)
+    scope_files: list[str] = Field(default_factory=list)
 
 
 class RescanComparison(StrictModel):
@@ -90,6 +121,10 @@ class RescanComparison(StrictModel):
     new_fingerprints: list[str]
     score_delta: dict[str, float]
     severity_deltas: dict[str, int]
+    relocated_fingerprints: dict[str, str] = Field(default_factory=dict)
+    blocking_new_fingerprints: list[str] = Field(default_factory=list)
+    gate_passed: bool = False
+    gate_reason: str = ""
 
 
 class RemediationRun(StrictModel):
@@ -100,8 +135,10 @@ class RemediationRun(StrictModel):
     status: str
     selected_fingerprints: list[str]
     tasks: list[RemediationTask]
+    dispositions: dict[str, FindingDispositionRecord] = Field(default_factory=dict)
     verification_results: list[VerificationResult] = Field(default_factory=list)
     rescan_comparison: RescanComparison | None = None
+    completion_checks: dict[str, bool] = Field(default_factory=dict)
     warnings: list[str] = Field(default_factory=list)
     created_at: datetime
     updated_at: datetime

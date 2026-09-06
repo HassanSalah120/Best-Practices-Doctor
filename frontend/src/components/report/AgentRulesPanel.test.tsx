@@ -7,12 +7,14 @@ import type { AgentRulesPreview } from "@/types/api";
 const getAgentRulesMock = vi.fn();
 const writeAgentRulesMock = vi.fn();
 const downloadAgentRulesZipMock = vi.fn();
+const acceptAgentRulesBaselineMock = vi.fn();
 
 vi.mock("@/lib/api", () => ({
   ApiClient: {
     getAgentRules: (...args: unknown[]) => getAgentRulesMock(...args),
     writeAgentRules: (...args: unknown[]) => writeAgentRulesMock(...args),
     downloadAgentRulesZip: (...args: unknown[]) => downloadAgentRulesZipMock(...args),
+    acceptAgentRulesBaseline: (...args: unknown[]) => acceptAgentRulesBaselineMock(...args),
   },
 }));
 
@@ -65,6 +67,14 @@ describe("AgentRulesPanel", () => {
     getAgentRulesMock.mockResolvedValue(preview);
     writeAgentRulesMock.mockResolvedValue(preview);
     downloadAgentRulesZipMock.mockResolvedValue(undefined);
+    acceptAgentRulesBaselineMock.mockResolvedValue({
+      accepted: true,
+      scan_id: "scan_1",
+      profile: "balanced",
+      finding_count: 1,
+      path: "G:/Example/.bpdoctor/accepted-baseline.json",
+      report_hash: "hash",
+    });
 
     Object.defineProperty(URL, "createObjectURL", {
       configurable: true,
@@ -124,6 +134,31 @@ describe("AgentRulesPanel", () => {
 
     await waitFor(() => {
       expect(downloadAgentRulesZipMock).toHaveBeenCalledWith("scan_1");
+    });
+  });
+
+  it("requires explicit confirmation before accepting the guard baseline", async () => {
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    getAgentRulesMock
+      .mockResolvedValueOnce(preview)
+      .mockResolvedValueOnce({
+        ...preview,
+        accepted_baseline: {
+          exists: true,
+          matches_current_scan: true,
+          finding_count: 1,
+          profile: "balanced",
+          path: "G:/Example/.bpdoctor/accepted-baseline.json",
+        },
+      });
+    render(<AgentRulesPanel jobId="scan_1" />);
+
+    fireEvent.click(await screen.findByRole("button", { name: /Accept current scan as baseline/i }));
+
+    await waitFor(() => {
+      expect(window.confirm).toHaveBeenCalled();
+      expect(acceptAgentRulesBaselineMock).toHaveBeenCalledWith("scan_1");
+      expect(screen.getByRole("button", { name: /Baseline accepted/i })).toBeDisabled();
     });
   });
 });

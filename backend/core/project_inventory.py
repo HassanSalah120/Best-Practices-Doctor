@@ -7,6 +7,7 @@ from pathlib import Path
 
 from core.path_utils import normalize_rel_path
 
+DEFAULT_MAX_FILES = 200_000
 
 DEFAULT_SKIPPED_DIR_NAMES = frozenset(
     {
@@ -39,7 +40,7 @@ def discover_project_files(
     project_root: str | Path,
     *,
     skipped_dir_names: set[str] | frozenset[str] = DEFAULT_SKIPPED_DIR_NAMES,
-    max_files: int = 200_000,
+    max_files: int = DEFAULT_MAX_FILES,
 ) -> list[str]:
     """Return a sorted relative-path inventory using one pruned filesystem walk.
 

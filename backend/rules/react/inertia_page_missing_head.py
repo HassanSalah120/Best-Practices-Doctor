@@ -9,7 +9,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from core.semantic_roles import is_react_page_source
+from core.semantic_roles import is_explicit_inertia_page_source, is_react_page_source
 from rules.base import Rule
 from schemas.facts import Facts
 from schemas.finding import Category, Finding, Severity
@@ -145,8 +145,14 @@ class InertiaPageMissingHeadRule(Rule):
         facts: Facts,
         metrics: dict[str, MethodMetrics] | None = None,
     ) -> list[Finding]:
-        norm = (file_path or "").replace("\\", "/")
-        if not is_react_page_source(file_path, content, facts):
+        explicit_pages_exist = any(
+            is_explicit_inertia_page_source(path, facts)
+            for path in (getattr(facts, "files", []) or [])
+            if str(path or "").lower().endswith((".js", ".jsx", ".ts", ".tsx"))
+        )
+        if explicit_pages_exist and not is_explicit_inertia_page_source(file_path, facts):
+            return []
+        if not explicit_pages_exist and not is_react_page_source(file_path, content, facts):
             return []
         if self._is_likely_page_partial(file_path, facts):
             return []
@@ -181,10 +187,7 @@ class InertiaPageMissingHeadRule(Rule):
                 context=f"file:{file_path}",
                 file=file_path,
                 line_start=1,
-                description=(
-                    "Detected an Inertia page component under `resources/js/Pages` that does not render"
-                    " `Head` from `@inertiajs/react`."
-                ),
+                description="An Inertia-rendered page component has no local or project-wrapper title-management signal.",
                 why_it_matters=(
                     "Page-level titles and metadata are usually managed through Inertia's `Head` component."
                     " Omitting it makes page UX and SEO metadata inconsistent."
@@ -194,8 +197,8 @@ class InertiaPageMissingHeadRule(Rule):
                     " `<Head title=\"Dashboard\" />`."
                 ),
                 tags=["react", "inertia", "head", "seo"],
-                confidence=0.84,
-                evidence_signals=[f"file={file_path}", "head_component_missing=true"],
+                confidence=0.90 if explicit_pages_exist else 0.74,
+                evidence_signals=[f"file={file_path}", f"explicit_inertia_render={int(explicit_pages_exist)}", "head_component_missing=true"],
             ),
         ]
 

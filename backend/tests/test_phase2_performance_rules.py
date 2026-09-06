@@ -14,7 +14,7 @@ from rules.react.missing_usecallback_for_event_handlers import (
     MissingUseCallbackForEventHandlersRule,
 )
 from rules.react.missing_usememo_for_expensive_calc import MissingUseMemoForExpensiveCalcRule
-from schemas.facts import Facts, MethodInfo, QueryUsage, RouteInfo
+from schemas.facts import ClassInfo, Facts, MethodInfo, QueryUsage, RouteInfo
 
 # ============== Missing Pagination Tests ==============
 
@@ -164,6 +164,87 @@ def test_missing_pagination_with_get():
     findings = rule.analyze(facts)
 
     assert len(findings) == 1
+
+
+def test_missing_pagination_matches_route_to_controller_fact_after_file_rename():
+    facts = Facts(project_path=".")
+    controller = ClassInfo(
+        name="PatientController",
+        fqcn="Domain\\Patients\\Http\\PatientController",
+        file_path="modules/Patients/Http/PatientEndpoint.php",
+        file_hash="controller",
+    )
+    facts.classes.append(controller)
+    facts.controllers.append(controller)
+    facts.routes.append(
+        RouteInfo(
+            method="GET",
+            uri="v2/patients",
+            controller="Domain\\Patients\\Http\\PatientController",
+            action="index",
+            middleware=["api"],
+            file_path="config/http/endpoints.php",
+            line_number=7,
+        ),
+    )
+    facts.queries.append(
+        QueryUsage(
+            model="Patient",
+            method_chain="query->get()",
+            query_type="select",
+            file_path="modules/Patients/Http/PatientEndpoint.php",
+            line_number=15,
+            method_name="index",
+        ),
+    )
+
+    findings = MissingPaginationRule(RuleConfig()).analyze(facts)
+
+    assert len(findings) == 1
+    assert "api_context=api_route_controller_match" in findings[0].evidence_signals
+
+
+def test_missing_pagination_disambiguates_same_named_api_and_web_controllers():
+    facts = Facts(project_path=".")
+    api_file = "modules/Api/UserController.php"
+    web_file = "modules/Web/UserController.php"
+    api_controller = ClassInfo(
+        name="UserController",
+        fqcn="Modules\\Api\\UserController",
+        file_path=api_file,
+        file_hash="api",
+    )
+    web_controller = ClassInfo(
+        name="UserController",
+        fqcn="Modules\\Web\\UserController",
+        file_path=web_file,
+        file_hash="web",
+    )
+    facts.classes.extend([api_controller, web_controller])
+    facts.controllers.extend([api_controller, web_controller])
+    facts.routes.append(
+        RouteInfo(
+            method="GET",
+            uri="/api/users",
+            controller="Modules\\Api\\UserController",
+            action="index",
+            middleware=["api"],
+            file_path="modules/Api/routes.php",
+            line_number=3,
+        ),
+    )
+    facts.queries.append(
+        QueryUsage(
+            model="User",
+            method_chain="query->get()",
+            query_type="select",
+            file_path=web_file,
+            line_number=12,
+            method_name="index",
+        ),
+    )
+
+    assert MissingPaginationRule(RuleConfig()).analyze(facts) == []
 
 
 def test_pagination_present_safe():

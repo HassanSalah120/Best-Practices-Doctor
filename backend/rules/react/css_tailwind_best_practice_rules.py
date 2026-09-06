@@ -90,8 +90,8 @@ def _is_brand_arbitrary_exception(token: str) -> bool:
 
 class CssFontSizePxRule(Rule):
     id = "css-font-size-px"
-    name = "CSS Font Size Uses px"
-    description = "Detects font-size declared in px instead of rem"
+    name = "CSS Relative Typography Unit Convention"
+    description = "Enforces relative font units only when explicitly enabled as a design-system convention"
     category = Category.REACT_BEST_PRACTICE
     default_severity = Severity.MEDIUM
     default_classification = FindingClassification.ADVISORY
@@ -108,7 +108,7 @@ class CssFontSizePxRule(Rule):
     applies_to = ['react-component']
     references = []
     related_rules = []
-    false_positive_notes = ''
+    false_positive_notes = 'Pixel font sizes are not inherently inaccessible in modern browsers; this rule is opt-in through enforce_relative_typography_units.'
     detection_type = 'regex'
     analysis_cost = 'low'
     auto_fixable = False
@@ -125,6 +125,8 @@ class CssFontSizePxRule(Rule):
         metrics: dict[str, MethodMetrics] | None = None,
     ) -> list[Finding]:
         findings: list[Finding] = []
+        if not bool(self.get_threshold("enforce_relative_typography_units", False)):
+            return findings
         min_px = float(self.get_threshold("min_px", 12))
         max_findings = max(1, int(self.get_threshold("max_findings_per_file", 3)))
 
@@ -168,8 +170,8 @@ class CssFontSizePxRule(Rule):
 
 class CssSpacingPxRule(Rule):
     id = "css-spacing-px"
-    name = "CSS Spacing Uses px"
-    description = "Detects margin/padding/gap spacing declared in px instead of rem scale"
+    name = "CSS Spacing Scale Convention"
+    description = "Enforces relative spacing units only when explicitly enabled as a design-system convention"
     category = Category.REACT_BEST_PRACTICE
     default_severity = Severity.MEDIUM
     default_classification = FindingClassification.ADVISORY
@@ -189,7 +191,7 @@ class CssSpacingPxRule(Rule):
     applies_to = ['react-component']
     references = []
     related_rules = []
-    false_positive_notes = ''
+    false_positive_notes = 'Pixel spacing can be intentional; this rule is opt-in through enforce_spacing_scale.'
     detection_type = 'regex'
     analysis_cost = 'low'
     auto_fixable = False
@@ -206,6 +208,8 @@ class CssSpacingPxRule(Rule):
         metrics: dict[str, MethodMetrics] | None = None,
     ) -> list[Finding]:
         findings: list[Finding] = []
+        if not bool(self.get_threshold("enforce_spacing_scale", False)):
+            return findings
         min_px = float(self.get_threshold("min_px", 8))
         max_findings = max(1, int(self.get_threshold("max_findings_per_file", 4)))
 
@@ -249,8 +253,8 @@ class CssSpacingPxRule(Rule):
 
 class CssFixedLayoutPxRule(Rule):
     id = "css-fixed-layout-px"
-    name = "CSS Fixed Layout px Dimensions"
-    description = "Detects rigid large px width/height values in layout declarations"
+    name = "CSS Fixed Layout Review Convention"
+    description = "Reviews large fixed dimensions only when explicitly enabled for a responsive design system"
     category = Category.REACT_BEST_PRACTICE
     default_severity = Severity.LOW
     default_classification = FindingClassification.ADVISORY
@@ -287,6 +291,8 @@ class CssFixedLayoutPxRule(Rule):
         metrics: dict[str, MethodMetrics] | None = None,
     ) -> list[Finding]:
         findings: list[Finding] = []
+        if not bool(self.get_threshold("review_fixed_pixel_layouts", False)):
+            return findings
         min_px = float(self.get_threshold("min_px", 240))
         max_findings = max(1, int(self.get_threshold("max_findings_per_file", 3)))
 
@@ -403,6 +409,7 @@ class TailwindArbitraryValueOveruseRule(Rule):
                     confidence=0.9,
                     tags=["tailwind", "design-system", "maintainability"],
                     evidence_signals=[f"arbitrary_count={len(arbitrary_tokens)}", f"line={line}"],
+                    metadata={"overlap_group": "tailwind-arbitrary-value", "overlap_scope": f"{file_path}:{line}", "overlap_rank": 50},
                 ),
             )
         return findings
@@ -493,6 +500,7 @@ class TailwindArbitraryTextSizeRule(Rule):
                     confidence=0.9,
                     tags=["tailwind", "typography", "design-system"],
                     evidence_signals=[f"line={line}", f"token_count={len(bad)}"],
+                    metadata={"overlap_group": "tailwind-arbitrary-value", "overlap_scope": f"{file_path}:{line}", "overlap_rank": 90},
                 ),
             )
         return findings
@@ -595,6 +603,7 @@ class TailwindArbitrarySpacingRule(Rule):
                         f"token_count={len(bad)}",
                         *[f"replacement={item}" for item in replacements[:3]],
                     ],
+                    metadata={"overlap_group": "tailwind-arbitrary-value", "overlap_scope": f"{file_path}:{line}", "overlap_rank": 95},
                 ),
             )
         return findings
@@ -690,6 +699,7 @@ class TailwindArbitraryLayoutSizeRule(Rule):
                     confidence=0.88,
                     tags=["tailwind", "layout", "responsive"],
                     evidence_signals=[f"line={line}", f"token_count={len(bad)}"],
+                    metadata={"overlap_group": "tailwind-arbitrary-value", "overlap_scope": f"{file_path}:{line}", "overlap_rank": 85},
                 ),
             )
         return findings
@@ -779,6 +789,7 @@ class TailwindArbitraryRadiusShadowRule(Rule):
                     confidence=0.87,
                     tags=["tailwind", "surface", "design-system"],
                     evidence_signals=[f"line={line}", f"token_count={len(bad)}"],
+                    metadata={"overlap_group": "tailwind-arbitrary-value", "overlap_scope": f"{file_path}:{line}", "overlap_rank": 80},
                 ),
             )
         return findings

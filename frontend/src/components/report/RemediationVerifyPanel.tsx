@@ -44,8 +44,8 @@ export function RemediationVerifyPanel({ run, onRunUpdated }: RemediationVerifyP
         {run.verification_results.map((result) => (
           <details key={`${result.command}-${result.started_at}`} className="rounded-md border border-white/10 bg-slate-950/40 p-2">
             <summary className="cursor-pointer text-xs">
-              <Badge variant="outline" className={result.exit_code === 0 ? "mr-2 border-emerald-400/30 text-emerald-100" : "mr-2 border-red-400/30 text-red-100"}>
-                {result.timed_out ? "timeout" : result.command_not_found ? "missing" : `exit ${result.exit_code ?? "?"}`}
+              <Badge variant="outline" className={result.exit_code === 0 && result.policy_allowed !== false ? "mr-2 border-emerald-400/30 text-emerald-100" : "mr-2 border-red-400/30 text-red-100"}>
+                {result.policy_allowed === false ? "blocked by policy" : result.timed_out ? "timeout" : result.command_not_found ? "missing" : `exit ${result.exit_code ?? "?"}`}
               </Badge>
               <span className="font-mono">{result.command}</span>
             </summary>

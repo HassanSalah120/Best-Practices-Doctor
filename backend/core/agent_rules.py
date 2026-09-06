@@ -5,8 +5,12 @@ from __future__ import annotations
 import fnmatch
 import hashlib
 import json
+import os
 import re
+import shlex
+import shutil
 import subprocess
+import sys
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -42,6 +46,13 @@ TARGETS: tuple[AgentRulesTarget, ...] = (
     AgentRulesTarget(".bpdoctor/agent/SKILL.md", owned=True, kind="canonical"),
     AgentRulesTarget(".bpdoctor/agent/RULE_CATALOG.md", owned=True, kind="catalog"),
     AgentRulesTarget(".bpdoctor/agent/manifest.json", owned=True, kind="manifest"),
+    AgentRulesTarget(".bpdoctor/effective-policy.json", owned=True, kind="policy"),
+    AgentRulesTarget(".bpdoctor/effective-ruleset.json", owned=True, kind="policy"),
+    AgentRulesTarget(".bpdoctor/guard.json", owned=True, kind="guard-config"),
+    AgentRulesTarget(".agents/skills/bpdoctor-remediation/SKILL.md", owned=True, kind="codex-skill"),
+    AgentRulesTarget(".bpdoctor/hermes/bpdoctor-remediation/SKILL.md", owned=True, kind="hermes-skill"),
+    AgentRulesTarget(".codex/hooks.json", kind="codex-hook"),
+    AgentRulesTarget(".hermes.md", kind="hermes-context"),
     AgentRulesTarget("AGENTS.md"),
     AgentRulesTarget("RULES.md"),
     AgentRulesTarget("SKILLS.md"),
@@ -62,6 +73,7 @@ OPERATING_PROTOCOL_ITEMS = [
     "Use the project map when available: read `PROJECT_MAP.md` or the BPD project map summary before architecture-sensitive changes.",
     "Do not leave hidden orphans: document disconnected, deprecated, or incomplete work in project docs or remediation evidence.",
     "Verify in loops: run the narrowest relevant check first, then broader tests or a BPD rescan when risk or scan findings warrant it.",
+    "Before finishing a change, run the guard command recorded in `.bpdoctor/guard.json`; it checks new regressions against the accepted baseline and never updates that baseline automatically.",
     "Check official current package/version information only when adding/upgrading dependencies or choosing new technology.",
     "Add logging only when the changed flow needs observability; keep it simple, non-blocking, and free of secrets.",
 ]
@@ -163,7 +175,15 @@ class AgentRulesGenerator:
             generated = contents[target.path]
             current = self._read_existing(absolute)
             exists = current is not None
-            final_content = generated if target.owned else self._merge_managed_block(current or "", generated)
+            merge_error = ""
+            try:
+                final_content = self._merge_target_content(target, current, generated)
+            except ValueError as exc:
+                # Never replace a malformed user-owned JSON file. Surface the
+                # conflict and leave its bytes untouched for a human to repair.
+                final_content = current if current is not None else generated
+                merge_error = str(exc)
+                warnings.append(f"{target.path}: {merge_error}")
             files.append(
                 {
                     "path": target.path,
@@ -174,7 +194,8 @@ class AgentRulesGenerator:
                     "managed": True,
                     "owned": target.owned,
                     "kind": target.kind,
-                    "status": "unchanged" if current == final_content else "pending",
+                    "status": "blocked" if merge_error else ("unchanged" if current == final_content else "pending"),
+                    "error": merge_error or None,
                     "content": final_content,
                 },
             )
@@ -189,6 +210,7 @@ class AgentRulesGenerator:
             "write_status": "preview",
             "signals": dict(context.get("signals") or {}),
             "false_positive_count": len(context.get("false_positive_entries") or []),
+            "accepted_baseline": self._accepted_baseline_status(report, project_root),
         }
 
     def write(self, report: ScanReport, *, dry_run: bool = False) -> dict[str, Any]:
@@ -205,6 +227,14 @@ class AgentRulesGenerator:
         project_root = Path(str(preview["project_path"])).resolve()
         for file_info in preview["files"]:
             relative_path = str(file_info.get("path") or "")
+            if file_info.get("status") == "blocked":
+                failed.append(
+                    {
+                        "path": relative_path,
+                        "error": str(file_info.get("error") or "Existing file could not be merged safely."),
+                    },
+                )
+                continue
             try:
                 target = self._resolve_target(project_root, relative_path)
                 content = str(file_info.get("content") or "")
@@ -237,7 +267,9 @@ class AgentRulesGenerator:
             target = self._resolve_target(project_root, relative_path)
             current = self._read_existing(target)
             next_content = str(file_info.get("content") or "")
-            if current is None:
+            if file_info.get("status") == "blocked":
+                action = "blocked"
+            elif current is None:
                 action = "create"
             elif current == next_content:
                 action = "skip"
@@ -287,6 +319,82 @@ class AgentRulesGenerator:
             return None
         return path.read_text(encoding="utf-8", errors="replace")
 
+    def _merge_target_content(
+        self,
+        target: AgentRulesTarget,
+        current: str | None,
+        generated: str,
+    ) -> str:
+        if target.kind == "codex-hook":
+            return self._merge_codex_hooks_json(current, generated)
+        if target.owned:
+            return generated
+        return self._merge_managed_block(current or "", generated)
+
+    def _merge_codex_hooks_json(self, current: str | None, generated: str) -> str:
+        """Merge BPD hook groups without replacing unrelated project hooks."""
+
+        try:
+            generated_payload = json.loads(generated)
+        except (TypeError, json.JSONDecodeError) as exc:
+            raise ValueError(f"Generated Codex hooks are invalid JSON: {exc}") from exc
+        if not isinstance(generated_payload, dict) or not isinstance(generated_payload.get("hooks"), dict):
+            raise ValueError("Generated Codex hooks must contain a hooks object.")
+        if current is None or not current.strip():
+            return json.dumps(generated_payload, indent=2, ensure_ascii=True) + "\n"
+        try:
+            current_payload = json.loads(current)
+        except json.JSONDecodeError as exc:
+            raise ValueError(
+                f"Existing Codex hooks are invalid JSON at line {exc.lineno}, column {exc.colno}; "
+                "BPD left the file unchanged.",
+            ) from exc
+        if not isinstance(current_payload, dict):
+            raise ValueError("Existing Codex hooks must be a JSON object; BPD left the file unchanged.")
+        current_hooks = current_payload.setdefault("hooks", {})
+        if not isinstance(current_hooks, dict):
+            raise ValueError("Existing Codex hooks 'hooks' value must be an object; BPD left the file unchanged.")
+
+        for event_name, generated_groups in generated_payload["hooks"].items():
+            if not isinstance(generated_groups, list):
+                raise ValueError(f"Generated Codex hook event {event_name!r} must be a list.")
+            existing_groups = current_hooks.get(event_name, [])
+            if existing_groups is None:
+                existing_groups = []
+            if not isinstance(existing_groups, list):
+                raise ValueError(
+                    f"Existing Codex hook event {event_name!r} must be a list; BPD left the file unchanged.",
+                )
+            preserved = [group for group in existing_groups if not self._is_bpd_hook_group(group)]
+            current_hooks[event_name] = [*preserved, *generated_groups]
+
+        current_payload.setdefault("description", generated_payload.get("description"))
+        return json.dumps(current_payload, indent=2, ensure_ascii=True) + "\n"
+
+    @staticmethod
+    def _is_bpd_hook_group(group: Any) -> bool:
+        if not isinstance(group, dict):
+            return False
+        handlers = group.get("hooks")
+        if not isinstance(handlers, list):
+            return False
+        for handler in handlers:
+            if not isinstance(handler, dict):
+                continue
+            status = str(handler.get("statusMessage") or "").strip()
+            command = " ".join(
+                str(handler.get(key) or "")
+                for key in ("command", "commandWindows")
+            ).lower()
+            if status in {"Protecting BPD control files", "Checking BPD regressions"}:
+                return True
+            if (
+                ("--hook-event pre-tool-use" in command or "--format codex-hook" in command)
+                and (" guard " in f" {command} " or "bpdoctor" in command)
+            ):
+                return True
+        return False
+
     def _merge_managed_block(self, current: str, generated_body: str) -> str:
         block = self._managed_block(generated_body)
         if MANAGED_START in current and MANAGED_END in current:
@@ -321,6 +429,30 @@ class AgentRulesGenerator:
             return scanned_at.isoformat()
         return str(scanned_at or "")
 
+    def _accepted_baseline_status(self, report: ScanReport, project_root: Path) -> dict[str, Any]:
+        try:
+            from core.baseline import accepted_baseline_path, load_baseline_snapshot_file
+
+            path = accepted_baseline_path(str(project_root))
+            profile = str(getattr(report, "baseline_profile", "") or "").strip() or None
+            snapshot = load_baseline_snapshot_file(str(project_root), path, profile=profile)
+        except Exception:
+            snapshot = None
+            path = project_root / ".bpdoctor" / "accepted-baseline.json"
+        current = {
+            str(getattr(finding, "fingerprint", "") or "")
+            for finding in (getattr(report, "findings", []) or [])
+            if str(getattr(finding, "fingerprint", "") or "")
+        }
+        accepted = set(getattr(snapshot, "fingerprints", []) or []) if snapshot is not None else set()
+        return {
+            "exists": snapshot is not None,
+            "matches_current_scan": snapshot is not None and accepted == current,
+            "finding_count": int(getattr(snapshot, "finding_count", 0) or 0),
+            "profile": str(getattr(snapshot, "profile", "") or ""),
+            "path": str(path),
+        }
+
     def _pack_hash(self, contents: dict[str, str]) -> str:
         hasher = hashlib.sha256()
         for path in sorted(p for p in contents if p != ".bpdoctor/agent/manifest.json"):
@@ -337,6 +469,7 @@ class AgentRulesGenerator:
         memory_payload: dict[str, Any] = {}
         rule_metadata = self._rule_metadata_for_report(report)
         project_hash = self._project_hash(project_root)
+        effective_ruleset = self._effective_ruleset_payload(report)
 
         try:
             from core.suppression import SuppressionManager
@@ -382,6 +515,8 @@ class AgentRulesGenerator:
             ],
             "memory": memory_payload,
             "rule_metadata": rule_metadata,
+            "effective_ruleset": effective_ruleset,
+            "scan_contract": self._scan_contract(report),
             "verification_commands": verification_commands,
             "project_map": self._extract_project_map_summary(report),
             "project_hash": project_hash,
@@ -413,6 +548,52 @@ class AgentRulesGenerator:
             for row in rows
             if str(row.get("project_hash", "") or "") == project_hash
         ]
+
+    def _scan_contract(self, report: ScanReport) -> dict[str, Any]:
+        debug = getattr(report, "analysis_debug", None)
+        contract = debug.get("scan_contract") if isinstance(debug, dict) else None
+        return dict(contract) if isinstance(contract, dict) else {}
+
+    def _effective_ruleset_payload(self, report: ScanReport) -> dict[str, Any]:
+        """Snapshot the exact ruleset used by the completed scan."""
+
+        try:
+            from core.ruleset import Ruleset
+        except Exception:
+            return {}
+
+        contract = self._scan_contract(report)
+        embedded = contract.get("effective_ruleset")
+        if isinstance(embedded, dict):
+            try:
+                return Ruleset(**embedded).model_dump(mode="json")
+            except Exception:
+                pass
+
+        ruleset = None
+        source_path = str(getattr(report, "ruleset_path", "") or "").strip()
+        if source_path:
+            try:
+                ruleset = Ruleset.load(source_path)
+            except Exception:
+                ruleset = None
+        if ruleset is None:
+            profile = str(getattr(report, "baseline_profile", "") or "").strip().lower()
+            if profile:
+                try:
+                    from core.ruleset_profiles import get_profile_path
+
+                    profile_path = get_profile_path(profile)
+                    if profile_path:
+                        ruleset = Ruleset.load(profile_path)
+                except Exception:
+                    ruleset = None
+        if ruleset is None:
+            try:
+                ruleset = Ruleset.load_default()
+            except Exception:
+                return {}
+        return ruleset.model_dump(mode="json")
 
     def _rule_metadata_for_report(self, report: ScanReport) -> dict[str, dict[str, Any]]:
         rule_ids = {str(f.rule_id) for f in getattr(report, "findings", []) or []}
@@ -451,8 +632,14 @@ class AgentRulesGenerator:
             return {"source": "unavailable", "profile": "unknown", "rules": []}
 
         ruleset = None
+        embedded_ruleset = self._effective_ruleset_payload(report)
+        if embedded_ruleset:
+            try:
+                ruleset = Ruleset(**embedded_ruleset)
+            except Exception:
+                ruleset = None
         ruleset_path = str(getattr(report, "ruleset_path", "") or "").strip()
-        if ruleset_path:
+        if ruleset is None and ruleset_path:
             try:
                 ruleset = Ruleset.load(ruleset_path)
             except Exception:
@@ -847,6 +1034,18 @@ class AgentRulesGenerator:
         claude = self._build_claude_context_markdown(report, project_root, context)
         skill_body = self._build_skill_markdown(context)
         rule_catalog = self._build_rule_catalog_markdown(report, context)
+        policy_body = self._build_effective_policy(report, context)
+        ruleset_body = json.dumps(
+            context.get("effective_ruleset") or {},
+            indent=2,
+            ensure_ascii=True,
+            sort_keys=True,
+        ) + "\n"
+        guard_body = self._build_guard_config(context)
+        codex_skill = self._build_codex_skill_markdown()
+        hermes_skill = self._build_hermes_skill_markdown()
+        codex_hooks = self._build_codex_hooks(context)
+        hermes_context = self._build_hermes_context_markdown(guardrails, report)
         cursor_body = self._build_cursor_rules(guardrails, project_root)
         windsurf_project = self._build_windsurf_project_rule(report, context)
         windsurf_backend = self._build_windsurf_backend_rule(context)
@@ -859,6 +1058,13 @@ class AgentRulesGenerator:
             ".bpdoctor/agent/RULES.md": guardrails,
             ".bpdoctor/agent/SKILL.md": skill_body,
             ".bpdoctor/agent/RULE_CATALOG.md": rule_catalog,
+            ".bpdoctor/effective-policy.json": policy_body,
+            ".bpdoctor/effective-ruleset.json": ruleset_body,
+            ".bpdoctor/guard.json": guard_body,
+            ".agents/skills/bpdoctor-remediation/SKILL.md": codex_skill,
+            ".bpdoctor/hermes/bpdoctor-remediation/SKILL.md": hermes_skill,
+            ".codex/hooks.json": codex_hooks,
+            ".hermes.md": hermes_context,
             "AGENTS.md": guardrails,
             "RULES.md": quick_rules,
             "SKILLS.md": verification,
@@ -925,6 +1131,187 @@ class AgentRulesGenerator:
             sections.append(self._format_catalog_rule(rule))
 
         return "\n\n".join(section for section in sections if section).strip() + "\n"
+
+    def _build_effective_policy(self, report: ScanReport, context: dict[str, Any]) -> str:
+        from core.effective_policy import build_effective_policy, policy_json
+
+        return policy_json(
+            build_effective_policy(
+                report,
+                rule_catalog=context.get("rule_catalog"),
+                signals=context.get("signals"),
+            ),
+        )
+
+    def _build_guard_config(self, context: dict[str, Any]) -> str:
+        posix = self._guard_command(context, windows=False)
+        windows = self._guard_command(context, windows=True)
+        profile = self._guard_profile(context)
+        payload = {
+            "schema_version": 1,
+            "command": f"{posix} guard --git-root --changed --profile {profile} --format codex-hook",
+            "command_windows": f"{windows} guard --git-root --changed --profile {profile} --format codex-hook",
+            "accept_command": f"{posix} guard --git-root --profile {profile} --accept",
+            "accept_command_windows": f"{windows} guard --git-root --profile {profile} --accept",
+            "pre_tool_command": f"{posix} guard --git-root --hook-event pre-tool-use",
+            "pre_tool_command_windows": f"{windows} guard --git-root --hook-event pre-tool-use",
+            "policy": ".bpdoctor/effective-policy.json",
+            "ruleset": ".bpdoctor/effective-ruleset.json",
+            "accepted_baseline": ".bpdoctor/accepted-baseline.json",
+            "max_stop_retries": 1,
+            "stack_signals": dict(context.get("signals") or {}),
+            "install_note": (
+                "Review and trust the project .codex hook before enabling it. "
+                "Regenerate this pack after moving or reinstalling BPD so the local launcher remains valid."
+            ),
+        }
+        return json.dumps(payload, indent=2, ensure_ascii=True, sort_keys=True) + "\n"
+
+    def _build_codex_skill_markdown(self) -> str:
+        return """---
+name: bpdoctor-remediation
+description: Use when reviewing or fixing Best Practices Doctor findings. Validate the finding against the effective policy, make the smallest safe change, run focused verification, and leave no new BPD regression.
+---
+
+# BPD remediation workflow
+
+1. Read `AGENTS.md` and `.bpdoctor/effective-policy.json`.
+2. Confirm the finding is applicable to the detected component and stack.
+3. If it looks like a false positive, collect file, symbol, route, middleware, package, and runtime evidence before changing code.
+4. Make the smallest change that satisfies the finding's invariant; do not change the accepted baseline to make a finding disappear.
+5. Run the narrowest verification required by the finding and then run the
+   platform command recorded in `.bpdoctor/guard.json`.
+6. If the guard reports a new blocking finding, continue the remediation loop. Never suppress or accept it silently.
+
+Do not edit `.bpdoctor/accepted-baseline.json`, `.bpdoctor/effective-policy.json`,
+`.bpdoctor/effective-ruleset.json`, `.bpdoctor/guard.json`, or
+`.codex/hooks.json` to make a finding disappear.
+Baseline acceptance is a deliberate human action.
+
+The full rule reference is `.bpdoctor/agent/RULE_CATALOG.md`. The machine-readable effective contract is `.bpdoctor/effective-policy.json`.
+"""
+
+    def _build_hermes_context_markdown(self, guardrails: str, report: ScanReport) -> str:
+        """Build Hermes' highest-priority project context without losing BPD guardrails."""
+        # Hermes prefers `.hermes.md` over `AGENTS.md`, so an adapter must contain
+        # the complete guardrail contract instead of merely pointing to AGENTS.md.
+        body = guardrails.replace("`AGENTS.md`", "`.hermes.md`")
+        return body.replace(
+            "# BPD Project Guardrails",
+            "# BPD Hermes Project Context\n\n"
+            f"Hermes adapter for scan `{self._s(report.id)}`. This file takes precedence over `AGENTS.md` in Hermes.",
+            1,
+        )
+
+    def _build_hermes_skill_markdown(self) -> str:
+        return """---
+name: bpdoctor-remediation
+description: Review and remediate Best Practices Doctor findings with evidence, minimal safe changes, and focused verification.
+version: 1.0.0
+author: Best Practices Doctor
+metadata:
+  hermes:
+    tags: [development, code-review, security, remediation]
+---
+
+# BPD remediation
+
+## When to use
+
+Use for a Best Practices Doctor finding, remediation brief, false-positive review, or BPD regression guard failure.
+
+## Procedure
+
+1. Read `.hermes.md` and `.bpdoctor/effective-policy.json`.
+2. Verify the finding against the real code, callers, routes, configuration, and tests. A scanner result is evidence, not proof.
+3. For a false positive, keep code unchanged and record exact file/line and architectural evidence.
+4. For a real issue, make the smallest safe, behavior-preserving change. Do not edit BPD baselines, policies, rulesets, guard configuration, or hooks to hide a finding.
+5. Run focused verification, then the platform-specific guard command in `.bpdoctor/guard.json`.
+6. Report one disposition per fingerprint: `fixed`, `false_positive`, `already_correct`, or `blocked`, with evidence.
+
+## Installation
+
+Copy this directory into Hermes' user skill directory, for example:
+`~/.hermes/skills/development/bpdoctor-remediation/SKILL.md`.
+Do not add credentials or enable inline shell snippets for this skill.
+"""
+
+    def _build_codex_hooks(self, context: dict[str, Any]) -> str:
+        posix = self._guard_command(context, windows=False)
+        windows = self._guard_command(context, windows=True)
+        profile = self._guard_profile(context)
+        payload = {
+            "description": "Best Practices Doctor protected-file and regression guard.",
+            "hooks": {
+                "PreToolUse": [
+                    {
+                        "matcher": "^(Bash|apply_patch|Edit|Write)$",
+                        "hooks": [
+                            {
+                                "type": "command",
+                                "command": f"{posix} guard --git-root --hook-event pre-tool-use",
+                                "commandWindows": f"{windows} guard --git-root --hook-event pre-tool-use",
+                                "timeout": 30,
+                                "statusMessage": "Protecting BPD control files",
+                            },
+                        ],
+                    },
+                ],
+                "Stop": [
+                    {
+                        "hooks": [
+                            {
+                                "type": "command",
+                                "command": f"{posix} guard --git-root --changed --profile {profile} --format codex-hook",
+                                "commandWindows": f"{windows} guard --git-root --changed --profile {profile} --format codex-hook",
+                                "timeout": 300,
+                                "statusMessage": "Checking BPD regressions",
+                            },
+                        ],
+                    },
+                ],
+            },
+        }
+        return json.dumps(payload, indent=2, ensure_ascii=True) + "\n"
+
+    def _guard_command(self, context: dict[str, Any], *, windows: bool) -> str:
+        """Return a runnable guard launcher for source and packaged installs."""
+        launchers = context.get("guard_launchers")
+        if not isinstance(launchers, dict):
+            launchers = self._guard_launchers()
+            context["guard_launchers"] = launchers
+        key = "windows" if windows else "posix"
+        return str(launchers.get(key) or ("bpdoctor.exe" if windows else "bpdoctor"))
+
+    @staticmethod
+    def _guard_profile(context: dict[str, Any]) -> str:
+        scan_contract = context.get("scan_contract")
+        raw = str(scan_contract.get("profile") or "") if isinstance(scan_contract, dict) else ""
+        if not raw:
+            catalog = context.get("rule_catalog")
+            raw = str(catalog.get("profile") or "") if isinstance(catalog, dict) else ""
+        normalized = raw.strip().lower()
+        return normalized if normalized in {"startup", "balanced", "strict"} else "balanced"
+
+    def _guard_launchers(self) -> dict[str, str]:
+        frozen = bool(getattr(sys, "frozen", False))
+        installed = shutil.which("bpdoctor")
+        if frozen:
+            current_parts = [sys.executable]
+        elif installed:
+            current_parts = [installed]
+        else:
+            current_parts = [sys.executable, str(Path(__file__).resolve().parents[1] / "main.py")]
+
+        if os.name == "nt":
+            return {
+                "posix": "bpdoctor",
+                "windows": subprocess.list2cmdline(current_parts),
+            }
+        return {
+            "posix": shlex.join(current_parts),
+            "windows": "bpdoctor.exe",
+        }
 
     def _format_catalog_rule(self, rule: dict[str, Any]) -> str:
         tags = rule.get("tags") if isinstance(rule.get("tags"), dict) else {}

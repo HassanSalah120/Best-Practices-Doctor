@@ -172,7 +172,12 @@ class GodClassRule(Rule):
                 all_class_methods,
                 architecture_profile,
             )
-            if coordinator_shape or bounded_service_facade or command_dispatch_facade or interface_service_facade:
+            thin_interface_facade = self._is_thin_interface_facade(
+                cls,
+                public_like,
+                all_class_methods,
+            )
+            if coordinator_shape or bounded_service_facade or command_dispatch_facade or interface_service_facade or thin_interface_facade:
                 continue
             guidance = project_aware_guidance(facts, focus="orchestration_boundaries")
             severity = self._calibrated_severity(business_context, capabilities, team_standards)
@@ -220,6 +225,7 @@ class GodClassRule(Rule):
                         f"bounded_service_facade={int(bounded_service_facade)}",
                         f"command_dispatch_facade={int(command_dispatch_facade)}",
                         f"interface_service_facade={int(interface_service_facade)}",
+                        f"thin_interface_facade={int(thin_interface_facade)}",
                     ],
                     metadata={
                         "decision_profile": {
@@ -237,6 +243,7 @@ class GodClassRule(Rule):
                             "bounded_service_facade": bounded_service_facade,
                             "command_dispatch_facade": command_dispatch_facade,
                             "interface_service_facade": interface_service_facade,
+                            "thin_interface_facade": thin_interface_facade,
                             "too_large": too_large,
                             "too_many_methods": too_many,
                             "decision": "emit",
@@ -247,6 +254,41 @@ class GodClassRule(Rule):
             )
 
         return findings
+
+    def _is_thin_interface_facade(self, cls: ClassInfo, public_like: list, methods: list) -> bool:
+        """Recognize a broad contract facade by delegation and method density.
+
+        This intentionally does not depend on a `Services/` directory or a
+        particular class suffix. A facade may expose a large interface while
+        retaining only a small cohesive remainder locally; method count alone
+        is not evidence of low cohesion in that shape.
+        """
+        implemented = [str(contract or "").lower() for contract in (cls.implements or [])]
+        if not implemented:
+            return False
+        public_methods = [method for method in public_like if not str(method.name or "").startswith("__")]
+        if len(public_methods) < 8 or len(public_methods) > self._INTERFACE_FACADE_METHOD_LIMIT:
+            return False
+
+        constructor = next((method for method in methods if method.name == "__construct"), None)
+        if constructor is None or not (constructor.parameters or []):
+            return False
+
+        delegated = 0
+        for method in public_methods:
+            calls = [str(call or "").lower() for call in (method.call_sites or [])]
+            if any(any(marker in call for marker in self._DELEGATION_CALL_MARKERS) for call in calls):
+                delegated += 1
+        if delegated / len(public_methods) < 0.5:
+            return False
+
+        locs = sorted(
+            int(method.loc or max(0, int(method.line_end or 0) - int(method.line_start or 0) + 1))
+            for method in public_methods
+        )
+        median_loc = locs[len(locs) // 2]
+        average_loc = sum(locs) / len(locs)
+        return median_loc <= 6 and average_loc <= 12
 
     def _calibrated_severity(self, business_context: str, capabilities: set[str], team_standards: set[str]) -> Severity:
         if business_context in {"realtime_game_control_platform", "saas_platform", "clinic_erp_management"}:

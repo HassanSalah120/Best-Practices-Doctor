@@ -12,7 +12,13 @@ from __future__ import annotations
 
 import re
 
-from rules.laravel._inertia_helpers import is_api_route, is_inertia_project, route_targets_controller_file
+from core.source_scopes import iter_function_scopes
+from rules.laravel._inertia_helpers import (
+    is_api_route,
+    is_inertia_project,
+    route_action_name,
+    route_targets_controller_file,
+)
 from rules.base import Rule
 from schemas.facts import Facts
 from schemas.finding import Category, Finding, Severity
@@ -46,11 +52,6 @@ class InertiaApiRouteReturnsInertiaRule(Rule):
         "vendor/",
         "/vendor/",
         "routes/",
-    )
-
-    _API_METHOD_PATTERNS = re.compile(
-        r"function\s+(apiIndex|jsonResponse|toJson|apiStore|apiUpdate)\s*\(",
-        re.IGNORECASE,
     )
 
     severity_weight = 0
@@ -127,41 +128,33 @@ class InertiaApiRouteReturnsInertiaRule(Rule):
         if not text.strip():
             return findings
 
-        # Skip if already caught by Rule 2 (wantsJson conditional mixing)
-        if self._WANTS_JSON.search(text):
+        api_routes = [
+            route
+            for route in facts.routes
+            if is_api_route(route) and route_targets_controller_file(route, file_path, facts)
+        ]
+        if not api_routes:
             return findings
 
-        # Skip API-specific method names
-        if self._API_METHOD_PATTERNS.search(text):
-            return findings
-
-        # Skip controllers in Api namespace (API controllers should return JSON)
-        # Also skip service providers
-        if "/api/" in norm_path or "/providers/" in norm_path:
-            return findings
-
-        # Check for Api namespace declaration in content
-        if re.search(r"namespace\s+[^;]+\\\\api(\\\\|;)", content or "", re.IGNORECASE):
-            return findings
-
-        # Check for Inertia::render pattern
-        inertia_match = self._INERTIA_RENDER.search(text)
-        if not inertia_match:
-            return findings
-
-        # Extract controller class name from file path
-        basename = (file_path or "").replace("\\", "/").rsplit("/", 1)[-1].rsplit(".", 1)[0]
-        if not basename.endswith("Controller"):
-            return findings
-
-        # Check if any API routes point to this controller
-        has_api_route = False
-        for r in facts.routes:
-            if route_targets_controller_file(r, file_path, facts) and is_api_route(r):
-                has_api_route = True
+        scopes = iter_function_scopes(text, language="php")
+        matched_route = None
+        inertia_match = None
+        for candidate in self._INERTIA_RENDER.finditer(text):
+            enclosing = [scope for scope in scopes if scope.contains(candidate.start())]
+            if not enclosing:
+                continue
+            scope = min(enclosing, key=lambda item: item.end - item.start)
+            if self._WANTS_JSON.search(text[scope.start:scope.end + 1]):
+                continue
+            matched_route = next(
+                (route for route in api_routes if route_action_name(route).lower() == scope.name.lower()),
+                None,
+            )
+            if matched_route is not None:
+                inertia_match = candidate
                 break
 
-        if not has_api_route:
+        if inertia_match is None or matched_route is None:
             return findings
 
         line = text.count("\n", 0, inertia_match.start()) + 1
@@ -169,7 +162,7 @@ class InertiaApiRouteReturnsInertiaRule(Rule):
         return [
             self.create_finding(
                 title="API route controller returning Inertia::render() instead of JSON",
-                context=text[:80].strip(),
+                context=f"{str(matched_route.method or '').upper()} {matched_route.uri}",
                 file=file_path,
                 line_start=line,
                 description=(
@@ -188,5 +181,10 @@ class InertiaApiRouteReturnsInertiaRule(Rule):
                 suggested_fix=self.fix_suggestion,
                 confidence=0.85,
                 tags=["laravel", "inertia", "architecture"],
+                evidence_signals=[
+                    f"route={str(matched_route.method or '').upper()} {matched_route.uri}",
+                    f"action={route_action_name(matched_route)}",
+                    "method_scoped_inertia_render=true",
+                ],
             ),
         ]

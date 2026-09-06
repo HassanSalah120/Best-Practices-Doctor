@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 
+from core.semantic_tokens import semantic_words
 from rules.base import Rule
 from schemas.facts import Facts
 from schemas.finding import Category, Finding, FindingClassification, Severity
@@ -86,8 +87,7 @@ class SensitiveModelAppendsRiskRule(Rule):
 
             sensitive = sorted({
                 value for value in appended
-                if any(token in value for token in self._SENSITIVE_TOKENS)
-                and not any(safe_suffix in value for safe_suffix in self._SAFE_BOOLEAN_FLAGS)
+                if self._is_sensitive_append(value)
             })
             if not sensitive:
                 continue
@@ -119,3 +119,21 @@ class SensitiveModelAppendsRiskRule(Rule):
             )
 
         return findings
+
+    def _is_sensitive_append(self, value: str) -> bool:
+        low = str(value or "").strip().lower()
+        if not low or any(low.endswith(suffix) for suffix in self._SAFE_BOOLEAN_FLAGS):
+            return False
+        words = set(semantic_words(low))
+        harmless_derived = {"age", "count", "duration", "expires", "expiry", "last", "masked", "name", "status"}
+        if words & harmless_derived:
+            return False
+        if words & {"password", "secret", "otp"}:
+            return True
+        if "token" in words:
+            return True
+        if "recovery" in words:
+            return bool(words & {"code", "codes", "token", "secret"})
+        if "session" in words:
+            return bool(words & {"id", "key", "token", "secret"})
+        return "api" in words and "key" in words

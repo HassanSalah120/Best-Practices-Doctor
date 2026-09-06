@@ -2,6 +2,12 @@
 Long Method Rule
 Flags methods that exceed reasonable length.
 """
+from analysis.method_semantics import (
+    executable_control_count,
+    is_declarative_data_assembly,
+    read_method_source,
+    semantic_line_count,
+)
 from rules.base import Rule
 from schemas.facts import Facts, MethodInfo
 from schemas.finding import Category, Finding, Severity
@@ -50,6 +56,12 @@ class LongMethodRule(Rule):
 
         for method in facts.methods:
             if method.loc > max_lines:
+                source = read_method_source(facts, method)
+                if source:
+                    if is_declarative_data_assembly(source, (metrics or {}).get(method.method_fqn)):
+                        continue
+                    if semantic_line_count(source) <= int(max_lines) and executable_control_count(source) <= 4:
+                        continue
                 if self._is_mildly_over_threshold_but_still_simple(method, max_lines, metrics or {}):
                     continue
                 findings.append(self._create_finding(method, max_lines))

@@ -134,13 +134,8 @@ class LanguageAttributeMissingRule(Rule):
 
         findings: list[Finding] = []
 
-        # Only check files that are HTML root files (layouts, _document, .html files)
-        # Individual page components inherit lang from their layout
-        is_html_root = any(p.search(norm_path) for p in self._HTML_ROOT_FILES)
-        if not is_html_root:
-            return findings
-
-        # Only check files that have <html> element
+        # The semantic boundary is the document element itself. Its filename or
+        # directory is irrelevant in custom routers and framework layouts.
         has_html = "<html" in content.lower()
         if not has_html:
             return findings

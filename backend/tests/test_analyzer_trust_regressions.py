@@ -119,6 +119,45 @@ def test_custom_route_location_is_detected_and_parsed(tmp_path: Path) -> None:
     assert [(route.method, route.uri) for route in facts.routes] == [("POST", "/api/orders")]
 
 
+def test_frontend_inertia_dependency_alone_does_not_reclassify_laravel_backend(tmp_path: Path) -> None:
+    backend = tmp_path / "apps" / "api"
+    frontend = tmp_path / "apps" / "portal"
+    (backend / "bootstrap").mkdir(parents=True)
+    frontend.mkdir(parents=True)
+    (backend / "composer.json").write_text(
+        json.dumps({"require": {"laravel/framework": "^12.0"}}),
+        encoding="utf-8",
+    )
+    (frontend / "package.json").write_text(
+        json.dumps({"dependencies": {"react": "^19", "@inertiajs/react": "^2"}}),
+        encoding="utf-8",
+    )
+
+    info = ProjectDetector(tmp_path).detect()
+
+    assert info.project_type.value == "laravel_blade"
+    assert {"react", "inertia-react"}.issubset(set(info.features))
+
+
+def test_server_side_inertia_usage_supports_custom_backend_layout(tmp_path: Path) -> None:
+    (tmp_path / "composer.json").write_text(
+        json.dumps({"require": {"laravel/framework": "^12.0"}}),
+        encoding="utf-8",
+    )
+    (tmp_path / "package.json").write_text(
+        json.dumps({"dependencies": {"react": "^19", "@inertiajs/react": "^2"}}),
+        encoding="utf-8",
+    )
+    endpoint = tmp_path / "modules" / "Portal" / "DashboardEndpoint.php"
+    endpoint.parent.mkdir(parents=True)
+    endpoint.write_text(
+        "<?php return Inertia::render('Portal/Dashboard');",
+        encoding="utf-8",
+    )
+
+    assert ProjectDetector(tmp_path).detect().project_type.value == "laravel_inertia_react"
+
+
 def test_fact_based_inertia_rule_runs_through_engine_with_relative_paths(tmp_path: Path) -> None:
     controller = tmp_path / "src" / "Http" / "UserController.php"
     controller.parent.mkdir(parents=True)

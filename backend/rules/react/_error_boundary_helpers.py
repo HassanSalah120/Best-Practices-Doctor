@@ -6,6 +6,7 @@ from functools import lru_cache
 from pathlib import Path, PurePosixPath
 import re
 
+from core.source_store import read_text_cached
 from schemas.facts import Facts
 
 
@@ -55,9 +56,8 @@ def _global_error_boundary_file_cached(
     canonical_paths: dict[str, str] = {}
 
     for relative_path, _file_hash in candidates:
-        try:
-            source = (root / Path(relative_path)).read_text(encoding="utf-8", errors="ignore")
-        except OSError:
+        source = read_text_cached(root / Path(relative_path))
+        if not source:
             continue
         normalized = relative_path.replace("\\", "/")
         sources[normalized] = source

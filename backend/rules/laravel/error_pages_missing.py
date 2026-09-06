@@ -9,6 +9,7 @@ from __future__ import annotations
 import re
 from pathlib import PurePosixPath
 
+from core.source_store import read_text_cached
 from rules.base import Rule
 from schemas.facts import Facts
 from schemas.finding import Category, Finding, FindingClassification, Severity
@@ -20,7 +21,7 @@ class ErrorPagesMissingRule(Rule):
     name = "Missing Laravel Error Pages"
     description = "Detects missing 4xx/5xx error pages in Blade or Inertia error surfaces"
     category = Category.LARAVEL_BEST_PRACTICE
-    default_severity = Severity.MEDIUM
+    default_severity = Severity.LOW
     default_classification = FindingClassification.ADVISORY
     applicable_project_types = [
         "laravel_blade",
@@ -61,6 +62,11 @@ class ErrorPagesMissingRule(Rule):
         if self._has_spa_not_found_route(files, facts, file_map):
             return []
         inertia_mode = self._is_inertia_project(files, facts)
+        if not self._has_user_facing_error_surface(files, facts):
+            # Do not report a package/API-only Laravel project with no visible
+            # browser surface. A Blade view or an Inertia/React surface is
+            # positive evidence that these pages are part of the UX contract.
+            return []
 
         core_4xx = self._threshold_codes("core_4xx_codes", ["404"])
         core_5xx = self._threshold_codes("core_5xx_codes", ["500"])
@@ -75,16 +81,12 @@ class ErrorPagesMissingRule(Rule):
         missing_rec_4xx = [code for code in rec_4xx if not self._has_error_page(files, code, inertia_mode)]
         missing_rec_5xx = [code for code in rec_5xx if not self._has_error_page(files, code, inertia_mode)]
         preferred_surface = "inertia" if inertia_mode else "blade"
-        surface_context = (
-            "resources/js/pages/errors (Inertia) or resources/views/errors"
-            if inertia_mode
-            else "resources/views/errors"
-        )
+        surface_context = "detected Inertia/React or Blade error surface"
 
         findings: list[Finding] = []
         missing_core = missing_core_4xx + missing_core_5xx
         if missing_core:
-            severity = Severity.HIGH if missing_core_4xx and missing_core_5xx else Severity.MEDIUM
+            severity = Severity.MEDIUM
             findings.append(
                 self.create_finding(
                     title="Missing core 4xx/5xx error pages",
@@ -107,7 +109,7 @@ class ErrorPagesMissingRule(Rule):
                         "Blade templates in `resources/views/errors/*` are only an alternative."
                     ),
                     severity=severity,
-                    confidence=0.92,
+                    confidence=0.86,
                     tags=["laravel", "errors", "ux", "resilience"],
                     evidence_signals=[
                         f"missing_core_4xx={','.join(missing_core_4xx) or 'none'}",
@@ -159,6 +161,26 @@ class ErrorPagesMissingRule(Rule):
 
         return findings
 
+    @staticmethod
+    def _has_custom_error_surface(files: set[str]) -> bool:
+        for path in files:
+            low = path.lower()
+            if re.search(r"(?:^|/)(?:errors?|error-pages?)(?:/|$)", low) and low.endswith((".blade.php", ".php", ".js", ".jsx", ".ts", ".tsx")):
+                return True
+            if low.endswith((".js", ".jsx", ".ts", ".tsx")) and re.search(
+                r"(?:^|/)(?:error[-_]?(?:4\d\d|5\d\d)|not[-_]?found|forbidden|unauthorized|server[-_]?error|maintenance)(?:\.|/)",
+                low,
+            ):
+                return True
+        return False
+
+    def _has_user_facing_error_surface(self, files: set[str], facts: Facts) -> bool:
+        if self._has_custom_error_surface(files):
+            return True
+        if any(path.endswith(".blade.php") and "vendor/" not in path for path in files):
+            return True
+        return self._is_inertia_project(files, facts) and any(self._is_js_module(path) for path in files)
+
     def _threshold_codes(self, key: str, default: list[str]) -> list[str]:
         raw = self.get_threshold(key, default)
         if isinstance(raw, str):
@@ -185,11 +207,17 @@ class ErrorPagesMissingRule(Rule):
         }
         if any(candidate in files for candidate in candidates):
             return True
-        return any(
-            path.endswith(f"/{normalized}.blade.php")
-            or path.endswith(f"/{normalized}/index.blade.php")
-            for path in files
-        )
+        aliases = self._error_aliases(normalized)
+        for path in files:
+            if not path.endswith((".blade.php", ".php")):
+                continue
+            stem = PurePosixPath(path).stem.lower().replace(".blade", "")
+            parent = PurePosixPath(path).parent.name.lower()
+            if stem in aliases and (parent in {"errors", "error", "error-pages"} or "error" in parent):
+                return True
+            if path.endswith(f"/{normalized}.blade.php") or path.endswith(f"/{normalized}/index.blade.php"):
+                return True
+        return False
 
     def _has_inertia_error_page(self, files: set[str], code: str) -> bool:
         normalized = str(code).strip()
@@ -236,15 +264,32 @@ class ErrorPagesMissingRule(Rule):
         if any(candidate in files for candidate in generic_candidates):
             return True
         extensions = (".tsx", ".jsx", ".ts", ".js")
-        stems = {normalized, f"error{normalized}", f"error-{normalized}"}
+        stems = self._error_aliases(normalized)
         for path in files:
             if not path.endswith(extensions):
                 continue
             filename = PurePosixPath(path).stem.lower()
             parent = PurePosixPath(path).parent.name.lower()
-            if filename in stems or (filename == "index" and parent in stems | {"errors"}):
+            if filename in stems or (filename == "index" and parent in stems | {"errors", "error", "error-pages"}):
                 return True
         return False
+
+    @staticmethod
+    def _error_aliases(code: str) -> set[str]:
+        """Map status codes to common semantic page names.
+
+        Names are evidence only; no specific directory is required.
+        """
+        normalized = str(code).strip().lower()
+        aliases = {normalized, f"error{normalized}", f"error-{normalized}", f"error_{normalized}"}
+        return aliases | {
+            "404": {"notfound", "not-found", "missing", "page-not-found"},
+            "403": {"forbidden", "unauthorized", "access-denied"},
+            "419": {"session-expired", "csrf-expired", "page-expired"},
+            "429": {"too-many-requests", "rate-limited", "throttled"},
+            "500": {"servererror", "server-error", "internal-server-error"},
+            "503": {"maintenance", "service-unavailable", "unavailable"},
+        }.get(normalized, set())
 
     def _has_spa_not_found_route(
         self,
@@ -305,9 +350,9 @@ class ErrorPagesMissingRule(Rule):
             path = (base / rel_path).resolve()
             if not path.is_relative_to(base):
                 return ""
-            return path.read_text(encoding="utf-8", errors="ignore")
         except OSError:
             return ""
+        return read_text_cached(path)
 
     def _is_inertia_project(self, files: set[str], facts: Facts) -> bool:
         context = getattr(facts, "project_context", None)
@@ -315,6 +360,15 @@ class ErrorPagesMissingRule(Rule):
             profile = str(getattr(context, "project_type", "") or "").lower()
             if profile in {"laravel_inertia_react", "laravel_inertia_vue"}:
                 return True
+        packages = {str(name or "").lower() for name in (getattr(facts, "npm_packages", {}) or {})}
+        if any("inertiajs/" in package or package.endswith("/inertia") for package in packages):
+            return True
+        if any(
+            "inertia" in str(item or "").lower()
+            for component in (getattr(facts, "react_components", []) or [])
+            for item in (getattr(component, "imports", []) or [])
+        ):
+            return True
         return any(
             marker in files
             for marker in (

@@ -10,6 +10,7 @@ from core.detector import ProjectDetector
 from core.pipeline.cache_signatures import implementation_signature
 from core.pipeline.errors import ProjectDetectionError
 from core.pipeline.models import ScanPipelineContext, ScanPipelineState
+from core.project_inventory import discover_project_files
 
 logger = logging.getLogger(__name__)
 
@@ -25,7 +26,9 @@ class DetectProjectStage:
         context.check_cancelled()
         cache_payload = {
             "project_path": context.request.project_path,
-            "implementation_signature": implementation_signature([self._detector_factory]),
+            "implementation_signature": implementation_signature(
+                [self._detector_factory, discover_project_files],
+            ),
         }
         if context.stage_cache is not None:
             cached = context.stage_cache.load("detect_project", cache_payload)

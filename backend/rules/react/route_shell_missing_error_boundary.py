@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import re
 
+from core.semantic_roles import is_react_page_source
+from core.test_detection import is_test_like_path
 from rules.base import Rule
 from rules.react._error_boundary_helpers import global_error_boundary_file
 from schemas.facts import Facts
@@ -73,9 +75,9 @@ class RouteShellMissingErrorBoundaryRule(Rule):
     ) -> list[Finding]:
         text = content or ""
         normalized_path = (file_path or "").replace("\\", "/").lower()
-        if any(marker in normalized_path for marker in self._ALLOWLIST_PATH_MARKERS):
+        if is_test_like_path(file_path) or any(marker in normalized_path for marker in self._ALLOWLIST_PATH_MARKERS):
             return []
-        if not self._ROUTE_SHELL_MARKER.search(normalized_path):
+        if not is_react_page_source(file_path, text, facts):
             return []
         if not self._JSX_RETURN.search(text):
             return []
@@ -122,6 +124,11 @@ class RouteShellMissingErrorBoundaryRule(Rule):
                 f"data_signals={len(data_signal_hits)}",
                 "error_boundary=0",
             ],
-            metadata={"decision_profile": {"data_signal_count": len(data_signal_hits)}},
+            metadata={
+                "decision_profile": {"data_signal_count": len(data_signal_hits)},
+                "overlap_group": "react-error-boundary",
+                "overlap_scope": file_path,
+                "overlap_rank": 100,
+            },
         )
         return [finding]

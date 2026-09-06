@@ -9,7 +9,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
+import shutil
 import subprocess
 import urllib.error
 import urllib.parse
@@ -19,11 +21,13 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from core.source_store import read_text_cached
 from schemas.facts import ClassInfo, Facts, MethodInfo, RouteInfo, ValidationUsage
 from schemas.finding import Category, Finding, FindingClassification, Severity
 from schemas.report import GeneratedContractTest, RouteContractIssue, RuntimeContractSummary
 
 MUTATING_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
+MUTATING_METHODS_LOWER = {method.lower() for method in MUTATING_METHODS}
 SAFE_RUNTIME_METHODS = {"GET", "HEAD"}
 APP_ROUTE_SKIP_PREFIXES = (
     "_debugbar",
@@ -46,6 +50,13 @@ FRAMEWORK_CONTROLLER_PREFIXES = (
 )
 
 
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Keep local runtime probes from following redirects to another host."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
 @dataclass(frozen=True)
 class RouteContract:
     route: RouteInfo
@@ -65,13 +76,14 @@ class RuntimeContractAnalyzer:
     def __init__(self, *, runtime_timeout_seconds: float = 3.0):
         self.runtime_timeout_seconds = runtime_timeout_seconds
         self._file_cache: dict[str, str] = {}
+        self._inertia_shared_props: set[str] = set()
 
     def analyze(
         self,
         *,
         facts: Facts,
         project_path: str,
-        mode: str = "hybrid",
+        mode: str = "static",
         scope: str = "all",
         base_url: str | None = None,
         allow_mutating_probes: bool = False,
@@ -87,7 +99,15 @@ class RuntimeContractAnalyzer:
             return summary, findings
 
         root = Path(project_path).resolve()
-        routes, route_warning = self.load_routes(root, facts)
+        # Analyzer instances are reusable; never let relative-path source or
+        # framework context leak from one project into the next.
+        self._file_cache.clear()
+        self._inertia_shared_props = self._collect_inertia_shared_props(root, facts)
+        routes, route_warning = self.load_routes(
+            root,
+            facts,
+            allow_project_execution=mode == "hybrid",
+        )
         if route_warning:
             summary.warnings.append(route_warning)
 
@@ -114,6 +134,10 @@ class RuntimeContractAnalyzer:
             summary.generated_test_items.extend(tests)
 
         if mode == "hybrid":
+            if allow_mutating_probes:
+                summary.warnings.append(
+                    "Mutating runtime probes are never executed; write routes are represented by generated contract tests only.",
+                )
             runtime_base_url = self._resolve_local_base_url(root, base_url)
             if runtime_base_url:
                 self._run_safe_runtime_probes(
@@ -124,25 +148,38 @@ class RuntimeContractAnalyzer:
                     allow_mutating_probes=allow_mutating_probes,
                 )
             else:
+                summary.runtime_eligible = self._runtime_eligible_count(route_contracts)
+                summary.runtime_status = "unavailable" if summary.runtime_eligible else "no_eligible_routes"
                 summary.warnings.append(
                     "Runtime probes skipped because no confirmed local APP_URL/runtime_base_url was available.",
                 )
-                summary.skipped["no_local_base_url"] = len(route_contracts)
+                if summary.runtime_eligible:
+                    summary.skipped["no_local_base_url"] = summary.runtime_eligible
 
         summary.generated_tests = len(summary.generated_test_items)
         return summary, findings
 
-    def load_routes(self, root: Path, facts: Facts) -> tuple[list[RouteInfo], str | None]:
+    def load_routes(
+        self,
+        root: Path,
+        facts: Facts,
+        *,
+        allow_project_execution: bool = False,
+    ) -> tuple[list[RouteInfo], str | None]:
         """Prefer `php artisan route:list --json`, with static facts as fallback."""
 
         static_routes = list(getattr(facts, "routes", []) or [])
         artisan = root / "artisan"
-        if not artisan.exists():
+        if not artisan.exists() or not allow_project_execution:
             return static_routes, None
+
+        php_binary, discovery_warning = self._resolve_php_binary()
+        if not php_binary:
+            return static_routes, discovery_warning
 
         try:
             result = subprocess.run(
-                ["php", "artisan", "route:list", "--json"],
+                [php_binary, "artisan", "route:list", "--json"],
                 cwd=str(root),
                 capture_output=True,
                 text=True,
@@ -195,6 +232,47 @@ class RuntimeContractAnalyzer:
                 )
 
         return imported or static_routes, None
+
+    def _resolve_php_binary(self) -> tuple[str | None, str | None]:
+        """Find PHP even when a desktop process has a smaller PATH than its shell."""
+
+        configured = os.environ.get("BPD_PHP_BINARY", "").strip()
+        if configured:
+            expanded = Path(os.path.expandvars(configured)).expanduser()
+            if expanded.is_file():
+                return str(expanded), None
+            located = shutil.which(configured)
+            if located:
+                return located, None
+            return (
+                None,
+                f"BPD_PHP_BINARY does not point to an executable PHP CLI ({configured}); static routes were used.",
+            )
+
+        located = shutil.which("php")
+        if located:
+            return located, None
+
+        candidates = [
+            Path("C:/php/php.exe"),
+            Path("C:/xampp/php/php.exe"),
+            Path.home() / ".config/herd/bin/php.exe",
+            Path("/opt/homebrew/bin/php"),
+            Path("/usr/local/bin/php"),
+            Path("/usr/bin/php"),
+        ]
+        laragon_root = Path("C:/laragon/bin/php")
+        if laragon_root.is_dir():
+            candidates.extend(sorted(laragon_root.glob("*/php.exe"), reverse=True))
+        for candidate in candidates:
+            if candidate.is_file():
+                return str(candidate), None
+
+        return (
+            None,
+            "PHP CLI was not found, so dynamic Laravel route discovery could not run; "
+            "static routes were used. Add PHP to PATH or set BPD_PHP_BINARY to the PHP executable.",
+        )
 
     def _analyze_static_route(
         self,
@@ -405,8 +483,9 @@ class RuntimeContractAnalyzer:
             return contract, findings, issues
 
         page, payload = render_call
-        render_props = self._extract_php_array_keys(payload) | self._extract_compact_keys(payload)
-        payload_is_unknown = bool(payload.strip()) and not render_props and not self._looks_like_empty_payload(payload)
+        local_render_props = self._extract_php_array_keys(payload) | self._extract_compact_keys(payload)
+        render_props = local_render_props | self._inertia_shared_props
+        payload_is_unknown = bool(payload.strip()) and not local_render_props and not self._looks_like_empty_payload(payload)
         page_file = self._find_inertia_page_file(root, facts, page)
         if page_file is None:
             finding, issue = self._make_issue_and_finding(
@@ -415,7 +494,7 @@ class RuntimeContractAnalyzer:
                 category=Category.REACT_BEST_PRACTICE,
                 severity=Severity.HIGH,
                 title="Inertia page referenced by Laravel route was not found",
-                detail=f"{self._route_label(route)} renders Inertia page '{page}', but no matching page file was found under resources/js/Pages.",
+                detail=f"{self._route_label(route)} renders Inertia page '{page}', but no unique matching component was found in the project inventory.",
                 suggested_fix="Create the page component or update Inertia::render() to the existing component path.",
                 file=method.file_path,
                 line=int(method.line_start or 1),
@@ -460,7 +539,9 @@ class RuntimeContractAnalyzer:
                 metadata={
                     "page": page,
                     "page_file": page_file,
-                    "render_props": sorted(render_props),
+                    "render_props": sorted(local_render_props),
+                    "shared_props": sorted(self._inertia_shared_props),
+                    "effective_props": sorted(render_props),
                     "required_props": sorted(required_props),
                     "missing_props": missing,
                 },
@@ -567,7 +648,10 @@ class RuntimeContractAnalyzer:
         for contract in contracts:
             route = contract.route
             method = self._primary_method(route)
-            if method in MUTATING_METHODS and not allow_mutating_probes:
+            # Runtime probes are deliberately read-only.  The flag is retained
+            # for request compatibility, but must not turn a source-code audit
+            # into an unbounded write-capable test runner.
+            if method in MUTATING_METHODS:
                 summary.skipped["mutating_generated_test_only"] = summary.skipped.get("mutating_generated_test_only", 0) + 1
                 continue
             if method not in SAFE_RUNTIME_METHODS:
@@ -579,6 +663,7 @@ class RuntimeContractAnalyzer:
             if self._route_needs_auth(route):
                 summary.skipped["auth_required"] = summary.skipped.get("auth_required", 0) + 1
                 continue
+            summary.runtime_eligible += 1
             if runtime_unavailable:
                 summary.skipped["runtime_unavailable"] = summary.skipped.get("runtime_unavailable", 0) + 1
                 continue
@@ -621,6 +706,15 @@ class RuntimeContractAnalyzer:
             findings.append(finding)
             summary.issues.append(issue)
             summary.generated_test_items.extend(self._tests_for_route_issue(contract, issue))
+
+        if summary.runtime_eligible == 0:
+            summary.runtime_status = "no_eligible_routes"
+        elif summary.runtime_probed == 0:
+            summary.runtime_status = "unavailable"
+        elif summary.runtime_probed < summary.runtime_eligible:
+            summary.runtime_status = "partial"
+        else:
+            summary.runtime_status = "verified"
 
     def _validation_contract_for_method(
         self,
@@ -750,12 +844,17 @@ class RuntimeContractAnalyzer:
             path
             for path in (getattr(facts, "files", []) or [])
             if path.replace("\\", "/").endswith((".tsx", ".jsx", ".ts", ".js", ".vue"))
-            and "/resources/js/" in f"/{path.replace('\\', '/')}"
         ]
         if not candidates:
-            js_root = root / "resources" / "js"
-            if js_root.exists():
-                candidates = [p.relative_to(root).as_posix() for p in js_root.rglob("*") if p.suffix in {".tsx", ".jsx", ".ts", ".js", ".vue"}]
+            # Facts normally contain the complete pruned inventory.  Minimal
+            # fixtures may only provide test files; do not rediscover just
+            # Laravel's conventional resources/js tree, which misses renamed
+            # frontend roots and performs an unbounded walk.
+            candidates = [
+                path
+                for path in (getattr(facts, "test_files", []) or [])
+                if path.replace("\\", "/").endswith((".tsx", ".jsx", ".ts", ".js", ".vue"))
+            ]
 
         for rel_path in candidates:
             source = self._read_file(root, rel_path)
@@ -811,8 +910,8 @@ class RuntimeContractAnalyzer:
             tests.append(
                 self._build_feature_test(
                     route,
-                    title=f"Generated contract test for {self._route_label(route)}",
-                    reason="Mutating route was not probed against the real app; generated test only.",
+                    title=f"Generated smoke-test scaffold for {self._route_label(route)}",
+                    reason="Mutating routes are not runtime-probed; review fixtures and authentication before committing this scaffold.",
                     issue_ids=[],
                     required_fields=contract.required_fields,
                     inertia_page=contract.inertia_page,
@@ -853,27 +952,37 @@ class RuntimeContractAnalyzer:
         payload = self._sample_payload(required_fields)
         payload_php = self._php_array_literal(payload, indent="    ")
         test_name = self._pest_test_name(title, route)
+        quoted_uri = self._php_quote(uri)
         assertions: list[str] = []
         if auth_required:
             assertions.append("    $this->markTestSkipped('Add an authenticated test user/factory for this route middleware.');")
-        if method in {"post", "put", "patch", "delete"} and required_fields:
-            assertions.append(f"    $this->{method}('{uri}', [])->assertSessionHasErrors({self._php_string_list(sorted(required_fields))});")
-        call_payload = f", {payload_php}" if payload else ""
-        if method in {"post", "put", "patch", "delete"}:
-            assertions.append(f"    $response = $this->{method}('{uri}'{call_payload});")
         else:
-            assertions.append(f"    $response = $this->{method}('{uri}');")
-        assertions.append("    $response->assertStatus(fn ($status) => $status < 500);")
-        if inertia_page:
-            assertions.append(f"    $response->assertInertia(fn ($page) => $page->component('{inertia_page}')")
-            for prop in sorted(inertia_props):
-                assertions.append(f"        ->has('{prop}')")
-            assertions[-1] = assertions[-1] + ";"
+            expects_json = self._route_expects_json(route)
+            request_method = f"{method}Json" if expects_json else method
+            if method in MUTATING_METHODS_LOWER and required_fields:
+                validation_assertion = (
+                    f"assertStatus(422)->assertJsonValidationErrors({self._php_string_list(sorted(required_fields))})"
+                    if expects_json
+                    else f"assertSessionHasErrors({self._php_string_list(sorted(required_fields))})"
+                )
+                assertions.append(f"    $this->{request_method}({quoted_uri}, [])->{validation_assertion};")
+            call_payload = f", {payload_php}" if payload else ""
+            if method in MUTATING_METHODS_LOWER:
+                assertions.append(f"    $response = $this->{request_method}({quoted_uri}{call_payload});")
+            else:
+                assertions.append(f"    $response = $this->{request_method}({quoted_uri});")
+            assertions.append("    $this->assertLessThan(500, $response->getStatusCode());")
+            if inertia_page:
+                inertia_chain = [
+                    f"    $response->assertInertia(fn ($page) => $page->component({self._php_quote(inertia_page)})",
+                ]
+                for prop in sorted(inertia_props):
+                    inertia_chain.append(f"        ->has({self._php_quote(prop)})")
+                inertia_chain[-1] += ");"
+                assertions.extend(inertia_chain)
         content = "\n".join(
             [
                 "<?php",
-                "",
-                "use function Pest\\Laravel\\{get, post, put, patch, delete};",
                 "",
                 f"test('{test_name}', function () {{",
                 *assertions,
@@ -888,6 +997,7 @@ class RuntimeContractAnalyzer:
             route_name=route.name,
             title=title,
             reason=reason,
+            file_name=self._contract_test_file_name(route, title),
             content=content,
             issue_ids=issue_ids,
         )
@@ -1037,10 +1147,7 @@ class RuntimeContractAnalyzer:
             return self._file_cache[rel_path]
         path = Path(rel_path)
         full_path = path if path.is_absolute() else root / rel_path
-        try:
-            content = full_path.read_text(encoding="utf-8", errors="replace")
-        except Exception:
-            content = ""
+        content = read_text_cached(full_path)
         self._file_cache[rel_path] = content
         return content
 
@@ -1155,48 +1262,284 @@ class RuntimeContractAnalyzer:
         return payload.strip().replace(" ", "") in {"[]", "array()"}
 
     def _find_inertia_page_file(self, root: Path, facts: Facts, page: str) -> str | None:
-        normalized = page.strip("/").replace("\\", "/")
-        # Try both Pages/ and pages/ conventions
-        roots = ("resources/js/Pages", "resources/js/pages", "js/Pages", "js/pages")
-        candidates = [
-            f"{r}/{normalized}.{ext}"
-            for r in roots
-            for ext in ("tsx", "jsx", "ts", "js", "vue")
-        ] + [
-            f"{r}/{normalized}/Index.{ext}"
-            for r in roots
-            for ext in ("tsx", "jsx", "ts", "js", "vue")
-        ]
-        files = {self._normalize_rel_path(path) for path in (getattr(facts, "files", []) or [])}
-        files_lower = {path.lower(): path for path in files}
-        for candidate in candidates:
-            if candidate in files or (root / candidate).exists():
-                return candidate
-            found = files_lower.get(candidate.lower())
-            if found:
-                return found
-        return None
+        normalized = page.strip("/").replace("\\", "/").lower()
+        if not normalized:
+            return None
+
+        supported = {".tsx", ".jsx", ".ts", ".js", ".vue"}
+        inventory = {
+            self._normalize_rel_path(path)
+            for path in (getattr(facts, "files", []) or [])
+            if Path(str(path)).suffix.lower() in supported
+        }
+        scored: list[tuple[int, str]] = []
+        page_leaf = normalized.rsplit("/", 1)[-1]
+        for relative_path in inventory:
+            module_path = str(Path(relative_path).with_suffix("")).replace("\\", "/").lower()
+            leaf = module_path.rsplit("/", 1)[-1]
+            score = 0
+            if module_path == normalized or module_path.endswith(f"/{normalized}"):
+                score = 100
+            elif module_path.endswith(f"/{normalized}/index"):
+                score = 95
+            elif leaf == page_leaf:
+                score = 60
+            if score:
+                scored.append((score, relative_path))
+
+        if not scored:
+            return None
+        best_score = max(score for score, _ in scored)
+        best = sorted({path for score, path in scored if score == best_score})
+        # Ambiguity is safer than silently binding a controller to the wrong
+        # same-named page in a monorepo or multi-frontend application.
+        return best[0] if len(best) == 1 else None
+
+    def _collect_inertia_shared_props(self, root: Path, facts: Facts) -> set[str]:
+        candidate_files: set[str] = set()
+        for method in list(getattr(facts, "methods", []) or []):
+            calls = " ".join(str(call) for call in list(getattr(method, "call_sites", []) or [])).lower()
+            if str(getattr(method, "name", "") or "").lower() == "share" or (
+                "inertia" in calls and "share" in calls
+            ):
+                candidate_files.add(str(getattr(method, "file_path", "") or ""))
+        for class_info in list(getattr(facts, "classes", []) or []):
+            parent = str(getattr(class_info, "extends", "") or "").replace("/", "\\").lower()
+            if parent == "middleware" or parent.endswith("\\middleware"):
+                candidate_files.add(str(getattr(class_info, "file_path", "") or ""))
+
+        shared: set[str] = set()
+        for relative_path in sorted(path for path in candidate_files if path):
+            source = self._read_file(root, relative_path)
+            if not source:
+                continue
+            for method_match in re.finditer(r"\bfunction\s+share\s*\(", source, flags=re.IGNORECASE):
+                method_open = source.find("{", method_match.end())
+                if method_open < 0:
+                    continue
+                method_body = self._balanced_content(source, method_open, "{", "}")
+                if method_body:
+                    shared.update(self._extract_top_level_php_array_keys(method_body[0]))
+            for call_match in re.finditer(r"\bInertia\s*::\s*share\s*\(", source, flags=re.IGNORECASE):
+                call_body = self._balanced_body(source, call_match.end() - 1)
+                if call_body is None:
+                    continue
+                arguments = self._split_args(call_body)
+                if not arguments:
+                    continue
+                literal_key = re.match(r"\s*['\"]([^'\"]+)['\"]", arguments[0])
+                if literal_key:
+                    shared.add(literal_key.group(1).split(".", 1)[0])
+                else:
+                    shared.update(self._extract_top_level_php_array_keys(arguments[0]))
+        return {prop.split(".", 1)[0] for prop in shared if prop}
+
+    def _extract_top_level_php_array_keys(self, expression: str) -> set[str]:
+        open_index = expression.find("[")
+        if open_index < 0:
+            return set()
+        balanced = self._balanced_content(expression, open_index, "[", "]")
+        if not balanced:
+            return set()
+        keys: set[str] = set()
+        for item in self._split_args(balanced[0]):
+            match = re.match(r"\s*['\"]([^'\"]+)['\"]\s*=>", item)
+            if match:
+                keys.add(match.group(1))
+        return keys
 
     def _extract_required_react_props(self, source: str) -> set[str]:
-        typed_props: set[str] = set()
-        for match in re.finditer(r"(?:interface|type)\s+\w*Props\s*(?:=\s*)?\{(?P<body>[\s\S]*?)\}", source or "", flags=re.DOTALL):
-            body = match.group("body")
-            for prop in re.finditer(r"^\s*([A-Za-z_][A-Za-z0-9_]*)\s*(\?)?\s*:", body, flags=re.MULTILINE):
-                if prop.group(2) != "?":
-                    typed_props.add(prop.group(1))
-        if typed_props:
-            return typed_props
+        """Return required props for the default-exported page component only.
 
-        props: set[str] = set()
-        for match in re.finditer(r"(?:function\s+\w+|const\s+\w+\s*=\s*\(|export\s+default\s+function\s*\w*)\s*\(\s*\{(?P<body>[^}]*)\}", source or "", flags=re.DOTALL):
-            for part in self._split_args(match.group("body")):
+        A page file can contain nested dialogs and helpers with callback props. Those
+        are client-only implementation details and can never be supplied by Laravel's
+        serializable Inertia payload. Scanning every function in the file caused those
+        helper props to be attributed to the page boundary.
+        """
+
+        source = source or ""
+        parameters = self._default_export_component_parameters(source)
+        if parameters is None:
+            return set()
+        arguments = self._split_args(parameters)
+        if not arguments:
+            return set()
+        first = arguments[0].strip()
+        if not first:
+            return set()
+
+        if first.startswith("{"):
+            destructured = self._balanced_content(first, first.find("{"), "{", "}")
+            if destructured is None:
+                return set()
+            body, close_index = destructured
+            destructured_props: set[str] = set()
+            defaulted_props: set[str] = set()
+            for part in self._split_args(body):
                 name = re.match(r"\s*([A-Za-z_][A-Za-z0-9_]*)\s*(?:[:=,]|$)", part)
                 if not name:
                     continue
                 prop_name = name.group(1)
-                if prop_name not in {"className", "children"}:
-                    props.add(prop_name)
-        return props
+                if prop_name in {"className", "children"}:
+                    continue
+                destructured_props.add(prop_name)
+                if "=" in part:
+                    defaulted_props.add(prop_name)
+
+            annotation = first[close_index + 1 :].strip()
+            typed_required = self._required_props_from_annotation(source, annotation)
+            required = typed_required if typed_required is not None else destructured_props
+            return required - defaulted_props - {"className", "children"}
+
+        parameter = re.match(
+            r"(?P<name>[A-Za-z_][A-Za-z0-9_]*)\s*(?P<optional>\?)?\s*:\s*(?P<type>[A-Za-z_][A-Za-z0-9_]*)",
+            first,
+        )
+        if not parameter or parameter.group("optional") == "?":
+            return set()
+        return self._required_props_from_named_type(source, parameter.group("type"))
+
+    def _default_export_component_parameters(self, source: str) -> str | None:
+        direct = re.search(r"\bexport\s+default\s+function(?:\s+[A-Za-z_][A-Za-z0-9_]*)?\s*\(", source)
+        if direct:
+            open_index = direct.end() - 1
+            balanced = self._balanced_content(source, open_index, "(", ")")
+            return balanced[0] if balanced else None
+
+        anonymous_arrow = re.search(r"\bexport\s+default\s*\(", source)
+        if anonymous_arrow:
+            open_index = anonymous_arrow.end() - 1
+            balanced = self._balanced_content(source, open_index, "(", ")")
+            return balanced[0] if balanced else None
+
+        export = re.search(r"\bexport\s+default\s+(?P<expression>[^;\r\n]+)\s*;", source)
+        if not export:
+            return None
+        expression = export.group("expression").strip()
+        identifier = re.fullmatch(r"([A-Za-z_][A-Za-z0-9_]*)", expression)
+        if identifier:
+            component = identifier.group(1)
+        else:
+            wrapped = re.match(
+                r"(?:[A-Za-z_][A-Za-z0-9_]*\.)*[A-Za-z_][A-Za-z0-9_]*\s*\(\s*([A-Za-z_][A-Za-z0-9_]*)",
+                expression,
+            )
+            if not wrapped:
+                return None
+            component = wrapped.group(1)
+        component_name = re.escape(component)
+        declarations = (
+            rf"\bfunction\s+{component_name}\s*\(",
+            rf"\b(?:const|let)\s+{component_name}(?:\s*:\s*[^=]+)?\s*=\s*\(",
+        )
+        for pattern in declarations:
+            declaration = re.search(pattern, source)
+            if not declaration:
+                continue
+            open_index = declaration.end() - 1
+            balanced = self._balanced_content(source, open_index, "(", ")")
+            if balanced:
+                return balanced[0]
+        return None
+
+    def _required_props_from_annotation(self, source: str, annotation: str) -> set[str] | None:
+        annotation = annotation.strip()
+        if not annotation.startswith(":"):
+            return None
+        annotation = annotation[1:].strip()
+        if annotation.startswith("{"):
+            balanced = self._balanced_content(annotation, 0, "{", "}")
+            return self._required_props_from_type_body(balanced[0]) if balanced else set()
+        named = re.match(r"([A-Za-z_][A-Za-z0-9_]*)", annotation)
+        return self._required_props_from_named_type(source, named.group(1)) if named else set()
+
+    def _required_props_from_named_type(
+        self,
+        source: str,
+        type_name: str,
+        visited: set[str] | None = None,
+    ) -> set[str]:
+        visited = set(visited or ())
+        if type_name in visited:
+            return set()
+        visited.add(type_name)
+        escaped = re.escape(type_name)
+        interface = re.search(
+            rf"\binterface\s+{escaped}(?:\s+extends\s+(?P<bases>[^{{]+))?\s*\{{",
+            source,
+        )
+        if interface:
+            balanced = self._balanced_content(source, interface.end() - 1, "{", "}")
+            required = self._required_props_from_type_body(balanced[0]) if balanced else set()
+            for base in str(interface.group("bases") or "").split(","):
+                base_name = re.match(r"\s*([A-Za-z_][A-Za-z0-9_]*)", base)
+                if base_name:
+                    required.update(
+                        self._required_props_from_named_type(
+                            source,
+                            base_name.group(1),
+                            visited,
+                        ),
+                    )
+            return required
+
+        alias = re.search(rf"\btype\s+{escaped}\s*=", source)
+        if not alias:
+            return set()
+        search_end = min(len(source), alias.end() + 4_000)
+        object_open = source.find("{", alias.end(), search_end)
+        prefix_end = object_open if object_open >= 0 else search_end
+        semicolon = source.find(";", alias.end(), prefix_end)
+        if object_open < 0 or semicolon >= 0:
+            return set()
+        balanced = self._balanced_content(source, object_open, "{", "}")
+        required = self._required_props_from_type_body(balanced[0]) if balanced else set()
+        prefix = source[alias.end() : object_open].strip()
+        for base in re.findall(r"(?:^|&)\s*([A-Za-z_][A-Za-z0-9_]*)\s*(?=&|$)", prefix):
+            required.update(self._required_props_from_named_type(source, base, visited))
+        return required
+
+    @staticmethod
+    def _required_props_from_type_body(body: str) -> set[str]:
+        return {
+            match.group(1)
+            for match in re.finditer(
+                r"(?:^|[;,]\s*)\s*([A-Za-z_][A-Za-z0-9_]*)\s*(\?)?\s*:",
+                body,
+                flags=re.MULTILINE,
+            )
+            if match.group(2) != "?"
+        }
+
+    @staticmethod
+    def _balanced_content(source: str, open_index: int, opener: str, closer: str) -> tuple[str, int] | None:
+        if open_index < 0 or open_index >= len(source) or source[open_index] != opener:
+            return None
+        depth = 0
+        quote: str | None = None
+        escaped = False
+        index = open_index
+        while index < len(source):
+            char = source[index]
+            if quote:
+                if escaped:
+                    escaped = False
+                elif char == "\\":
+                    escaped = True
+                elif char == quote:
+                    quote = None
+                index += 1
+                continue
+            if char in {"'", '"', "`"}:
+                quote = char
+            elif char == opener:
+                depth += 1
+            elif char == closer:
+                depth -= 1
+                if depth == 0:
+                    return source[open_index + 1 : index], index
+            index += 1
+        return None
 
     def _extract_php_array_keys(self, source: str) -> set[str]:
         return {
@@ -1383,8 +1726,8 @@ class RuntimeContractAnalyzer:
         return routes
 
     def _normalize_mode(self, mode: str | None) -> str:
-        mode = str(mode or "hybrid").strip().lower()
-        return mode if mode in {"off", "static", "hybrid"} else "hybrid"
+        mode = str(mode or "static").strip().lower()
+        return mode if mode in {"off", "static", "hybrid"} else "static"
 
     def _normalize_scope(self, scope: str | None) -> str:
         scope = str(scope or "all").strip().lower()
@@ -1412,6 +1755,28 @@ class RuntimeContractAnalyzer:
         uri = self._normalize_uri(route.uri).lower()
         return "auth" in middleware or uri.startswith("admin") or "/admin/" in f"/{uri}/"
 
+    def _route_expects_json(self, route: RouteInfo) -> bool:
+        middleware = {
+            str(item).strip().lower().split(":", 1)[0]
+            for item in (route.middleware or [])
+            if str(item).strip()
+        }
+        if "api" in middleware:
+            return True
+        if "web" in middleware:
+            return False
+        uri = self._normalize_uri(route.uri).lower()
+        return uri == "api" or uri.startswith("api/")
+
+    def _runtime_eligible_count(self, contracts: Iterable[RouteContract]) -> int:
+        return sum(
+            1
+            for contract in contracts
+            if self._primary_method(contract.route) in SAFE_RUNTIME_METHODS
+            and not self._extract_route_params(contract.route.uri)
+            and not self._route_needs_auth(contract.route)
+        )
+
     def _extract_route_params(self, uri: str) -> list[str]:
         return [
             match.group(1).rstrip("?")
@@ -1428,13 +1793,10 @@ class RuntimeContractAnalyzer:
         candidates = [explicit] if explicit else []
         env_path = root / ".env"
         if env_path.exists():
-            try:
-                for line in env_path.read_text(encoding="utf-8", errors="replace").splitlines():
-                    if line.strip().startswith("APP_URL="):
-                        candidates.append(line.split("=", 1)[1].strip().strip('"\''))
-                        break
-            except Exception:
-                pass
+            for line in read_text_cached(env_path).splitlines():
+                if line.strip().startswith("APP_URL="):
+                    candidates.append(line.split("=", 1)[1].strip().strip('"\''))
+                    break
         for candidate in candidates:
             candidate = str(candidate or "").strip().rstrip("/")
             if not candidate:
@@ -1453,7 +1815,8 @@ class RuntimeContractAnalyzer:
     def _safe_http_get(self, url: str) -> tuple[int, str]:
         request = urllib.request.Request(url, method="GET", headers={"Accept": "text/html,application/json"})
         try:
-            with urllib.request.urlopen(request, timeout=self.runtime_timeout_seconds) as response:
+            opener = urllib.request.build_opener(_NoRedirectHandler())
+            with opener.open(request, timeout=self.runtime_timeout_seconds) as response:
                 body = response.read(4096).decode("utf-8", errors="replace")
                 return int(response.status), body
         except urllib.error.HTTPError as exc:
@@ -1503,6 +1866,9 @@ class RuntimeContractAnalyzer:
         escaped = str(value).replace("\\", "\\\\").replace("'", "\\'")
         return f"'{escaped}'"
 
+    def _php_quote(self, value: str) -> str:
+        return self._php_value(str(value))
+
     def _php_string_list(self, values: list[str]) -> str:
         return "[" + ", ".join("'" + value.replace("'", "\\'") + "'" for value in values) + "]"
 
@@ -1513,9 +1879,18 @@ class RuntimeContractAnalyzer:
         return normalized or "/"
 
     def _pest_test_name(self, title: str, route: RouteInfo) -> str:
-        text = f"{self._route_label(route)} {title}".lower()
+        route_label = self._route_label(route).lower()
+        title_text = str(title or "runtime contract test").lower()
+        text = title_text if route_label in title_text else f"{title_text} {route_label}"
         text = re.sub(r"[^a-z0-9 /:_-]+", "", text)
         return text[:140].replace("'", "")
+
+    def _contract_test_file_name(self, route: RouteInfo, title: str) -> str:
+        route_key = route.name or f"{self._primary_method(route)} {self._normalize_uri(route.uri) or 'root'}"
+        words = re.findall(r"[A-Za-z0-9]+", route_key)
+        stem = "".join(word[:1].upper() + word[1:] for word in words)[:72] or "Route"
+        suffix = self._short_hash(f"{self._primary_method(route)}:{route.uri}:{title}")
+        return f"tests/Feature/RuntimeContractGuard/{stem}_{suffix}Test.php"
 
     def _short_hash(self, text: str) -> str:
         return hashlib.sha1(text.encode("utf-8", errors="ignore")).hexdigest()[:12]

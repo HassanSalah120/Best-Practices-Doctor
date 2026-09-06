@@ -3,7 +3,9 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+from core.source_store import read_text_cached
 from rules.base import Rule
+from rules.devops._helpers import iter_project_files, rel_path
 from schemas.facts import Facts
 from schemas.finding import Category, Finding, FindingClassification, Severity
 from schemas.metrics import MethodMetrics
@@ -38,23 +40,23 @@ class MissingModelObserverRegistrationRule(Rule):
     _OBSERVER_METHODS = ("created", "updated", "deleted", "saving", "saved", "creating", "deleting")
 
     def analyze(self, facts: Facts, metrics: dict[str, MethodMetrics] | None = None) -> list[Finding]:
-        root = Path(getattr(facts, "project_path", "") or ".")
-        observers = self._observer_files(root)
+        project_sources = self._project_php_sources(facts)
+        observers = self._observer_files(facts, project_sources)
         if not observers:
             return []
-        provider_text = self._provider_text(root)
+        registration_text = "\n".join(text for _, text in project_sources)
         findings: list[Finding] = []
         for path, class_name, line in observers:
-            if self._is_registered(class_name, provider_text):
+            if self._is_registered(class_name, registration_text):
                 continue
-            rel = path.relative_to(root).as_posix()
+            rel = rel_path(facts, path)
             findings.append(
                 self.create_finding(
                     title="Observer class is not registered",
                     file=rel,
                     line_start=line,
                     context=f"observer:{class_name}",
-                    description=f"{class_name} defines observer methods, but no ServiceProvider registration was found.",
+                    description=f"{class_name} defines observer methods, but no observer registration was found.",
                     why_it_matters="An unregistered Observer class never receives model lifecycle events, so its side effects silently do nothing.",
                     suggested_fix=self.fix_suggestion,
                     confidence=0.78,
@@ -64,40 +66,48 @@ class MissingModelObserverRegistrationRule(Rule):
             )
         return findings
 
-    def _observer_files(self, root: Path) -> list[tuple[Path, str, int]]:
+    def _project_php_sources(self, facts: Facts) -> list[tuple[Path, str]]:
+        out: list[tuple[Path, str]] = []
+        for path in iter_project_files(facts, "*.php"):
+            text = read_text_cached(path)
+            if text:
+                out.append((path, text))
+        return out
+
+    def _observer_files(
+        self,
+        facts: Facts,
+        project_sources: list[tuple[Path, str]],
+    ) -> list[tuple[Path, str, int]]:
         out: list[tuple[Path, str, int]] = []
-        base = root / "app" / "Observers"
-        if not base.exists():
-            return out
-        for path in base.rglob("*.php"):
-            try:
-                text = path.read_text(encoding="utf-8", errors="replace")
-            except Exception:
-                continue
+        class_paths = {
+            str(getattr(cls, "file_path", "") or "").replace("\\", "/").lower(): str(getattr(cls, "name", "") or "")
+            for cls in (facts.classes or [])
+        }
+        root = Path(getattr(facts, "project_path", "") or ".")
+        for path, text in project_sources:
             if not any(re.search(rf"\bfunction\s+{name}\s*\(", text) for name in self._OBSERVER_METHODS):
                 continue
             match = re.search(r"\bclass\s+([A-Za-z0-9_]+)", text)
             if not match:
                 continue
-            out.append((path, match.group(1), text.count("\n", 0, match.start()) + 1))
+            class_name = match.group(1)
+            try:
+                relative = path.relative_to(root).as_posix().lower()
+            except ValueError:
+                relative = path.as_posix().lower()
+            fact_name = class_paths.get(relative, "")
+            if not class_name.lower().endswith("observer") and not fact_name.lower().endswith("observer"):
+                continue
+            out.append((path, class_name, text.count("\n", 0, match.start()) + 1))
         return out
 
-    def _provider_text(self, root: Path) -> str:
-        provider_root = root / "app" / "Providers"
-        chunks: list[str] = []
-        if provider_root.exists():
-            for path in provider_root.rglob("*.php"):
-                try:
-                    chunks.append(path.read_text(encoding="utf-8", errors="replace"))
-                except Exception:
-                    continue
-        return "\n".join(chunks)
-
-    def _is_registered(self, class_name: str, provider_text: str) -> bool:
-        if not provider_text:
+    def _is_registered(self, class_name: str, project_text: str) -> bool:
+        if not project_text:
             return False
         escaped = re.escape(class_name)
         return bool(
-            re.search(rf"\b{escaped}::class\b", provider_text)
-            and (re.search(r"::observe\s*\(", provider_text) or "$observers" in provider_text),
+            re.search(rf"::observe\s*\(\s*(?:new\s+)?(?:\\?[A-Za-z_][A-Za-z0-9_]*\\)*{escaped}(?:::class)?\b", project_text)
+            or re.search(rf"#\[[^\]]*\bObservedBy\s*\([^\]]*\b{escaped}::class\b", project_text, re.DOTALL)
+            or re.search(rf"\$observers\s*=\s*\[[^;]*\b{escaped}::class\b", project_text, re.DOTALL),
         )

@@ -8,7 +8,10 @@ from __future__ import annotations
 
 import re
 
+from core.semantic_roles import is_controller_source
 from rules.base import Rule
+from rules.laravel._inertia_helpers import route_targets_controller_file
+from rules.laravel._route_helpers import is_api_route_file
 from schemas.facts import Facts
 from schemas.finding import Category, Finding, Severity
 from schemas.metrics import MethodMetrics
@@ -54,6 +57,7 @@ class ControllerReturningViewInApiRule(Rule):
         "vendor/",
         "/vendor/",
     )
+    _API_NAMESPACE_PATTERN = re.compile(r"namespace\s+[^;]*\\api(?:\\|;)", re.IGNORECASE)
     severity_weight = 0
     confidence = 'medium'
     fix_suggestion = 'Move the controller returning view in api responsibility into the appropriate service, action, repository, or boundary object. Keep controllers and UI components focused on orchestration only.'
@@ -90,25 +94,13 @@ class ControllerReturningViewInApiRule(Rule):
         if any(allow in norm_path for allow in self._ALLOWLIST_PATHS):
             return findings
 
-        # Only check API controllers
-        is_api_controller = (
-            "api" in norm_path or
-            "/api/" in norm_path or
-            "ApiController" in file_path or
-            "Api\\" in file_path.replace("/", "\\")
-        )
-
-        if not is_api_controller:
-            # Check if routes indicate this is an API endpoint
-            is_api_route = any(
-                "api/" in (r.uri or "").lower()
-                for r in facts.routes
-                if r.file_path == file_path
-            )
-            if not is_api_route:
-                return findings
-
         text = content or ""
+        if not is_controller_source(file_path, text, facts):
+            return findings
+        api_context, api_evidence = self._detect_api_context(file_path, text, facts)
+        if not api_context:
+            return findings
+
         lines = text.split("\n")
 
         for i, line in enumerate(lines, 1):
@@ -176,7 +168,31 @@ class ControllerReturningViewInApiRule(Rule):
                     ),
                     confidence=0.75,
                     tags=["architecture", "api", "rest", "laravel"],
+                    evidence_signals=api_evidence + ["response_kind=blade_view"],
                 ),
             )
 
         return findings
+
+    def _detect_api_context(self, file_path: str, content: str, facts: Facts) -> tuple[bool, list[str]]:
+        evidence: list[str] = []
+        if facts.routes:
+            for route in facts.routes:
+                if is_api_route_file(route) and route_targets_controller_file(route, file_path, facts):
+                    evidence.append("api_context=api_route_controller_match")
+                    return True, evidence
+            return False, evidence
+
+        # Isolated-file fallback: use conventional API namespace/name signals
+        # only when the project route inventory is unavailable.
+        norm_path = (file_path or "").replace("\\", "/").lower()
+        if "/http/controllers/api/" in norm_path:
+            evidence.append("api_context=controller_path_fallback")
+            return True, evidence
+        if norm_path.endswith("apicontroller.php"):
+            evidence.append("api_context=controller_name_fallback")
+            return True, evidence
+        if self._API_NAMESPACE_PATTERN.search(content or ""):
+            evidence.append("api_context=namespace_fallback")
+            return True, evidence
+        return False, evidence

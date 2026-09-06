@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 import re
-from pathlib import Path
 
+from rules.devops._helpers import read_project_file
 from rules.base import Rule
+from rules.laravel._route_helpers import is_api_route_file, middleware_bases
 from schemas.facts import Facts
 from schemas.finding import Category, Finding, FindingClassification, Severity
 from schemas.metrics import MethodMetrics
@@ -45,7 +46,7 @@ class MissingApiRateLimitHeadersRule(Rule):
         throttled = [
             route
             for route in getattr(facts, "routes", []) or []
-            if self._is_api_route(route) and any("throttle" in str(mw).lower() for mw in route.middleware or [])
+            if self._is_api_route(route) and "throttle" in middleware_bases(route.middleware or [])
         ]
         # Laravel's ThrottleRequests middleware emits quota/retry headers.
         # Absence of duplicated application code is not evidence that those
@@ -75,33 +76,19 @@ class MissingApiRateLimitHeadersRule(Rule):
         ]
 
     def _is_api_route(self, route: object) -> bool:
-        from rules.laravel._route_helpers import is_api_route_file
-        uri = str(getattr(route, "uri", "") or "").strip("/").lower()
-        if uri.startswith("api/"):
-            return True
-        if "api" in " ".join(str(mw or "").lower() for mw in getattr(route, "middleware", []) or []):
-            return True
-        fp = str(getattr(route, "file_path", "") or "").replace("\\", "/").lower()
-        return is_api_route_file(fp)
+        return is_api_route_file(route)
 
     def _find_rate_limit_header_stripping(self, facts: Facts) -> tuple[str, int] | None:
-        root = Path(getattr(facts, "project_path", "") or ".")
         files = list(getattr(facts, "files", []) or [])
         if not files:
-            try:
-                files = [path.relative_to(root).as_posix() for path in root.rglob("*") if path.is_file()]
-            except Exception:
-                files = []
+            files = []
         for rel in files:
             norm = str(rel).replace("\\", "/")
             if not norm.endswith((".php", ".ts", ".tsx", ".js", ".jsx")):
                 continue
             if any(part in norm for part in ("vendor/", "node_modules/")):
                 continue
-            try:
-                text = (root / norm).read_text(encoding="utf-8", errors="replace")
-            except Exception:
-                continue
+            text = read_project_file(facts, norm)
             pattern = re.compile(
                 r"(?:withoutHeader|removeHeader|headers->remove)\s*\(\s*['\"]"
                 r"(?:X-RateLimit(?:-[A-Za-z-]+)?|Retry-After)['\"]",

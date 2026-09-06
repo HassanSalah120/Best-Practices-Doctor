@@ -1,3 +1,4 @@
+import os
 from pathlib import Path
 
 from core.pipeline.stage_cache import StageCacheManager
@@ -33,3 +34,23 @@ def test_stage_cache_invalidates_on_manifest_change(tmp_path: Path):
     target.write_text("two\nthree\n", encoding="utf-8")
     manager2 = StageCacheManager(str(project))
     assert manager2.load("build_facts", payload) is None
+
+
+def test_stage_cache_uses_content_for_same_size_same_timestamp_source_edit(tmp_path: Path):
+    project = tmp_path / "project"
+    project.mkdir(parents=True)
+    target = project / "routes.php"
+    target.write_text("auth\n", encoding="utf-8")
+    original_stat = target.stat()
+
+    manager = StageCacheManager(str(project))
+    payload = {"k": "content-safe"}
+    manager.save("run_rules", {"findings": ["old"]}, payload)
+    assert manager.load("run_rules", payload) is not None
+
+    target.write_text("none\n", encoding="utf-8")
+    os.utime(target, ns=(original_stat.st_atime_ns, original_stat.st_mtime_ns))
+
+    manager2 = StageCacheManager(str(project))
+    assert manager2.load("run_rules", payload) is None
+    assert manager2.get_stats()["manifest"]["content_hashed_files"] == 1

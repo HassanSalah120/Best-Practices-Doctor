@@ -65,6 +65,11 @@ class InertiaPageMissingErrorBoundaryRule(Rule):
                 confidence=0.72,
                 tags=["react", "inertia", "stability"],
                 evidence_signals=["inertia_import=true", "error_boundary=false", "page_data_signal=true"],
+                metadata={
+                    "overlap_group": "react-error-boundary",
+                    "overlap_scope": file_path,
+                    "overlap_rank": 90,
+                },
             ),
         ]
 

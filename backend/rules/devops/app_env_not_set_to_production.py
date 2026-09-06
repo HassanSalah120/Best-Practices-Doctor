@@ -7,7 +7,14 @@ from schemas.facts import Facts
 from schemas.finding import Category, Finding, FindingClassification, Severity
 from schemas.metrics import MethodMetrics
 
-from ._helpers import env_value, is_laravel_project, line_for_key, read_project_file
+from ._helpers import (
+    env_value,
+    is_laravel_project,
+    production_config_files,
+    read_path,
+    read_project_file,
+    rel_path,
+)
 
 
 class AppEnvNotSetToProductionRule(Rule):
@@ -20,8 +27,8 @@ class AppEnvNotSetToProductionRule(Rule):
     type = "ast"
     severity_weight = 5
     confidence = "medium"
-    fix_suggestion = "Set APP_ENV=production in .env.example as the safe default. Override to local in personal .env files."
-    examples = {"bad": "APP_ENV=local", "good": "APP_ENV=production"}
+    fix_suggestion = "Keep development defaults in .env.example, but set APP_ENV=production in the actual production runtime or deployment manifest."
+    examples = {"bad": ".env.production: APP_ENV=local", "good": ".env.production: APP_ENV=production"}
     priority = 2
     group = "DevOps"
     applies_to = ["global"]
@@ -37,24 +44,6 @@ class AppEnvNotSetToProductionRule(Rule):
         if not is_laravel_project(facts):
             return []
         findings: list[Finding] = []
-        env_example = read_project_file(facts, ".env.example")
-        value = env_value(env_example, "APP_ENV")
-        if value in {"local", "development"}:
-            findings.append(
-                self.create_finding(
-                    title=".env.example defaults APP_ENV to development mode",
-                    file=".env.example",
-                    line_start=line_for_key(env_example, "APP_ENV"),
-                    context=".env.example:APP_ENV",
-                    description=f".env.example sets APP_ENV={value}.",
-                    why_it_matters="Production servers copied from the example can inherit development behavior.",
-                    suggested_fix=self.fix_suggestion,
-                    confidence=0.78,
-                    tags=["devops", "env", "laravel"],
-                    evidence_signals=[f"env_example_app_env={value}"],
-                ),
-            )
-
         app_config = read_project_file(facts, "config/app.php")
         match = re.search(r"""['\""]env['\""]\s*=>\s*['\""](?:local|development)['\""]""", app_config, re.IGNORECASE)
         if match:
@@ -66,10 +55,30 @@ class AppEnvNotSetToProductionRule(Rule):
                     context="config/app.php:env",
                     description="The Laravel env config is hardcoded to local.",
                     why_it_matters="Hardcoded local environment defaults can disable production-safe behavior.",
-                    suggested_fix="Use 'env' => env('APP_ENV', 'production') or another explicit production-safe default.",
-                    confidence=0.8,
+                    suggested_fix="Read APP_ENV from the runtime environment instead of hardcoding it in config/app.php.",
+                    confidence=0.94,
                     tags=["devops", "env", "laravel"],
                     evidence_signals=["config_env_literal_local=true"],
+                ),
+            )
+        for path in production_config_files(facts):
+            text = read_path(path)
+            value = env_value(text, "APP_ENV")
+            if value not in {"local", "development", "testing"}:
+                continue
+            relative = rel_path(facts, path)
+            findings.append(
+                self.create_finding(
+                    title="Production deployment config selects a development environment",
+                    file=relative,
+                    line_start=text.count("\n", 0, re.search(r"APP_ENV\s*=", text, re.IGNORECASE).start()) + 1,
+                    context=f"{relative}:APP_ENV",
+                    description=f"A production/deployment-specific file sets APP_ENV={value}.",
+                    why_it_matters="This is direct repository evidence that a deployed runtime may use development behavior.",
+                    suggested_fix=self.fix_suggestion,
+                    confidence=0.93,
+                    tags=["devops", "env", "laravel", "production"],
+                    evidence_signals=[f"production_config={relative}", f"app_env={value}"],
                 ),
             )
         return findings

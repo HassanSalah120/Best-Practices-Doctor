@@ -6,6 +6,7 @@ import posixpath
 import re
 from pathlib import Path
 
+from core.source_store import read_text_cached
 from rules.base import Rule
 from schemas.facts import Facts, RouteInfo
 from schemas.finding import Category, Finding, FindingClassification, Severity
@@ -256,9 +257,8 @@ class MissingCsrfTokenVerificationRule(Rule):
             if normalized in seen or not normalized.endswith(".php"):
                 continue
             seen.add(normalized)
-            try:
-                text = (root / rel_path).read_text(encoding="utf-8", errors="replace")
-            except OSError:
+            text = read_text_cached(root / rel_path)
+            if not text:
                 continue
             sources.append((rel_path, text))
         return sources
@@ -269,9 +269,8 @@ class MissingCsrfTokenVerificationRule(Rule):
             return set()
         seen.add(normalized)
         file_path = root / normalized
-        try:
-            text = file_path.read_text(encoding="utf-8", errors="replace")
-        except OSError:
+        text = read_text_cached(file_path)
+        if not text:
             return set()
 
         matches: set[str] = set()

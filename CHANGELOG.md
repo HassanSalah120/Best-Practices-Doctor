@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- Added dependency-free Windows NSIS, MSI, and portable desktop packages containing the compiled UI and packaged Python backend.
+- Added CI artifacts and tagged GitHub Release publishing for Windows x64 and macOS Apple Silicon.
+- Clarified that Node.js, Python, and Rust are source-build dependencies, not end-user requirements.
+- Made pipeline cache invalidation content-aware so same-size or timestamp-preserving source/config edits cannot reuse stale findings.
+- Fixed nested Laravel route-group prefix and middleware inheritance for route-level security analysis.
+
 ## 1.0.0 (2026-07-14)
 
 Initial public release.

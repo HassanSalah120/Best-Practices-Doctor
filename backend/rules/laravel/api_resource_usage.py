@@ -11,6 +11,7 @@ import re
 
 from core.regex_scan import regex_scan
 from rules.base import Rule
+from rules.laravel._inertia_helpers import route_targets_controller_file
 from schemas.facts import Facts, RouteInfo
 from schemas.finding import Category, Finding, Severity
 from schemas.metrics import MethodMetrics
@@ -180,27 +181,32 @@ class ApiResourceUsageRule(Rule):
     def _detect_api_context(self, file_path: str, content: str, facts: Facts) -> tuple[bool, list[str]]:
         evidence: list[str] = []
         fp = (file_path or "").replace("\\", "/").lower()
-        if "/http/controllers/api/" in fp:
-            evidence.append("api_context=controller_path")
-            return True, evidence
-        if fp.endswith("apicontroller.php"):
-            evidence.append("api_context=controller_name")
-            return True, evidence
-        if self._API_NAMESPACE_PATTERN.search(content or ""):
-            evidence.append("api_context=namespace")
-            return True, evidence
-
         class_match = self._CLASS_PATTERN.search(content or "")
         if not class_match:
             return False, evidence
-        class_name = class_match.group(1)
-        for route in facts.routes or []:
-            if not self._is_api_route(route):
-                continue
-            controller = str(route.controller or "")
-            if class_name.lower() in controller.lower():
-                evidence.append("api_context=api_route_controller_match")
-                return True, evidence
+
+        if facts.routes:
+            # Route facts are stronger than folder/namespace conventions. Do
+            # not classify a same-basename web controller as API-owned.
+            for route in facts.routes:
+                if not self._is_api_route(route):
+                    continue
+                if route_targets_controller_file(route, file_path, facts):
+                    evidence.append("api_context=api_route_controller_match")
+                    return True, evidence
+            return False, evidence
+
+        # Convention-based fallbacks are useful for isolated-file analysis,
+        # but only when the project route inventory cannot answer the question.
+        if "/http/controllers/api/" in fp:
+            evidence.append("api_context=controller_path_fallback")
+            return True, evidence
+        if fp.endswith("apicontroller.php"):
+            evidence.append("api_context=controller_name_fallback")
+            return True, evidence
+        if self._API_NAMESPACE_PATTERN.search(content or ""):
+            evidence.append("api_context=namespace_fallback")
+            return True, evidence
         return False, evidence
 
     def _is_api_route(self, route: RouteInfo) -> bool:

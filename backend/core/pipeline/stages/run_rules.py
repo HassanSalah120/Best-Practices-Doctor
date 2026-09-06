@@ -4,11 +4,20 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from pathlib import Path
 
+import core.semantic_roles as semantic_roles
+from analysis.call_graph_index import build_call_graph_index
+from analysis.dependency_graph import build_dependency_graph
 from core.pipeline.errors import RuleExecutionError
-from core.pipeline.cache_signatures import implementation_signature, stable_signature
+from core.pipeline.cache_signatures import (
+    implementation_signature,
+    source_tree_signature,
+    stable_signature,
+)
 from core.pipeline.models import ScanPipelineContext, ScanPipelineState
 from core.rule_engine import create_engine
+from core.source_store import SourceFileStore
 from core.trust import enrich_findings_with_trust
 
 logger = logging.getLogger(__name__)
@@ -42,16 +51,34 @@ class RunRulesStage:
             "project_type": str(getattr(getattr(state.project_info, "project_type", None), "value", "unknown") or "unknown"),
             "ruleset_signature": stable_signature(state.ruleset),
             "implementation_signature": implementation_signature(
-                [type(rule_engine), *rule_engine.rules],
+                [
+                    type(rule_engine),
+                    SourceFileStore,
+                    build_call_graph_index,
+                    build_dependency_graph,
+                    semantic_roles,
+                    *rule_engine.rules,
+                ],
+            ),
+            "rules_source_tree_signature": source_tree_signature(
+                Path(__file__).resolve().parents[3] / "rules",
             ),
         }
 
-        def on_rule_progress(fraction: float, rules_done: int, rules_total: int) -> None:
+        def on_rule_progress(
+            fraction: float,
+            rules_done: int,
+            rules_total: int,
+            detail: str | None = None,
+        ) -> None:
             pct = 55.0 + fraction * 25.0
+            current_rule = f"Rule {rules_done}/{rules_total}"
+            if detail:
+                current_rule = f"{current_rule} | {detail}"
             context.schedule_progress(
                 pct,
                 "analyzing",
-                current_file=f"Rule {rules_done}/{rules_total}",
+                current_file=current_rule,
                 files_processed=rules_done,
                 files_total=rules_total,
             )

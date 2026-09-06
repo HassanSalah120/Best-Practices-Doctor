@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import re
 
+from core.semantic_tokens import contains_concept
 from rules.base import Rule
 from schemas.facts import Facts
 from schemas.finding import Category, Finding, Severity
@@ -59,7 +60,7 @@ class MissingAuthOnMutatingApiRoutesRule(Rule):
         facts: Facts,
         metrics: dict[str, MethodMetrics] | None = None,
     ) -> list[Finding]:
-        routes = [r for r in (facts.routes or []) if self._is_api_routes_file(r.file_path or "")]
+        routes = [r for r in (facts.routes or []) if self._is_api_routes_file(r)]
         return self._analyze_routes(routes)
 
     def analyze_regex(
@@ -93,20 +94,24 @@ class MissingAuthOnMutatingApiRoutesRule(Rule):
             return False
         return bool(self._public_uri.search(u))
 
-    def _is_api_routes_file(self, file_path: str) -> bool:
+    def _is_api_routes_file(self, route_or_path) -> bool:
         from rules.laravel._route_helpers import is_api_route_file
-        return is_api_route_file(file_path)
+        return is_api_route_file(route_or_path)
 
     def _is_same_file(self, a: str, b: str) -> bool:
         return (a or "").replace("\\", "/").lower() == (b or "").replace("\\", "/").lower()
 
     def _has_auth_middleware(self, middleware: list[str]) -> bool:
-        txt = " ".join([str(x).lower() for x in (middleware or [])])
-        return any(tok in txt for tok in ["auth", "auth:", "sanctum", "passport", "jwt", "token.auth"])
+        from rules.laravel._route_helpers import middleware_bases
+
+        return bool(middleware_bases(middleware) & {"auth", "sanctum", "passport", "jwt", "token.auth"})
 
     def _is_public_auth_action(self, controller: str, action: str) -> bool:
         payload = f"{controller}@{action}"
-        return bool(self._public_action.search(payload))
+        return contains_concept(
+            payload,
+            ("login", "logout", "register", "forgot", "reset", "verify", "verification", "password", "otp", "twofactor", "token", "csrf", "webhook", "health", "status", "ping"),
+        )
 
     def _analyze_routes(self, routes: list) -> list[Finding]:
         out: list[Finding] = []
@@ -115,7 +120,7 @@ class MissingAuthOnMutatingApiRoutesRule(Rule):
         respect_public_allowlist = bool(self.get_threshold("respect_public_route_allowlist", True))
 
         for route in routes:
-            if not self._is_api_routes_file(route.file_path or ""):
+            if not self._is_api_routes_file(route):
                 continue
 
             method = str(route.method or "").strip().lower()

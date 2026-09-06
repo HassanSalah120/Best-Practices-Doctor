@@ -6,7 +6,9 @@ from __future__ import annotations
 
 import re
 
+from core.source_scopes import iter_function_scopes
 from rules.base import Rule
+from rules.laravel._authorization_evidence import route_has_explicit_authorization
 from schemas.facts import Facts
 from schemas.finding import Category, Finding, Severity
 from schemas.metrics import MethodMetrics
@@ -44,12 +46,6 @@ class HighPrivilegeActionMissingAuthorizationRule(Rule):
     auto_fixable = False
     tags = {"domain": "laravel", "type": "security", "concern": "privilege-escalation"}
 
-    _METHOD_RE = re.compile(
-        r"(?P<signature>(?:public|protected|private)?\s*(?:static\s+)?function\s+"
-        r"(?P<name>[A-Za-z_]\w*)\s*\((?P<params>[^)]*)\)\s*(?::\s*[^{;]+)?\{)"
-        r"(?P<body>.*?)\n\s*\}",
-        re.DOTALL,
-    )
     _HIGH_PRIVILEGE_RE = re.compile(
         r"((?:session\(\)|->session\(\))->put\s*\([\s\S]{0,240}emergency|"
         r"->assignRole\s*\(\s*['\"](?:admin|superadmin|system admin)['\"]|->givePermissionTo\s*\([^)]*admin|"
@@ -73,25 +69,27 @@ class HighPrivilegeActionMissingAuthorizationRule(Rule):
         facts: Facts,
         metrics: dict[str, MethodMetrics] | None = None,
     ) -> list[Finding]:
-        if self._is_test_file(file_path) or not self._is_controller_or_service(file_path):
+        if self._is_test_file(file_path) or not self._HIGH_PRIVILEGE_RE.search(content or ""):
             return []
         if re.search(r"class\s+\w*(Test|Seeder)\b", content):
             return []
 
         findings: list[Finding] = []
-        for match in self._METHOD_RE.finditer(content):
-            method_name = match.group("name")
+        for scope in iter_function_scopes(content or "", language="php"):
+            method_name = scope.name
             if method_name == "__construct":
                 continue
             if re.search(r"(test|seed)", method_name, re.IGNORECASE):
                 continue
-            body = match.group("body")
+            body = (content or "")[scope.body_start : scope.end]
             signal = self._HIGH_PRIVILEGE_RE.search(body)
             if not signal or self._AUTHZ_RE.search(body):
                 continue
-            if "Auth::loginUsingId" in signal.group(0) and self._is_expected_account_entry_flow(file_path, content, body):
+            if route_has_explicit_authorization(facts, file_path, method_name):
                 continue
-            line = content.count("\n", 0, match.start() + signal.start()) + 1
+            if "auth::loginusingid" in signal.group(0).lower() and self._is_expected_account_entry_flow(content, body):
+                continue
+            line = (content or "").count("\n", 0, scope.body_start + signal.start()) + 1
             findings.append(
                 self.create_finding(
                     title="High-privilege action is missing authorization",
@@ -109,6 +107,11 @@ class HighPrivilegeActionMissingAuthorizationRule(Rule):
                     suggested_fix=self.fix_suggestion,
                     tags=["laravel", "security", "access-control", "privilege"],
                     confidence=0.76,
+                    evidence_signals=[
+                        "high_privilege_sink=true",
+                        "method_authorization_signal=false",
+                        "route_authorization_middleware=false",
+                    ],
                 ),
             )
         return findings
@@ -119,15 +122,7 @@ class HighPrivilegeActionMissingAuthorizationRule(Rule):
         return "/tests/" in low or low.endswith("test.php")
 
     @staticmethod
-    def _is_controller_or_service(file_path: str) -> bool:
-        low = file_path.lower().replace("\\", "/")
-        return "/controllers/" in low or "/services/" in low
-
-    @staticmethod
-    def _is_expected_account_entry_flow(file_path: str, content: str, body: str) -> bool:
-        low = file_path.lower().replace("\\", "/")
-        if "/controllers/auth/" not in low:
-            return False
+    def _is_expected_account_entry_flow(content: str, body: str) -> bool:
         has_guest_guard = "EnsuresGuestOnly" in content or "ensureGuest(" in body
         if not has_guest_guard:
             return False

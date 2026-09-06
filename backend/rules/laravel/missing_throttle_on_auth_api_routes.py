@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import re
 
+from core.semantic_tokens import contains_concept
 from rules.base import Rule
 from schemas.facts import Facts, RouteInfo
 from schemas.finding import Category, Finding, Severity
@@ -57,7 +58,7 @@ class MissingThrottleOnAuthApiRoutesRule(Rule):
     tags = {'domain': 'laravel', 'type': 'security', 'concern': 'throttle-on-auth'}
 
     def analyze(self, facts: Facts, metrics: dict[str, MethodMetrics] | None = None) -> list[Finding]:
-        routes = [r for r in (facts.routes or []) if self._is_api_routes_file(r.file_path or "")]
+        routes = [r for r in (facts.routes or []) if self._is_api_routes_file(r)]
         return self._analyze_routes(routes)
 
     def analyze_regex(
@@ -125,16 +126,17 @@ class MissingThrottleOnAuthApiRoutesRule(Rule):
 
         return out
 
-    def _is_api_routes_file(self, file_path: str) -> bool:
+    def _is_api_routes_file(self, route_or_path) -> bool:
         from rules.laravel._route_helpers import is_api_route_file
-        return is_api_route_file(file_path)
+        return is_api_route_file(route_or_path)
 
     def _is_same_file(self, a: str, b: str) -> bool:
         return (a or "").replace("\\", "/").lower() == (b or "").replace("\\", "/").lower()
 
     def _has_throttle_middleware(self, middleware: list[str]) -> bool:
-        txt = " ".join([str(x).lower() for x in (middleware or [])])
-        return "throttle" in txt
+        from rules.laravel._route_helpers import middleware_bases
+
+        return "throttle" in middleware_bases(middleware)
 
     def _is_mutating_method(self, method: str) -> bool:
         m = (method or "").strip().lower()
@@ -151,7 +153,10 @@ class MissingThrottleOnAuthApiRoutesRule(Rule):
         if uri and self._sensitive_uri.search(uri):
             return True
         payload = f"{route.controller or ''}@{route.action or ''}"
-        return bool(self._sensitive_action.search(payload))
+        return contains_concept(
+            payload,
+            ("login", "logout", "register", "forgot", "reset", "verify", "verification", "password", "otp", "twofactor", "token", "session"),
+        )
 
     def _analyze_routes(self, routes: list[RouteInfo]) -> list[Finding]:
         out: list[Finding] = []
@@ -159,7 +164,7 @@ class MissingThrottleOnAuthApiRoutesRule(Rule):
         require_sensitive_intent = bool(self.get_threshold("require_sensitive_auth_intent", True))
 
         for route in routes:
-            if not self._is_api_routes_file(route.file_path or ""):
+            if not self._is_api_routes_file(route):
                 continue
             if not self._is_mutating_method(str(route.method or "")):
                 continue

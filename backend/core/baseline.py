@@ -17,6 +17,7 @@ import contextlib
 import hashlib
 import json
 import re
+from collections import defaultdict
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -38,6 +39,7 @@ class BaselineFinding:
     file: str
     line_start: int
     confidence: float
+    semantic_key: str = ""
 
 
 @dataclass(frozen=True)
@@ -131,8 +133,14 @@ def _category_key(value: Any) -> str:
 
 
 def _finding_payload(f: Finding) -> dict[str, Any]:
+    semantic_key = ""
+    try:
+        semantic_key = str(f.semantic_key() or "")
+    except Exception:
+        semantic_key = ""
     return {
         "fingerprint": str(getattr(f, "fingerprint", "") or ""),
+        "semantic_key": semantic_key,
         "rule_id": str(getattr(f, "rule_id", "") or ""),
         "severity": _severity_key(getattr(f, "severity", "")),
         "category": _category_key(getattr(f, "category", "")),
@@ -171,6 +179,7 @@ def _snapshot_from_findings(
         baseline_findings.append(
             BaselineFinding(
                 fingerprint=str(r.get("fingerprint", "") or ""),
+                semantic_key=str(r.get("semantic_key", "") or ""),
                 rule_id=rid,
                 severity=sev,
                 category=str(r.get("category", "") or ""),
@@ -211,6 +220,7 @@ def _snapshot_to_json_dict(state: BaselineSnapshot) -> dict[str, Any]:
         "findings": [
             {
                 "fingerprint": f.fingerprint,
+                "semantic_key": f.semantic_key,
                 "rule_id": f.rule_id,
                 "severity": f.severity,
                 "category": f.category,
@@ -237,6 +247,7 @@ def _snapshot_from_json_dict(project_path: str, profile: str, data: dict[str, An
             findings.append(
                 BaselineFinding(
                     fingerprint=fp,
+                    semantic_key=str(r.get("semantic_key", "") or ""),
                     rule_id=str(r.get("rule_id", "") or ""),
                     severity=_severity_key(r.get("severity", "")),
                     category=str(r.get("category", "") or ""),
@@ -252,6 +263,7 @@ def _snapshot_from_json_dict(project_path: str, profile: str, data: dict[str, An
         findings = [
             BaselineFinding(
                 fingerprint=fp,
+                semantic_key="",
                 rule_id="",
                 severity="info",
                 category="",
@@ -288,6 +300,52 @@ def _snapshot_from_json_dict(project_path: str, profile: str, data: dict[str, An
     )
 
 
+def _apply_semantic_relocation_matches(
+    current_findings: list[Finding | BaselineFinding],
+    baseline_findings: list[BaselineFinding],
+    new_fingerprints: set[str],
+    resolved_fingerprints: set[str],
+    unchanged_fingerprints: set[str],
+) -> None:
+    """Match a finding across a file move only when its semantic key is unique."""
+
+    current_by_key: dict[str, list[Finding]] = defaultdict(list)
+    previous_by_key: dict[str, list[BaselineFinding]] = defaultdict(list)
+    for finding in current_findings:
+        fingerprint = str(getattr(finding, "fingerprint", "") or "")
+        if fingerprint not in new_fingerprints:
+            continue
+        try:
+            raw_key = getattr(finding, "semantic_key", "")
+            key = str(raw_key() if callable(raw_key) else raw_key or "")
+        except Exception:
+            key = ""
+        if key:
+            current_by_key[key].append(finding)
+    for finding in baseline_findings:
+        if finding.fingerprint not in resolved_fingerprints or not finding.semantic_key:
+            continue
+        previous_by_key[finding.semantic_key].append(finding)
+
+    for key in sorted(set(current_by_key) & set(previous_by_key)):
+        current_rows = current_by_key[key]
+        previous_rows = previous_by_key[key]
+        if len(current_rows) != 1 or len(previous_rows) != 1:
+            # Ambiguous matches are deliberately left as new/resolved so that
+            # a moved duplicate cannot hide a real regression.
+            continue
+        current = current_rows[0]
+        previous = previous_rows[0]
+        if previous.rule_id and str(getattr(current, "rule_id", "") or "") != previous.rule_id:
+            continue
+        current_fingerprint = str(getattr(current, "fingerprint", "") or "")
+        if not current_fingerprint:
+            continue
+        new_fingerprints.discard(current_fingerprint)
+        resolved_fingerprints.discard(previous.fingerprint)
+        unchanged_fingerprints.add(current_fingerprint)
+
+
 def load_baseline_snapshot(project_path: str, profile: str | None = None) -> BaselineSnapshot | None:
     p = _baseline_path(project_path, profile)
     if not p.exists():
@@ -299,6 +357,142 @@ def load_baseline_snapshot(project_path: str, profile: str | None = None) -> Bas
     if not isinstance(payload, dict):
         return None
     return _snapshot_from_json_dict(project_path, _resolve_profile(profile), payload)
+
+
+def accepted_baseline_path(project_path: str) -> Path:
+    """Portable, explicit baseline path used by local/agent guards."""
+
+    return Path(project_path).resolve() / ".bpdoctor" / "accepted-baseline.json"
+
+
+def load_baseline_snapshot_file(
+    project_path: str,
+    path: str | Path,
+    profile: str | None = None,
+) -> BaselineSnapshot | None:
+    """Load a baseline from an explicit project-relative or absolute path."""
+
+    candidate = Path(path)
+    if not candidate.is_absolute():
+        candidate = Path(project_path).resolve() / candidate
+    if not candidate.exists():
+        return None
+    try:
+        payload = json.loads(candidate.read_text(encoding="utf-8"))
+    except Exception:
+        return None
+    if not isinstance(payload, dict):
+        return None
+    snapshot = _snapshot_from_json_dict(project_path, _resolve_profile(profile), payload)
+    return BaselineSnapshot(
+        schema_version=snapshot.schema_version,
+        project_path=snapshot.project_path,
+        project_slug=snapshot.project_slug,
+        profile=snapshot.profile,
+        report_hash=snapshot.report_hash,
+        finding_count=snapshot.finding_count,
+        fingerprints=snapshot.fingerprints,
+        findings=snapshot.findings,
+        counts_by_severity=snapshot.counts_by_severity,
+        counts_by_rule=snapshot.counts_by_rule,
+        updated_at=snapshot.updated_at,
+        path=str(candidate),
+    )
+
+
+def save_accepted_baseline(
+    project_path: str,
+    findings: list[Finding] | None = None,
+    *,
+    profile: str | None = None,
+) -> BaselineSnapshot:
+    """Explicitly accept the current scan as the guard baseline."""
+
+    prof = _resolve_profile(profile)
+    state = _snapshot_from_findings(project_path, prof, findings)
+    p = accepted_baseline_path(project_path)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    tmp = p.with_suffix(".tmp")
+    tmp.write_text(
+        json.dumps(_snapshot_to_json_dict(state), indent=2, sort_keys=True),
+        encoding="utf-8",
+    )
+    tmp.replace(p)
+    return BaselineSnapshot(
+        schema_version=state.schema_version,
+        project_path=state.project_path,
+        project_slug=state.project_slug,
+        profile=state.profile,
+        report_hash=state.report_hash,
+        finding_count=state.finding_count,
+        fingerprints=state.fingerprints,
+        findings=state.findings,
+        counts_by_severity=state.counts_by_severity,
+        counts_by_rule=state.counts_by_rule,
+        updated_at=state.updated_at,
+        path=str(p),
+    )
+
+
+def compare_baseline_snapshot_file(
+    project_path: str,
+    findings: list[Finding] | None = None,
+    *,
+    path: str | Path,
+    profile: str | None = None,
+) -> BaselineDiff:
+    """Compare findings with an explicit, non-rolling baseline file."""
+
+    prof = _resolve_profile(profile)
+    baseline = load_baseline_snapshot_file(project_path, path, prof)
+    current = _snapshot_from_findings(project_path, prof, findings, updated_at="")
+    if baseline is None:
+        return BaselineDiff(
+            has_baseline=False,
+            baseline_profile=prof,
+            baseline_path=str(path),
+            new_fingerprints=[],
+            resolved_fingerprints=[],
+            unchanged_fingerprints=[],
+            new_counts_by_severity={},
+            resolved_counts_by_severity={},
+            unchanged_counts_by_severity={},
+        )
+
+    cur_by_fp = {f.fingerprint: f for f in current.findings}
+    prev_by_fp = {f.fingerprint: f for f in baseline.findings}
+    new_set = set(cur_by_fp) - set(prev_by_fp)
+    resolved_set = set(prev_by_fp) - set(cur_by_fp)
+    unchanged_set = set(cur_by_fp) & set(prev_by_fp)
+    _apply_semantic_relocation_matches(
+        current.findings,
+        baseline.findings,
+        new_set,
+        resolved_set,
+        unchanged_set,
+    )
+    new_fps = sorted(new_set)
+    resolved_fps = sorted(resolved_set)
+    unchanged_fps = sorted(unchanged_set)
+
+    def _sev_counts(rows: list[BaselineFinding]) -> dict[str, int]:
+        out: dict[str, int] = {}
+        for row in rows:
+            sev = _severity_key(row.severity)
+            out[sev] = out.get(sev, 0) + 1
+        return dict(sorted(out.items()))
+
+    return BaselineDiff(
+        has_baseline=True,
+        baseline_profile=prof,
+        baseline_path=baseline.path,
+        new_fingerprints=new_fps,
+        resolved_fingerprints=resolved_fps,
+        unchanged_fingerprints=unchanged_fps,
+        new_counts_by_severity=_sev_counts([cur_by_fp[fp] for fp in new_fps]),
+        resolved_counts_by_severity=_sev_counts([prev_by_fp[fp] for fp in resolved_fps]),
+        unchanged_counts_by_severity=_sev_counts([cur_by_fp[fp] for fp in unchanged_fps]),
+    )
 
 
 def save_baseline_snapshot(
@@ -345,9 +539,19 @@ def compare_baseline_snapshot(
     cur_by_fp = {f.fingerprint: f for f in current.findings}
     prev_by_fp = {f.fingerprint: f for f in baseline.findings}
 
-    new_fps = sorted(set(cur_by_fp.keys()) - set(prev_by_fp.keys()))
-    resolved_fps = sorted(set(prev_by_fp.keys()) - set(cur_by_fp.keys()))
-    unchanged_fps = sorted(set(cur_by_fp.keys()) & set(prev_by_fp.keys()))
+    new_set = set(cur_by_fp.keys()) - set(prev_by_fp.keys())
+    resolved_set = set(prev_by_fp.keys()) - set(cur_by_fp.keys())
+    unchanged_set = set(cur_by_fp.keys()) & set(prev_by_fp.keys())
+    _apply_semantic_relocation_matches(
+        current.findings,
+        baseline.findings,
+        new_set,
+        resolved_set,
+        unchanged_set,
+    )
+    new_fps = sorted(new_set)
+    resolved_fps = sorted(resolved_set)
+    unchanged_fps = sorted(unchanged_set)
 
     def _sev_counts(rows: list[BaselineFinding]) -> dict[str, int]:
         out: dict[str, int] = {}

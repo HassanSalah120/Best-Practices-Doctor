@@ -10,6 +10,8 @@ from __future__ import annotations
 import re
 
 from core.regex_scan import regex_scan
+from core.semantic_roles import is_route_source
+from core.test_detection import is_test_like_path
 from rules.base import Rule
 from schemas.facts import Facts
 from schemas.finding import Category, Finding, Severity
@@ -49,8 +51,23 @@ class NoLogDebugInAppRule(Rule):
         facts: Facts,
         metrics: dict[str, MethodMetrics] | None = None,
     ) -> list[Finding]:
-        fp = (file_path or "").replace("\\", "/")
-        if not fp.startswith("app/"):
+        normalized = (file_path or "").replace("\\", "/").lower()
+        if is_test_like_path(file_path) or is_route_source(file_path, content, facts):
+            return []
+        # These are framework/bootstrap artifacts rather than long-lived
+        # application behavior. Path checks are exclusions only; relocated
+        # application classes remain eligible through the content scan.
+        if any(
+            marker in f"/{normalized}"
+            for marker in (
+                "/config/",
+                "/database/migrations/",
+                "/database/seeders/",
+                "/resources/views/",
+                "/bootstrap/",
+                "/routes/",
+            )
+        ):
             return []
 
         pats = [re.compile(r"\bLog::debug\s*\(", re.IGNORECASE)]
@@ -85,4 +102,3 @@ class NoLogDebugInAppRule(Rule):
             )
 
         return out
-

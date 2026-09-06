@@ -33,7 +33,11 @@ def test_unthrottled_scroll_resize_handler_valid_invalid_fp_guard():
 def test_missing_list_virtualization_valid_invalid_fp_guard():
     rule = MissingListVirtualizationRule()
     valid = "import { FixedSizeList } from 'react-window';\n{users.map(u => <UserRow key={u.id} user={u}/>)}"
-    invalid = "export function Users() { return <>{allUsers.map(u => <UserRow key={u.id} user={u}/>)}</>; }"
+    invalid = (
+        "const allUsers = Array.from({ length: 500 });\n"
+        "export function Users() { return <div className='max-h-96 overflow-y-auto'>"
+        "{allUsers.map(u => <UserRow key={u.id} user={u}/>)}</div>; }"
+    )
     fp_guard = "export function Tags() { return <>{tags.map(t => <span>{t}</span>)}</>; }"
 
     assert rule.analyze_regex("src/pages/Users.tsx", valid, _facts()) == []
@@ -44,7 +48,7 @@ def test_missing_list_virtualization_valid_invalid_fp_guard():
 def test_input_debounce_missing_valid_invalid_fp_guard():
     rule = InputDebounceMissingRule()
     valid = "const onSearch = debounce((e) => fetchResults(e.target.value), 300);\n<input onChange={onSearch} />"
-    invalid = "<input onChange={e => fetchResults(e.target.value)} />"
+    invalid = "<input onChange={e => fetch(`/search?q=${e.target.value}`)} />"
     fp_guard = "<input type=\"checkbox\" onChange={e => fetchResults(e.target.checked)} />"
 
     assert rule.analyze_regex("src/components/Search.tsx", valid, _facts()) == []
@@ -55,7 +59,11 @@ def test_input_debounce_missing_valid_invalid_fp_guard():
 def test_missing_route_code_splitting_valid_invalid_fp_guard():
     rule = MissingRouteCodeSplittingRule()
     valid = "const Dashboard = React.lazy(() => import('./pages/Dashboard'));"
-    invalid = "\n".join([f"import Page{i} from './pages/Page{i}';" for i in range(6)]) + "\nexport const routes = [];"
+    imports = "\n".join([f"import Page{i} from './pages/Page{i}';" for i in range(8)])
+    routes = "\n".join(
+        [f"<Route path='/{i}' element={{<Page{i} />}} />" for i in range(8)],
+    )
+    invalid = imports + "\nexport const routes = <Routes>" + routes + "</Routes>;"
     fp_guard = "import { resolvePageComponent } from 'laravel-vite-plugin/inertia-helpers';\n" + invalid
 
     assert rule.analyze_regex("src/routes.tsx", valid, _facts()) == []

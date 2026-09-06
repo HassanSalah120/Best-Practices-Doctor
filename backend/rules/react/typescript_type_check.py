@@ -9,6 +9,7 @@ from __future__ import annotations
 import logging
 import os
 import re
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -54,7 +55,10 @@ class TypeScriptTypeCheckRule(Rule):
     )
     severity_weight = 0
     confidence = 'medium'
-    fix_suggestion = 'Refactor the component code to remove the typescript type check pattern while preserving the public UI behavior. Prefer explicit state, props, and lifecycle boundaries over implicit side effects.'
+    fix_suggestion = (
+        "Resolve the reported compiler diagnostic, then run the project's local "
+        "`tsc --noEmit` command to verify the TypeScript contract."
+    )
     examples = {}
     priority = 2
     group = 'Code Quality'
@@ -98,14 +102,33 @@ class TypeScriptTypeCheckRule(Rule):
         if not has_ts:
             return findings
 
+        # Never let npx download or execute a tool that is not already installed
+        # in the analyzed project. Besides making scans non-deterministic, that
+        # would cross the code-execution boundary without explicit setup.
+        node = shutil.which("node")
+        local_tsc = project_root / "node_modules" / "typescript" / "bin" / "tsc"
+        if not node or not local_tsc.is_file():
+            logger.debug("Local TypeScript compiler not found, skipping type check")
+            return findings
+
         try:
-            # Run tsc --noEmit
+            # Disable pretty output for stable parsing and incremental state so
+            # this read-only analysis does not write a .tsbuildinfo file.
             result = subprocess.run(
-                ["npx", "tsc", "--noEmit"],
+                [
+                    node,
+                    str(local_tsc),
+                    "--noEmit",
+                    "--pretty",
+                    "false",
+                    "--incremental",
+                    "false",
+                ],
                 cwd=str(project_root),
                 capture_output=True,
                 text=True,
-                timeout=120,  # 2 minute timeout
+                timeout=60,
+                check=False,
                 env={**os.environ, "FORCE_COLOR": "0"},  # Disable colors for parsing
             )
 
@@ -167,7 +190,7 @@ class TypeScriptTypeCheckRule(Rule):
                 )
 
         except subprocess.TimeoutExpired:
-            logger.warning("tsc --noEmit timed out after 120 seconds")
+            logger.warning("Local tsc --noEmit timed out after 60 seconds")
         except FileNotFoundError:
             logger.debug("tsc not found, skipping TypeScript type check")
         except Exception as e:

@@ -159,7 +159,6 @@ class TenantGlobalScopeMissingRule(Rule):
             name = (model.name or "").lower()
             if self._TENANT_MODEL_NAMES.search(name):
                 continue
-            file_path = (model.file_path or "").lower().replace("\\", "/")
             content = self._read_file(facts, model.file_path)
             if content and self._TENANT_COLUMNS.search(content):
                 tenant_models.append(model.name or model.fqcn or "unknown")

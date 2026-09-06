@@ -16,6 +16,7 @@ class RegexHit:
     line_number: int
     line: str
     match: str
+    column_number: int = 1
 
 
 def regex_scan(content: str, patterns: list[re.Pattern[str]]) -> list[RegexHit]:
@@ -27,6 +28,7 @@ def regex_scan(content: str, patterns: list[re.Pattern[str]]) -> list[RegexHit]:
     - This function is line-oriented for predictable locations in findings.
     """
     hits: list[RegexHit] = []
+    seen: set[tuple[int, int, str]] = set()
     if not content or not patterns:
         return hits
 
@@ -36,6 +38,17 @@ def regex_scan(content: str, patterns: list[re.Pattern[str]]) -> list[RegexHit]:
             m = pat.search(line)
             if not m:
                 continue
-            hits.append(RegexHit(line_number=i, line=line.rstrip("\n")[:240], match=m.group(0)[:120]))
+            match_text = m.group(0)[:120]
+            key = (i, m.start(), match_text)
+            if key in seen:
+                continue
+            seen.add(key)
+            hits.append(
+                RegexHit(
+                    line_number=i,
+                    line=line.rstrip("\n")[:240],
+                    match=match_text,
+                    column_number=m.start() + 1,
+                ),
+            )
     return hits
-

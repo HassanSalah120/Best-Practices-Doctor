@@ -10,6 +10,7 @@ from __future__ import annotations
 import contextlib
 import os
 import pickle
+import threading
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -43,11 +44,14 @@ except ImportError:
 
 @dataclass
 class CachedAST:
-    """Cached AST for a single file."""
+    """Persistent parse metadata and source bytes for a single file."""
     path: str  # Relative path
     language: str
     content_hash: str
-    tree_bytes: bytes  # Serialized tree
+    # Tree-sitter Trees are not safely portable/serializable. Persistent cache
+    # entries retain source bytes and parse metadata; actual Tree reuse is
+    # provided by the bounded in-process cache below.
+    tree_bytes: bytes = b""
     parsed_at: datetime = field(default_factory=datetime.now)
     parse_time_ms: float = 0.0
 
@@ -67,10 +71,10 @@ class ASTCacheManager:
     Manages AST parsing cache for improved performance.
 
     Features:
-    - Cache parsed AST trees by content hash
-    - Skip re-parsing unchanged files
+    - Reuse parsed AST trees by content hash within the current process
+    - Persist parse metadata/source fingerprints across sessions
     - Support for Python, PHP, JavaScript, TypeScript
-    - Persistent cache storage
+    - Never misreport source re-parsing as a Tree cache hit
 
     Usage:
         cache = ASTCacheManager(project_path)
@@ -91,17 +95,29 @@ class ASTCacheManager:
         ".php": "php",
         ".js": "javascript",
         ".jsx": "javascript",
+        ".mjs": "javascript",
+        ".cjs": "javascript",
         ".ts": "typescript",
-        ".tsx": "typescript",
+        ".tsx": "tsx",
+        ".mts": "typescript",
+        ".cts": "typescript",
     }
-
-    # Language parsers (initialized lazily)
-    _parsers: dict[str, Parser] = {}
-    _languages: dict[str, Language] = {}
 
     def __init__(self, project_path: str | Path | None = None):
         self.project_path = Path(project_path).resolve() if project_path else None
         self.cache: dict[str, CachedAST] = {}
+        self._parsers: dict[str, Parser] = {}
+        self._languages: dict[str, Language] = {}
+        self._tree_cache: dict[tuple[str, str, str], Any] = {}
+        self._tree_cache_order: list[tuple[str, str, str]] = []
+        self._tree_cache_limit = max(1, int(os.environ.get("BPD_AST_MEMORY_CACHE_SIZE", "256") or 256))
+        self._parser_lock = threading.RLock()
+        self._runtime_stats = {
+            "memory_tree_hits": 0,
+            "persistent_metadata_hits": 0,
+            "parses": 0,
+            "parse_failures": 0,
+        }
         self._disk_cache = None
         self._initialized = False
         self._load_cache()
@@ -131,6 +147,7 @@ class ASTCacheManager:
                 cache_dir = cache_path.with_suffix("")
                 self._disk_cache = DiskCache(str(cache_dir))
                 self.cache = self._disk_cache
+                self._strip_legacy_source_payloads()
                 return
             except Exception:
                 self._disk_cache = None
@@ -141,8 +158,21 @@ class ASTCacheManager:
             try:
                 with open(cache_path, "rb") as f:
                     self.cache = pickle.load(f)
+                self._strip_legacy_source_payloads()
             except Exception:
                 self.cache = {}
+
+    def _strip_legacy_source_payloads(self) -> None:
+        """Remove source bytes written by older metadata-cache versions."""
+        try:
+            for key in list(self.cache):
+                cached = self.cache[key]
+                if isinstance(cached, CachedAST) and cached.tree_bytes:
+                    cached.tree_bytes = b""
+                    self.cache[key] = cached
+        except Exception:
+            # A cache implementation failure must never stop analysis.
+            return
 
     def _save_cache(self) -> None:
         """Save cache to disk."""
@@ -151,12 +181,18 @@ class ASTCacheManager:
             return
 
         cache_path = self._get_cache_path()
+        self._strip_legacy_source_payloads()
 
+        tmp_path = cache_path.with_suffix(
+            f".{os.getpid()}-{threading.get_ident()}.tmp",
+        )
         try:
-            with open(cache_path, "wb") as f:
+            with open(tmp_path, "wb") as f:
                 pickle.dump(self.cache, f)
+            tmp_path.replace(cache_path)
         except Exception:
-            pass
+            with contextlib.suppress(OSError):
+                tmp_path.unlink(missing_ok=True)
 
     def _init_parsers(self) -> None:
         """Initialize Tree-sitter parsers."""
@@ -195,7 +231,7 @@ class ASTCacheManager:
         return self.LANGUAGE_MAP.get(ext)
 
     def _compute_hash(self, content: str | bytes) -> str:
-        """Compute MD5 hash of content."""
+        """Compute a stable fast content hash."""
         return fast_hash_hex(content, 32)
 
     def get_or_parse(
@@ -230,19 +266,24 @@ class ASTCacheManager:
         # Compute content hash
         content_hash = self._compute_hash(content)
 
-        # Check cache
+        # Reuse a real Tree only inside this process. Persistent entries cannot
+        # serialize Tree objects and therefore must never report a tree hit.
         cache_key = file_path
+        tree_key = (cache_key, language, content_hash)
+        with self._parser_lock:
+            memory_tree = self._tree_cache.get(tree_key)
+            if memory_tree is not None:
+                self._runtime_stats["memory_tree_hits"] += 1
+                return (memory_tree, True)
+
         if cache_key in self.cache:
             cached = self.cache[cache_key]
-            if cached.content_hash == content_hash:
-                # Cache hit - deserialize tree
-                try:
-                    parser = self._parsers.get(language)
-                    if parser:
-                        tree = parser.parse(cached.tree_bytes)
-                        return (tree, True)
-                except Exception:
-                    pass
+            if (
+                isinstance(cached, CachedAST)
+                and cached.content_hash == content_hash
+                and cached.language == language
+            ):
+                self._runtime_stats["persistent_metadata_hits"] += 1
 
         # Parse the file
         import time
@@ -256,7 +297,10 @@ class ASTCacheManager:
             if isinstance(content, str):
                 content = content.encode("utf-8")
 
-            tree = parser.parse(content)
+            # Parser instances are manager-scoped and protected because native
+            # Tree-sitter parser objects are not guaranteed to be thread-safe.
+            with self._parser_lock:
+                tree = parser.parse(content)
 
             parse_time_ms = (time.perf_counter() - start) * 1000
 
@@ -265,10 +309,20 @@ class ASTCacheManager:
                 path=file_path,
                 language=language,
                 content_hash=content_hash,
-                tree_bytes=content,  # Store raw bytes for re-parsing
+                # Persistent entries are fingerprints/telemetry only. Keeping
+                # a second plaintext copy of every scanned source file provides
+                # no tree reuse and can retain credentials unnecessarily.
+                tree_bytes=b"",
                 parse_time_ms=parse_time_ms,
             )
             self.cache[cache_key] = cached
+            with self._parser_lock:
+                self._tree_cache[tree_key] = tree
+                self._tree_cache_order.append(tree_key)
+                while len(self._tree_cache_order) > self._tree_cache_limit:
+                    stale_key = self._tree_cache_order.pop(0)
+                    self._tree_cache.pop(stale_key, None)
+                self._runtime_stats["parses"] += 1
 
             # Periodically save cache
             if len(self.cache) % 100 == 0:
@@ -278,14 +332,22 @@ class ASTCacheManager:
         except Exception as e:
             import logging
             logging.debug(f"Failed to parse {file_path}: {e}")
+            self._runtime_stats["parse_failures"] += 1
             return (None, False)
 
     def get_cached(self, file_path: str) -> CachedAST | None:
         """Get cached AST info without parsing."""
-        return self.cache.get(file_path)
+        cached = self.cache.get(file_path)
+        return cached if isinstance(cached, CachedAST) else None
 
     def invalidate(self, file_path: str) -> bool:
         """Invalidate cache for a file."""
+        with self._parser_lock:
+            stale_keys = [key for key in self._tree_cache if key[0] == file_path]
+            for key in stale_keys:
+                self._tree_cache.pop(key, None)
+            if stale_keys:
+                self._tree_cache_order = [key for key in self._tree_cache_order if key not in stale_keys]
         if file_path in self.cache:
             del self.cache[file_path]
             return True
@@ -297,10 +359,13 @@ class ASTCacheManager:
         if self._disk_cache is not None:
             try:
                 self._disk_cache.clear()
-                return count
             except Exception:
                 pass
-        self.cache = {}
+        else:
+            self.cache = {}
+        with self._parser_lock:
+            self._tree_cache.clear()
+            self._tree_cache_order.clear()
 
         # Remove cache file
         cache_path = self._get_cache_path()
@@ -311,21 +376,28 @@ class ASTCacheManager:
 
     def get_stats(self) -> dict[str, Any]:
         """Get cache statistics."""
-        total_parse_time = sum(c.parse_time_ms for c in self.cache.values())
-        total_size = sum(len(c.tree_bytes) for c in self.cache.values())
+        if self._disk_cache is not None:
+            values = (self._disk_cache.get(key) for key in self._disk_cache.iterkeys())
+        else:
+            values = self.cache.values()
+        cached_entries = [cached for cached in values if isinstance(cached, CachedAST)]
+        total_parse_time = sum(c.parse_time_ms for c in cached_entries)
+        total_size = sum(len(c.tree_bytes) for c in cached_entries)
 
         by_language: dict[str, int] = {}
-        for cached in self.cache.values():
+        for cached in cached_entries:
             by_language[cached.language] = by_language.get(cached.language, 0) + 1
 
         return {
-            "total_files": len(self.cache),
+            "total_files": len(cached_entries),
             "total_size_bytes": total_size,
             "total_size_mb": round(total_size / (1024 * 1024), 2),
             "total_parse_time_ms": round(total_parse_time, 2),
-            "avg_parse_time_ms": round(total_parse_time / len(self.cache), 2) if self.cache else 0,
+            "avg_parse_time_ms": round(total_parse_time / len(cached_entries), 2) if cached_entries else 0,
             "by_language": by_language,
             "tree_sitter_available": TREE_SITTER_AVAILABLE,
+            "memory_tree_entries": len(self._tree_cache),
+            **dict(self._runtime_stats),
         }
 
     def save(self) -> None:

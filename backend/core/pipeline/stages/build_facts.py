@@ -7,6 +7,7 @@ import logging
 from pathlib import Path
 
 from analysis.facts_builder import FactsBuilder
+from analysis.coverage_importer import load_coverage
 from analysis.metrics_analyzer import MetricsAnalyzer
 from core.context_profiles import load_laravel_context_matrix, load_react_context_matrix
 from core.pipeline.cache_signatures import implementation_signature, stable_signature
@@ -44,7 +45,9 @@ class BuildFactsStage:
             "ignore_patterns": list(getattr(ruleset.scan, "ignore", []) or []),
             "context_matrix_framework": str(getattr(context_matrix, "framework", "laravel") or "laravel"),
             "ruleset_signature": stable_signature(ruleset),
-            "implementation_signature": implementation_signature([FactsBuilder, MetricsAnalyzer]),
+            "implementation_signature": implementation_signature(
+                [FactsBuilder, MetricsAnalyzer, load_coverage],
+            ),
         }
         if context.stage_cache is not None:
             cached = context.stage_cache.load("build_facts", cache_payload)

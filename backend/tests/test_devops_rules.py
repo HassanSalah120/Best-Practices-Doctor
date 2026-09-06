@@ -33,12 +33,14 @@ def test_env_example_missing_or_out_of_sync_cases(tmp_path: Path) -> None:
     rule = EnvExampleMissingOrOutOfSyncRule()
     missing = tmp_path / "missing"
     missing.mkdir()
+    _write(missing, "config/services.php", "<?php return ['secret' => env('PAYMENT_SECRET')];")
     assert len(rule.analyze(_facts(missing))) == 1
 
     out_of_sync = tmp_path / "out_of_sync"
     out_of_sync.mkdir()
     _write(out_of_sync, ".env.example", "APP_KEY=\n")
     _write(out_of_sync, ".env", "APP_KEY=base64:x\nPAYMENT_SECRET=secret\n")
+    _write(out_of_sync, "config/services.php", "<?php return ['secret' => env('PAYMENT_SECRET')];")
     findings = rule.analyze(_facts(out_of_sync))
     assert len(findings) == 1
     assert findings[0].metadata["missing_keys"] == ["PAYMENT_SECRET"]
@@ -47,6 +49,7 @@ def test_env_example_missing_or_out_of_sync_cases(tmp_path: Path) -> None:
     synced.mkdir()
     _write(synced, ".env.example", "APP_KEY=\nPAYMENT_SECRET=\n")
     _write(synced, ".env", "APP_KEY=base64:x\nPAYMENT_SECRET=secret\n")
+    _write(synced, "config/services.php", "<?php return ['secret' => env('PAYMENT_SECRET')];")
     assert rule.analyze(_facts(synced)) == []
 
     fresh = tmp_path / "fresh"
@@ -82,6 +85,8 @@ def test_app_debug_not_false_in_production_cases(tmp_path: Path) -> None:
     env_default = tmp_path / "env_default"
     _write(env_default, "config/app.php", "<?php return ['debug' => env('APP_DEBUG', false)];")
     _write(env_default, ".env.example", "APP_DEBUG=true\n")
+    assert rule.analyze(_facts(env_default)) == []
+    _write(env_default, ".env.production", "APP_DEBUG=true\n")
     assert len(rule.analyze(_facts(env_default))) == 1
 
     safe = tmp_path / "safe_debug"
@@ -94,6 +99,8 @@ def test_app_env_not_set_to_production_cases(tmp_path: Path) -> None:
     rule = AppEnvNotSetToProductionRule()
     local_env = tmp_path / "local_env"
     _write(local_env, ".env.example", "APP_ENV=local\n")
+    assert rule.analyze(_facts(local_env)) == []
+    _write(local_env, ".env.production", "APP_ENV=local\n")
     assert len(rule.analyze(_facts(local_env))) == 1
 
     local_config = tmp_path / "local_config"
@@ -111,6 +118,7 @@ def test_missing_queue_worker_supervision_cases(tmp_path: Path) -> None:
     rule = MissingQueueWorkerSupervisionRule()
     missing = tmp_path / "queue_missing"
     _write(missing, "app/Jobs/SendEmail.php", "<?php class SendEmail implements ShouldQueue {}")
+    _write(missing, "deploy/app.yaml", "environment: production\n")
     assert len(rule.analyze(_facts(missing))) == 1
 
     horizon = tmp_path / "queue_horizon"
@@ -157,6 +165,8 @@ def test_no_logging_strategy_configured_cases(tmp_path: Path) -> None:
 def test_storage_paths_not_in_gitignore_cases(tmp_path: Path) -> None:
     rule = StoragePathsNotInGitignoreRule()
     missing = tmp_path / "storage_missing"
+    (missing / "storage").mkdir(parents=True)
+    (missing / "bootstrap" / "cache").mkdir(parents=True)
     _write(missing, ".gitignore", "/storage/*.key\n")
     findings = rule.analyze(_facts(missing))
     assert len(findings) == 1
@@ -164,8 +174,16 @@ def test_storage_paths_not_in_gitignore_cases(tmp_path: Path) -> None:
 
     absent = tmp_path / "storage_absent"
     absent.mkdir()
-    assert len(rule.analyze(_facts(absent))) == 1
+    assert rule.analyze(_facts(absent)) == []
 
     safe = tmp_path / "storage_safe"
-    _write(safe, ".gitignore", "/storage/*.key\n/bootstrap/cache/\n/public/storage\n/storage/app/public\n")
+    (safe / "storage").mkdir(parents=True)
+    (safe / "bootstrap" / "cache").mkdir(parents=True)
+    _write(safe, ".gitignore", "/storage/*.key\n/bootstrap/cache/\n")
     assert rule.analyze(_facts(safe)) == []
+
+    broad = tmp_path / "storage_broad_ignore"
+    (broad / "storage").mkdir(parents=True)
+    (broad / "bootstrap" / "cache").mkdir(parents=True)
+    _write(broad, ".gitignore", "/storage/\n/bootstrap/\n")
+    assert rule.analyze(_facts(broad)) == []

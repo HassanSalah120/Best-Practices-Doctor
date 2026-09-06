@@ -40,10 +40,10 @@ class _EffectCall:
 
 class NoDirectUseEffectRule(Rule):
     id = "no-direct-useeffect"
-    name = "Direct useEffect Is Disallowed"
-    description = "Flags direct useEffect usage in strict React policy projects"
+    name = "Strict Policy: Direct useEffect"
+    description = "Reports direct useEffect only as an explicitly selected strict-profile convention"
     category = Category.REACT_BEST_PRACTICE
-    default_severity = Severity.MEDIUM
+    default_severity = Severity.LOW
     default_classification = FindingClassification.ADVISORY
     type = "ast"
     regex_file_extensions = [".js", ".jsx", ".ts", ".tsx"]
@@ -57,7 +57,7 @@ class NoDirectUseEffectRule(Rule):
     applies_to = ['react-component', 'hook']
     references = []
     related_rules = ['useeffect-cleanup-missing', 'exhaustive-deps-ast']
-    false_positive_notes = 'Dedicated custom hooks that synchronize with external systems such as WebSockets and perform cleanup are allowed.'
+    false_positive_notes = 'This is a team convention, not a universal React defect. Dedicated custom hooks and safe external synchronization are allowed.'
     detection_type = 'ast'
     analysis_cost = 'medium'
     auto_fixable = False
@@ -137,21 +137,20 @@ class NoDirectUseEffectRule(Rule):
                 continue
             findings.append(
                 self.create_finding(
-                    title="Direct useEffect call is banned by strict React policy",
+                    title="Direct useEffect conflicts with the selected strict policy",
                     context=f"{call.callee}@{call.line}",
                     file=file_path,
                     line_start=call.line,
                     description=(
-                        f"Detected direct `{call.callee}(...)` usage. In strict mode, side effects should not be orchestrated "
-                        "through ad-hoc dependency arrays inside components."
+                        f"Detected direct `{call.callee}(...)` usage. The selected strict profile prefers effects behind "
+                        "purpose-specific hooks or framework data APIs. This is a policy finding, not proof of a React bug."
                     ),
                     why_it_matters=(
-                        "Direct useEffect tends to hide control flow, create race conditions, and introduce dependency-array bugs. "
-                        "Strict mode prefers derived state, event handlers, query libraries, or an explicit mount-only wrapper."
+                        "A named abstraction can make effect ownership easier to review. Correct direct useEffect usage remains valid React."
                     ),
                     suggested_fix=suggestion,
                     tags=["react", "useeffect", "strict-policy", "effects"],
-                    confidence=0.96,
+                    confidence=1.0,
                     evidence_signals=[
                         "policy=no-direct-useeffect",
                         "parser=tree-sitter",

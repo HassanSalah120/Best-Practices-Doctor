@@ -1,3 +1,5 @@
+from pathlib import Path
+
 from core.ruleset import RuleConfig
 from rules.laravel.blade_xss_risk import BladeXssRiskRule
 from rules.php.command_injection_risk import CommandInjectionRiskRule
@@ -176,6 +178,56 @@ def test_sql_injection_risk_flags_interpolated_sql_and_skips_parameterized_bindi
     assert len(findings) == 1
     assert findings[0].rule_id == "sql-injection-risk"
     assert findings[0].context == "App\\C::bad"
+
+
+def test_sql_injection_risk_resolves_method_local_sql_variables(tmp_path: Path):
+    relative = "domain/ReportQuery.php"
+    source = """<?php
+class ReportQuery {
+    public function safe(int $id): array {
+        $sql = 'select * from reports where id = :report_id';
+        return DB::select($sql, ['report_id' => $id]);
+    }
+
+    public function unsafe($request): array {
+        $sql = "select * from reports where owner = {$request->input('owner')}";
+        return DB::select($sql);
+    }
+}
+"""
+    path = tmp_path / relative
+    path.parent.mkdir(parents=True)
+    path.write_text(source, encoding="utf-8")
+    facts = Facts(
+        project_path=str(tmp_path),
+        methods=[
+            MethodInfo(
+                name="safe",
+                class_name="ReportQuery",
+                class_fqcn="Domain\\ReportQuery",
+                file_path=relative,
+                file_hash="safe",
+                line_start=3,
+                line_end=6,
+                call_sites=["DB::select($sql, ['report_id' => $id])"],
+            ),
+            MethodInfo(
+                name="unsafe",
+                class_name="ReportQuery",
+                class_fqcn="Domain\\ReportQuery",
+                file_path=relative,
+                file_hash="unsafe",
+                line_start=8,
+                line_end=11,
+                call_sites=["DB::select($sql)"],
+            ),
+        ],
+    )
+
+    findings = SqlInjectionRiskRule(RuleConfig()).analyze(facts)
+
+    assert [finding.context for finding in findings] == ["Domain\\ReportQuery::unsafe"]
+    assert "request input detected" in findings[0].description
 
 
 def test_blade_xss_risk_flags_only_request_sourced_raw_echoes():

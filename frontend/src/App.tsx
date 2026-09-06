@@ -1,9 +1,11 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { RefreshCw, X } from "lucide-react";
 import { WelcomeScreen } from "@/screens/WelcomeScreen";
 import { ProgressScreen } from "@/screens/ProgressScreen";
 import { ReportScreen } from "@/screens/ReportScreen";
 import { RulesetScreen } from "@/screens/RulesetScreen";
 import { AdvancedProfileConfig } from "@/components/AdvancedProfileConfig";
+import { Button } from "@/components/ui/button";
 import { ApiClient, type StartScanOptions } from "@/lib/api";
 import { WorkspaceShell } from "@/components/workspace/WorkspaceShell";
 import type { ScanProjectContextOverrides } from "@/types/api";
@@ -43,7 +45,8 @@ const FLOW_STEPS: Array<{ id: "welcome" | "progress" | "report"; label: string }
 function App() {
   const [view, setView] = useState<ViewState>("welcome");
   const [jobId, setJobId] = useState<string | null>(null);
-  const [activeProfile, setActiveProfile] = useState<string>("startup");
+  const [activeProfile, setActiveProfile] = useState<string>("balanced");
+  const [availableProfiles, setAvailableProfiles] = useState<string[]>(["startup", "balanced", "strict", "advanced"]);
   const [backendStatus, setBackendStatus] = useState<BackendStatus>("checking");
   const [selectedRules, setSelectedRules] = useState<Set<string>>(new Set());
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -51,6 +54,34 @@ function App() {
     undefined,
   );
   const startScanInFlightRef = useRef(false);
+  const backendCheckInFlightRef = useRef(false);
+
+  const refreshBackend = useCallback(async (showCheckingState = true) => {
+    if (backendCheckInFlightRef.current) {
+      return;
+    }
+    backendCheckInFlightRef.current = true;
+    if (showCheckingState) {
+      setBackendStatus("checking");
+    }
+    try {
+      await ApiClient.health();
+      setBackendStatus("ready");
+      try {
+        const response = await ApiClient.listRulesets();
+        if (response.active_profile) setActiveProfile(response.active_profile);
+        if (Array.isArray(response.profiles) && response.profiles.length > 0) {
+          setAvailableProfiles(Array.from(new Set([...response.profiles, "advanced"])));
+        }
+      } catch {
+        // The analyzer is healthy, so retain local profile defaults if ruleset loading fails.
+      }
+    } catch {
+      setBackendStatus("offline");
+    } finally {
+      backendCheckInFlightRef.current = false;
+    }
+  }, []);
 
   useEffect(() => {
     if (errorMessage) {
@@ -60,34 +91,33 @@ function App() {
   }, [errorMessage]);
 
   useEffect(() => {
-    let cancelled = false;
-
-    ApiClient.listRulesets()
-      .then((response) => {
-        if (!cancelled && response.active_profile) {
-          setActiveProfile(response.active_profile);
-        }
-      })
-      .catch(() => {
-        // Keep the local default if the backend is not reachable yet.
-      });
-
-    ApiClient.health()
-      .then(() => {
-        if (!cancelled) {
-          setBackendStatus("ready");
-        }
-      })
-      .catch(() => {
-        if (!cancelled) {
-          setBackendStatus("offline");
-        }
-      });
-
+    const handleWindowError = (event: ErrorEvent) => {
+      setErrorMessage(event.error instanceof Error ? event.error.message : event.message || "Unexpected application error");
+    };
+    const handleUnhandledRejection = (event: PromiseRejectionEvent) => {
+      setErrorMessage(event.reason instanceof Error ? event.reason.message : "An asynchronous operation failed unexpectedly");
+    };
+    window.addEventListener("error", handleWindowError);
+    window.addEventListener("unhandledrejection", handleUnhandledRejection);
     return () => {
-      cancelled = true;
+      window.removeEventListener("error", handleWindowError);
+      window.removeEventListener("unhandledrejection", handleUnhandledRejection);
     };
   }, []);
+
+  useEffect(() => {
+    void refreshBackend();
+  }, [refreshBackend]);
+
+  useEffect(() => {
+    if (backendStatus !== "offline") {
+      return;
+    }
+    const retryTimer = window.setTimeout(() => {
+      void refreshBackend(false);
+    }, 5_000);
+    return () => window.clearTimeout(retryTimer);
+  }, [backendStatus, refreshBackend]);
 
   const startScan = async (options: StartScanOptions) => {
     if (startScanInFlightRef.current) {
@@ -103,6 +133,7 @@ function App() {
       }
 
       const { job_id } = await ApiClient.startScan(options);
+      setBackendStatus("ready");
       setProjectContextOverrides(options.project_context_overrides);
       setJobId(job_id);
       setView("progress");
@@ -168,16 +199,40 @@ function App() {
       onCloseSettings={() => setView(jobId ? "report" : "welcome")}
     >
       {errorMessage && (
-        <div className="fixed bottom-4 right-4 z-50 animate-in fade-in slide-in-from-bottom-4">
+        <div className="fixed bottom-4 right-4 z-50 animate-in fade-in slide-in-from-bottom-4" role="alert">
           <div className="bg-red-500 text-white px-4 py-3 rounded-lg shadow-lg flex items-center gap-3 border border-red-600">
             <span className="text-sm font-medium">{errorMessage}</span>
             <button
+              type="button"
               onClick={() => setErrorMessage(null)}
               className="text-white/80 hover:text-white transition-colors"
+              aria-label="Dismiss error"
             >
-              ×
+              <X className="h-4 w-4" />
             </button>
           </div>
+        </div>
+      )}
+      {backendStatus !== "ready" && (
+        <div
+          className="mb-5 flex flex-col gap-3 rounded-xl border border-amber-400/20 bg-amber-400/10 px-4 py-3 text-sm text-amber-50 sm:flex-row sm:items-center sm:justify-between"
+          role="status"
+        >
+          <span>
+            {backendStatus === "checking"
+              ? "Connecting to the bundled analyzer service…"
+              : "The analyzer is unavailable. Automatic reconnection is active."}
+          </span>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={backendStatus === "checking"}
+            onClick={() => void refreshBackend()}
+          >
+            <RefreshCw className={`mr-2 h-4 w-4 ${backendStatus === "checking" ? "animate-spin" : ""}`} />
+            {backendStatus === "checking" ? "Connecting" : "Retry now"}
+          </Button>
         </div>
       )}
       {view === "welcome" && (
@@ -185,6 +240,7 @@ function App() {
           onStartScan={startScan}
           initialProfile={activeProfile}
           initialProjectContextOverrides={projectContextOverrides}
+          availableProfiles={availableProfiles}
           onProfileChange={setActiveProfile}
           onOpenRuleset={() => setView("ruleset")}
           onOpenAdvancedConfig={() => setView("advanced")}

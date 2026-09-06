@@ -4,6 +4,7 @@ import json
 import re
 from pathlib import Path
 
+from rules.devops._helpers import project_root, read_project_file
 from rules.base import Rule
 from schemas.facts import Facts
 from schemas.finding import Category, Finding, FindingClassification, Severity
@@ -40,8 +41,8 @@ class MissingFeatureFlagPatternRule(Rule):
         min_routes = int(self.get_threshold("min_routes", 10) or 10)
         if route_count <= min_routes or self._has_feature_flag_mechanism(facts):
             return []
-        root = Path(getattr(facts, "project_path", "") or ".")
-        anchor = "composer.json" if (root / "composer.json").exists() else "."
+        root = project_root(facts)
+        anchor = "composer.json" if "composer.json" in {str(p).replace("\\", "/") for p in (facts.files or [])} or (root / "composer.json").exists() else "."
         return [
             self.create_finding(
                 title="Larger app has no visible feature flag pattern",
@@ -78,11 +79,13 @@ class MissingFeatureFlagPatternRule(Rule):
         return bool(isinstance(payload, dict) and payload.get("enabled", False))
 
     def _has_feature_flag_mechanism(self, facts: Facts) -> bool:
-        root = Path(getattr(facts, "project_path", "") or ".")
-        if (root / "config" / "features.php").exists():
+        root = project_root(facts)
+        files = [str(path).replace("\\", "/") for path in (facts.files or [])]
+        if any(Path(path).name.lower() == "features.php" for path in files) or (root / "config" / "features.php").exists():
             return True
         try:
-            composer = json.loads((root / "composer.json").read_text(encoding="utf-8", errors="replace") or "{}")
+            composer_text = read_project_file(facts, "composer.json") or (root / "composer.json").read_text(encoding="utf-8", errors="replace")
+            composer = json.loads(composer_text or "{}")
         except Exception:
             composer = {}
         packages = {}
@@ -91,28 +94,24 @@ class MissingFeatureFlagPatternRule(Rule):
             packages.update(composer.get("require-dev", {}) or {})
         if "laravel/pennant" in {str(key).lower() for key in packages}:
             return True
-        try:
-            env_example = (root / ".env.example").read_text(encoding="utf-8", errors="replace")
-        except Exception:
-            env_example = ""
+        env_example = read_project_file(facts, ".env.example")
+        if not env_example:
+            env_example = next(
+                (
+                    read_project_file(facts, path)
+                    for path in files
+                    if Path(path).name.lower() in {".env.example", ".env.sample"}
+                ),
+                "",
+            )
         return bool(re.search(r"^FEATURE_[A-Za-z0-9_]+\s*=", env_example, re.M))
 
     def _route_count_from_files(self, facts: Facts) -> int:
-        root = Path(getattr(facts, "project_path", "") or ".")
         count = 0
-        route_dirs = [root / "routes"]
-        # Check alternative route directories
-        for alt in ("src/routes", "app/routes"):
-            alt_path = root / alt
-            if alt_path.is_dir():
-                route_dirs.append(alt_path)
-        for rd in route_dirs:
-            if not rd.is_dir():
+        for relative in (facts.files or []):
+            path = str(relative or "").replace("\\", "/")
+            if not path.lower().endswith(".php") or any(part in path.lower().split("/") for part in ("vendor", "node_modules", "storage")):
                 continue
-            try:
-                for php_file in rd.rglob("*.php"):
-                    text = php_file.read_text(encoding="utf-8", errors="replace")
-                    count += len(re.findall(r"\bRoute::(?:get|post|put|patch|delete|apiResource|resource|match|any)\s*\(", text))
-            except Exception:
-                continue
+            text = read_project_file(facts, path)
+            count += len(re.findall(r"\bRoute::(?:get|post|put|patch|delete|apiResource|resource|match|any)\s*\(", text))
         return count

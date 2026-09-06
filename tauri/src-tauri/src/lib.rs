@@ -1,15 +1,17 @@
-use tauri::{AppHandle, Manager};
-use tauri_plugin_shell::ShellExt;
-use tauri_plugin_shell::process::{CommandChild, CommandEvent};
-use tauri_plugin_dialog::DialogExt;
-use std::sync::{Arc, Mutex};
+use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use serde::{Serialize, Deserialize};
+use tauri::{AppHandle, Manager};
+use tauri_plugin_dialog::DialogExt;
+use tauri_plugin_shell::process::{CommandChild, CommandEvent};
+use tauri_plugin_shell::ShellExt;
 use tokio::time::sleep;
 
 fn home_discovery_dir() -> Option<PathBuf> {
-    let home = std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME")).ok()?;
+    let home = std::env::var("USERPROFILE")
+        .or_else(|_| std::env::var("HOME"))
+        .ok()?;
     Some(PathBuf::from(home).join(".best-practices-doctor"))
 }
 
@@ -31,18 +33,47 @@ struct BackendInfo {
     token: String,
 }
 
+fn parse_backend_info(content: &str) -> Option<BackendInfo> {
+    let value = serde_json::from_str::<serde_json::Value>(content).ok()?;
+    let port = value["port"].as_u64()?;
+    let token = value["token"].as_str()?.trim();
+    if !(1..=u16::MAX as u64).contains(&port) || token.is_empty() {
+        return None;
+    }
+    Some(BackendInfo {
+        port: port as u16,
+        token: token.to_string(),
+    })
+}
+
 struct AppState {
     backend_info: Arc<Mutex<Option<BackendInfo>>>,
+    backend_error: Arc<Mutex<Option<String>>>,
     sidecar_child: Arc<Mutex<Option<CommandChild>>>,
     _run_id: String,
     discovery_dir: Arc<Mutex<PathBuf>>,
+}
+
+fn record_backend_failure(target: &Arc<Mutex<Option<String>>>, message: impl Into<String>) {
+    if let Ok(mut error) = target.lock() {
+        *error = Some(message.into());
+    }
+}
+
+fn clear_backend_failure(target: &Arc<Mutex<Option<String>>>) {
+    if let Ok(mut error) = target.lock() {
+        *error = None;
+    }
 }
 
 #[tauri::command]
 async fn get_backend_info(state: tauri::State<'_, AppState>) -> Result<BackendInfo, String> {
     // Fast path: already discovered.
     {
-        let info = state.backend_info.lock().map_err(|_| "Failed to lock state")?;
+        let info = state
+            .backend_info
+            .lock()
+            .map_err(|_| "Failed to lock state")?;
         if let Some(v) = info.clone() {
             return Ok(v);
         }
@@ -50,22 +81,30 @@ async fn get_backend_info(state: tauri::State<'_, AppState>) -> Result<BackendIn
 
     // Fallback: attempt to read the discovery file on-demand.
     let run_id = state._run_id.clone();
-    let discovery_dir = state.discovery_dir.lock().map_err(|_| "Failed to lock state")?.clone();
+    let discovery_dir = state
+        .discovery_dir
+        .lock()
+        .map_err(|_| "Failed to lock state")?
+        .clone();
     let candidates = candidate_discovery_files(&run_id, &discovery_dir);
 
     for discovery_file in &candidates {
         if discovery_file.exists() {
             if let Ok(content) = std::fs::read_to_string(discovery_file) {
-                if let Ok(info) = serde_json::from_str::<serde_json::Value>(&content) {
-                    if let (Some(port), Some(token)) = (info["port"].as_u64(), info["token"].as_str()) {
-                        let found = BackendInfo { port: port as u16, token: token.to_string() };
-                        if let Ok(mut lock) = state.backend_info.lock() {
-                            *lock = Some(found.clone());
-                        }
-                        return Ok(found);
+                if let Some(found) = parse_backend_info(&content) {
+                    if let Ok(mut lock) = state.backend_info.lock() {
+                        *lock = Some(found.clone());
                     }
+                    clear_backend_failure(&state.backend_error);
+                    return Ok(found);
                 }
             }
+        }
+    }
+
+    if let Ok(error) = state.backend_error.lock() {
+        if let Some(message) = error.as_ref() {
+            return Err(message.clone());
         }
     }
 
@@ -75,7 +114,9 @@ async fn get_backend_info(state: tauri::State<'_, AppState>) -> Result<BackendIn
         .collect::<Vec<_>>()
         .join(" OR ");
 
-    Err(format!("Backend not ready (waiting for discovery file: {attempted})"))
+    Err(format!(
+        "Backend not ready (waiting for discovery file: {attempted})"
+    ))
 }
 
 #[tauri::command]
@@ -92,7 +133,7 @@ fn kill_backend(child: Option<CommandChild>) {
         // For sidecars, Tauri's Child.kill() is often immediate, but we can try to be nice
         // if the platform supports it (on Windows, kill() is basically terminate).
         let _ = child.kill();
-        
+
         // escalation logic: if it were asynchronous, we'd wait here.
         // For now, tauri-plugin-shell kill() is the primary tool.
     }
@@ -140,15 +181,19 @@ fn resolve_python_command(backend_dir: &PathBuf) -> String {
 pub fn run() {
     let run_id = uuid::Uuid::new_v4().to_string();
     let backend_info = Arc::new(Mutex::new(None));
+    let backend_error = Arc::new(Mutex::new(None));
     let sidecar_child = Arc::new(Mutex::new(None));
 
     // Default discovery dir (overridden in setup once we have an AppHandle).
     let home = std::env::var("USERPROFILE")
         .or_else(|_| std::env::var("HOME"))
         .unwrap_or_else(|_| ".".to_string());
-    let discovery_dir = Arc::new(Mutex::new(PathBuf::from(home).join(".best-practices-doctor")));
-     
+    let discovery_dir = Arc::new(Mutex::new(
+        PathBuf::from(home).join(".best-practices-doctor"),
+    ));
+
     let backend_info_clone = backend_info.clone();
+    let backend_error_clone = backend_error.clone();
     let sidecar_child_clone = sidecar_child.clone();
     let run_id_clone = run_id.clone();
     let discovery_dir_clone = discovery_dir.clone();
@@ -159,12 +204,13 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            let _ = app.get_webview_window("main")
-                .expect("no main window")
-                .set_focus();
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.set_focus();
+            }
         }))
         .manage(AppState {
             backend_info,
+            backend_error,
             sidecar_child,
             _run_id: run_id.clone(),
             discovery_dir,
@@ -174,6 +220,7 @@ pub fn run() {
             let app_handle = app.handle().clone();
             let run_id = run_id_clone.clone();
             let backend_info = backend_info_clone.clone();
+            let backend_error = backend_error_clone.clone();
             let sidecar_child = sidecar_child_clone.clone();
             let discovery_dir = discovery_dir_clone.clone();
 
@@ -184,7 +231,13 @@ pub fn run() {
                     *lock = app_data.clone();
                 }
             }
-            let discovery_dir_value = discovery_dir.lock().unwrap().clone();
+            let discovery_dir_value = match discovery_dir.lock() {
+                Ok(lock) => lock.clone(),
+                Err(_) => {
+                    eprintln!("Failed to read backend discovery directory state.");
+                    return Err("Failed to read backend discovery directory state.".into());
+                }
+            };
 
             tauri::async_runtime::spawn(async move {
                 // Dev reliability: allow forcing the Python backend (from source) to avoid stale/broken
@@ -222,22 +275,42 @@ pub fn run() {
 
                             // Wait briefly for discovery file from fallback.
                             for _ in 0..120 {
+                                // Drain startup output while waiting. Previously this receiver was
+                                // only read after the full discovery timeout, hiding Python import
+                                // crashes from both Tauri and the contributor launcher.
+                                let mut backend_terminated = false;
+                                while let Ok(event) = py_rx.try_recv() {
+                                    match event {
+                                        CommandEvent::Stdout(line) => println!("Backend OUT: {}", String::from_utf8_lossy(&line)),
+                                        CommandEvent::Stderr(line) => println!("Backend ERR: {}", String::from_utf8_lossy(&line)),
+                                        CommandEvent::Error(err) => println!("Backend ERROR Event: {}", err),
+                                        CommandEvent::Terminated(payload) => {
+                                            println!("Backend Terminated: {:?}", payload);
+                                            record_backend_failure(
+                                                &backend_error,
+                                                format!("Python analyzer exited during startup: {payload:?}"),
+                                            );
+                                            backend_terminated = true;
+                                        }
+                                        _ => {}
+                                    }
+                                }
+                                if backend_terminated {
+                                    return;
+                                }
+
                                 let mut found = false;
                                 for discovery_file in &candidates {
                                     if discovery_file.exists() {
                                         if let Ok(content) = std::fs::read_to_string(discovery_file) {
-                                            if let Ok(info) = serde_json::from_str::<serde_json::Value>(&content) {
-                                                if let (Some(port), Some(token)) = (info["port"].as_u64(), info["token"].as_str()) {
-                                                    println!("Backend info loaded (python forced): Port {}, Token found", port);
-                                                    if let Ok(mut state) = backend_info.lock() {
-                                                        *state = Some(BackendInfo {
-                                                            port: port as u16,
-                                                            token: token.to_string(),
-                                                        });
-                                                    }
-                                                    found = true;
-                                                    break;
+                                            if let Some(info) = parse_backend_info(&content) {
+                                                println!("Backend info loaded (python forced): Port {}, Token found", info.port);
+                                                if let Ok(mut state) = backend_info.lock() {
+                                                    *state = Some(info);
                                                 }
+                                                clear_backend_failure(&backend_error);
+                                                found = true;
+                                                break;
                                             }
                                         }
                                     }
@@ -248,12 +321,28 @@ pub fn run() {
                                 sleep(Duration::from_millis(500)).await;
                             }
 
+                            if backend_info.lock().map(|state| state.is_none()).unwrap_or(true) {
+                                record_backend_failure(
+                                    &backend_error,
+                                    "Python analyzer did not become ready within 60 seconds.",
+                                );
+                            }
+
                             while let Some(event) = py_rx.recv().await {
                                 match event {
                                     CommandEvent::Stdout(line) => println!("Backend OUT: {}", String::from_utf8_lossy(&line)),
                                     CommandEvent::Stderr(line) => println!("Backend ERR: {}", String::from_utf8_lossy(&line)),
                                     CommandEvent::Error(err) => println!("Backend ERROR Event: {}", err),
-                                    CommandEvent::Terminated(payload) => println!("Backend Terminated: {:?}", payload),
+                                    CommandEvent::Terminated(payload) => {
+                                        println!("Backend Terminated: {:?}", payload);
+                                        if let Ok(mut state) = backend_info.lock() {
+                                            *state = None;
+                                        }
+                                        record_backend_failure(
+                                            &backend_error,
+                                            format!("Python analyzer exited: {payload:?}"),
+                                        );
+                                    }
                                     _ => {}
                                 }
                             }
@@ -261,6 +350,10 @@ pub fn run() {
                         }
                         Err(e) => {
                             println!("Python backend failed to spawn: {}", e);
+                            record_backend_failure(
+                                &backend_error,
+                                format!("Python analyzer could not start: {e}"),
+                            );
                             return;
                         }
                     }
@@ -271,8 +364,18 @@ pub fn run() {
                 if let Err(e) = &sidecar_cmd {
                     println!("Failed to create sidecar command: {}", e);
                 }
-                
-                let sidecar = sidecar_cmd.unwrap();
+
+                let sidecar = match sidecar_cmd {
+                    Ok(command) => command,
+                    Err(error) => {
+                        eprintln!("Failed to create sidecar command: {error}");
+                        record_backend_failure(
+                            &backend_error,
+                            format!("Bundled analyzer command could not be created: {error}"),
+                        );
+                        return;
+                    }
+                };
                 let spawn_result = sidecar
                     .env("BPD_APP_DATA_DIR", discovery_dir_value.to_string_lossy().to_string())
                     .args(&["--run-id", &run_id])
@@ -280,10 +383,20 @@ pub fn run() {
 
                 if let Err(e) = &spawn_result {
                     println!("Failed to spawn sidecar process: {}", e);
+                    record_backend_failure(
+                        &backend_error,
+                        format!("Bundled analyzer could not start: {e}"),
+                    );
                     return;
                 }
 
-                let (mut rx, child) = spawn_result.unwrap();
+                let (mut rx, child) = match spawn_result {
+                    Ok(result) => result,
+                    Err(error) => {
+                        eprintln!("Failed to spawn sidecar process: {error}");
+                        return;
+                    }
+                };
                 println!("Sidecar spawned successfully. Child PID: {:?}", child.pid());
 
                 {
@@ -299,26 +412,38 @@ pub fn run() {
                 let max_attempts = if cfg!(debug_assertions) { 40 } else { 240 };
                 let mut attempts = 0;
                 let mut loaded = false;
+                let mut sidecar_terminated = false;
                 while attempts < max_attempts {
+                    // Drain output during discovery so a full child pipe cannot
+                    // block backend startup before the discovery file is written.
+                    while let Ok(event) = rx.try_recv() {
+                        match event {
+                            CommandEvent::Stdout(line) => println!("Backend OUT: {}", String::from_utf8_lossy(&line)),
+                            CommandEvent::Stderr(line) => println!("Backend ERR: {}", String::from_utf8_lossy(&line)),
+                            CommandEvent::Error(err) => println!("Backend ERROR Event: {}", err),
+                            CommandEvent::Terminated(payload) => {
+                                println!("Backend Terminated: {:?}", payload);
+                                sidecar_terminated = true;
+                            }
+                            _ => {}
+                        }
+                    }
+                    if sidecar_terminated {
+                        break;
+                    }
                     for discovery_file in &candidates {
                         if discovery_file.exists() {
                             println!("Discovery file found!");
                             if let Ok(content) = std::fs::read_to_string(discovery_file) {
-                                if let Ok(info) = serde_json::from_str::<serde_json::Value>(&content) {
-                                    if let (Some(port), Some(token)) = (info["port"].as_u64(), info["token"].as_str()) {
-                                        println!("Backend info loaded: Port {}, Token found", port);
-                                        let mut state = backend_info.lock().unwrap();
-                                        *state = Some(BackendInfo {
-                                            port: port as u16,
-                                            token: token.to_string(),
-                                        });
-                                        loaded = true;
-                                        break;
-                                    } else {
-                                        println!("Invalid JSON structure in discovery file");
-                                    }
+                                if let Some(info) = parse_backend_info(&content) {
+                                    println!("Backend info loaded: Port {}, Token found", info.port);
+                                    let mut state = backend_info.lock().unwrap();
+                                    *state = Some(info);
+                                    clear_backend_failure(&backend_error);
+                                    loaded = true;
+                                    break;
                                 } else {
-                                    println!("Failed to parse discovery file JSON");
+                                    println!("Invalid backend discovery file");
                                 }
                             } else {
                                 println!("Failed to read discovery file");
@@ -341,15 +466,18 @@ pub fn run() {
                     sleep(Duration::from_millis(500)).await;
                 }
 
-                if attempts >= max_attempts {
+                if attempts >= max_attempts && !sidecar_terminated {
                     println!("Gave up waiting for backend discovery file.");
                 }
 
                 // If the PyInstaller sidecar fails to run (common in dev environments with unsupported
                 // Python/PyInstaller combos), fall back to running the backend via the local python
                 // interpreter. This is DEV convenience only; production still uses the bundled sidecar.
-                if !loaded {
+                if !loaded && cfg!(debug_assertions) {
                     println!("Attempting python fallback for backend (dev mode) ...");
+                    if let Ok(mut lock) = sidecar_child.lock() {
+                        kill_backend(lock.take());
+                    }
                     // Resolve backend path relative to the Tauri crate at build time:
                     // tauri/src-tauri -> ../../backend
                     let backend_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -372,23 +500,43 @@ pub fn run() {
                             }
 
                             // Wait briefly for discovery file from fallback.
+                            let mut fallback_loaded = false;
+                            let mut fallback_terminated = false;
                             for _ in 0..60 {
+                                let mut backend_terminated = false;
+                                while let Ok(event) = py_rx.try_recv() {
+                                    match event {
+                                        CommandEvent::Stdout(line) => println!("Backend OUT: {}", String::from_utf8_lossy(&line)),
+                                        CommandEvent::Stderr(line) => println!("Backend ERR: {}", String::from_utf8_lossy(&line)),
+                                        CommandEvent::Error(err) => println!("Backend ERROR Event: {}", err),
+                                        CommandEvent::Terminated(payload) => {
+                                            println!("Backend Terminated: {:?}", payload);
+                                            record_backend_failure(
+                                                &backend_error,
+                                                format!("Python analyzer fallback exited during startup: {payload:?}"),
+                                            );
+                                            backend_terminated = true;
+                                            fallback_terminated = true;
+                                        }
+                                        _ => {}
+                                    }
+                                }
+                                if backend_terminated {
+                                    break;
+                                }
                                 let mut found = false;
                                 for discovery_file in &candidates {
                                     if discovery_file.exists() {
                                         if let Ok(content) = std::fs::read_to_string(discovery_file) {
-                                            if let Ok(info) = serde_json::from_str::<serde_json::Value>(&content) {
-                                                if let (Some(port), Some(token)) = (info["port"].as_u64(), info["token"].as_str()) {
-                                                    println!("Backend info loaded (python fallback): Port {}, Token found", port);
-                                                    if let Ok(mut state) = backend_info.lock() {
-                                                        *state = Some(BackendInfo {
-                                                            port: port as u16,
-                                                            token: token.to_string(),
-                                                        });
-                                                    }
-                                                    found = true;
-                                                    break;
+                                            if let Some(info) = parse_backend_info(&content) {
+                                                println!("Backend info loaded (python fallback): Port {}, Token found", info.port);
+                                                if let Ok(mut state) = backend_info.lock() {
+                                                    *state = Some(info);
                                                 }
+                                                clear_backend_failure(&backend_error);
+                                                found = true;
+                                                fallback_loaded = true;
+                                                break;
                                             }
                                         }
                                     }
@@ -399,13 +547,29 @@ pub fn run() {
                                 sleep(Duration::from_millis(500)).await;
                             }
 
+                            if !fallback_loaded && !fallback_terminated {
+                                record_backend_failure(
+                                    &backend_error,
+                                    "Python analyzer fallback did not become ready within 30 seconds.",
+                                );
+                            }
+
                             // Drain events from fallback backend as well.
                             while let Some(event) = py_rx.recv().await {
                                 match event {
                                     CommandEvent::Stdout(line) => println!("Backend OUT: {}", String::from_utf8_lossy(&line)),
                                     CommandEvent::Stderr(line) => println!("Backend ERR: {}", String::from_utf8_lossy(&line)),
                                     CommandEvent::Error(err) => println!("Backend ERROR Event: {}", err),
-                                    CommandEvent::Terminated(payload) => println!("Backend Terminated: {:?}", payload),
+                                    CommandEvent::Terminated(payload) => {
+                                        println!("Backend Terminated: {:?}", payload);
+                                        if let Ok(mut state) = backend_info.lock() {
+                                            *state = None;
+                                        }
+                                        record_backend_failure(
+                                            &backend_error,
+                                            format!("Python analyzer fallback exited: {payload:?}"),
+                                        );
+                                    }
                                     _ => {}
                                 }
                             }
@@ -414,8 +578,21 @@ pub fn run() {
                         }
                         Err(e) => {
                             println!("Python fallback failed to spawn: {}", e);
+                            record_backend_failure(
+                                &backend_error,
+                                format!("Python analyzer fallback could not start: {e}"),
+                            );
                         }
                     }
+                }
+
+                if !loaded && !cfg!(debug_assertions) {
+                    let message = if sidecar_terminated {
+                        "Bundled analyzer exited before it became ready."
+                    } else {
+                        "Bundled analyzer did not become ready within 120 seconds."
+                    };
+                    record_backend_failure(&backend_error, message);
                 }
 
                 while let Some(event) = rx.recv().await {
@@ -423,7 +600,16 @@ pub fn run() {
                         CommandEvent::Stdout(line) => println!("Backend OUT: {}", String::from_utf8_lossy(&line)),
                         CommandEvent::Stderr(line) => println!("Backend ERR: {}", String::from_utf8_lossy(&line)),
                         CommandEvent::Error(err) => println!("Backend ERROR Event: {}", err),
-                        CommandEvent::Terminated(payload) => println!("Backend Terminated: {:?}", payload),
+                        CommandEvent::Terminated(payload) => {
+                            println!("Backend Terminated: {:?}", payload);
+                            if let Ok(mut state) = backend_info.lock() {
+                                *state = None;
+                            }
+                            record_backend_failure(
+                                &backend_error,
+                                format!("Bundled analyzer exited: {payload:?}"),
+                            );
+                        }
                         _ => {}
                     }
                 }

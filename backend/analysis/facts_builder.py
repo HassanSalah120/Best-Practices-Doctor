@@ -18,7 +18,8 @@ from pathlib import Path
 
 from core.hashing import fast_hash_hex
 from core.path_utils import normalize_rel_path
-from core.project_inventory import discover_project_files, inventory_paths
+from core.project_inventory import DEFAULT_MAX_FILES, discover_project_files, inventory_paths
+from core.source_store import read_text_cached
 from core.test_detection import is_test_like_path
 from schemas.facts import (
     AssocArrayLiteral,
@@ -56,6 +57,43 @@ logger = logging.getLogger(__name__)
 # (observed on Linux/Python 3.12). Keep filesystem and regex work parallel while
 # serializing the native AST section across builders and worker threads.
 _TREE_SITTER_NATIVE_LOCK = threading.RLock()
+
+_PHP_SOURCE_SUFFIXES = frozenset({".php", ".inc", ".phtml", ".php3", ".php4", ".php5"})
+_JS_SOURCE_SUFFIXES = frozenset({".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".mts", ".cts"})
+_AUXILIARY_TEXT_SUFFIXES = frozenset(
+    {
+        ".css",
+        ".scss",
+        ".sass",
+        ".less",
+        ".html",
+        ".htm",
+        ".json",
+        ".lock",
+        ".yaml",
+        ".yml",
+        ".toml",
+        ".xml",
+    },
+)
+_AUXILIARY_TEXT_NAMES = frozenset(
+    {
+        ".env.example",
+        ".env.production",
+        ".env.prod",
+        ".gitignore",
+        "artisan",
+        "composer.json",
+        "composer.lock",
+        "dockerfile",
+        "procfile",
+        "package.json",
+        "package-lock.json",
+        "yarn.lock",
+        "pnpm-lock.yaml",
+        "pnpm-lock.yml",
+    },
+)
 
 
 @dataclass
@@ -143,7 +181,7 @@ class FactsBuilder:
 
         # Compile ignore patterns
         import pathspec
-        self._ignore_spec = pathspec.PathSpec.from_lines("gitignore", self.ignore_patterns) or None
+        self._ignore_spec = pathspec.GitIgnoreSpec.from_lines(self.ignore_patterns) or None
 
         # Tree-sitter parsers (thread-local lazy load)
         self._lock = threading.RLock()
@@ -162,7 +200,10 @@ class FactsBuilder:
             npm_packages=dict(getattr(self.project_info, "npm_packages", {}) or {}),
         )
         self._facts._frontend_symbol_graph = {"files": {}, "edges": []}
+        self._registered_files: set[str] = set()
         self._project_inventory: list[str] | None = None
+        self._migration_sources: dict[str, str] = {}
+        self._capped_out_files: set[str] = set()
 
         # Project-level quality gate signals (do not depend on ignore globs).
         try:
@@ -214,20 +255,19 @@ class FactsBuilder:
 
     def _select_scan_files(self) -> list[Path]:
         """Select supported, non-ignored, size-bounded files from one inventory."""
-        php_suffixes = {".php", ".inc", ".phtml", ".php3", ".php4", ".php5"}
-        js_suffixes = {".js", ".jsx", ".ts", ".tsx"}
         selected: list[Path] = []
         skipped_ignored = 0
         skipped_large = 0
         for _rel_path, path in inventory_paths(self.project_path, self._get_project_inventory()):
             suffix = path.suffix.lower()
-            if suffix not in php_suffixes | js_suffixes and not self._is_auxiliary_scan_file(path):
+            if suffix not in _PHP_SOURCE_SUFFIXES | _JS_SOURCE_SUFFIXES and not self._is_auxiliary_scan_file(path):
                 continue
             if self._is_ignored(path):
                 skipped_ignored += 1
                 continue
             try:
-                if self.max_file_size_kb and path.stat().st_size > self.max_file_size_kb * 1024:
+                max_bytes = self._max_scan_bytes(path)
+                if max_bytes and path.stat().st_size > max_bytes:
                     skipped_large += 1
                     continue
             except OSError:
@@ -237,8 +277,66 @@ class FactsBuilder:
         self._facts.analysis_stats.update(
             {
                 "inventory_files": len(self._get_project_inventory()),
+                "inventory_limit_reached": len(self._get_project_inventory()) >= DEFAULT_MAX_FILES,
                 "files_ignored": skipped_ignored,
                 "files_over_size_limit": skipped_large,
+            },
+        )
+        return selected
+
+    def _max_scan_bytes(self, file_path: Path) -> int:
+        """Use bounded but practical limits for source and generated manifests."""
+        configured = max(0, int(self.max_file_size_kb or 0) * 1024)
+        name = file_path.name.lower()
+        if name in {"composer.lock", "package-lock.json", "yarn.lock", "pnpm-lock.yaml", "pnpm-lock.yml"}:
+            return max(configured, 8 * 1024 * 1024)
+        if self._is_auxiliary_scan_file(file_path):
+            return max(configured, 2 * 1024 * 1024)
+        return configured
+
+    def _apply_file_cap(self, files: list[Path]) -> list[Path]:
+        """Apply a deterministic, layout-balanced cap instead of alphabetical truncation."""
+        if not self.max_files or len(files) <= self.max_files:
+            self._facts.analysis_stats["files_truncated"] = 0
+            return files
+
+        buckets: dict[str, list[Path]] = {}
+        for file_path in files:
+            rel = normalize_rel_path(str(file_path.relative_to(self.project_path))).strip("/")
+            parts = [part.lower() for part in rel.split("/") if part]
+            if len(parts) >= 2 and parts[0] in {"apps", "packages", "modules", "services", "domains"}:
+                bucket = "/".join(parts[:2])
+            else:
+                bucket = parts[0] if len(parts) > 1 else "<root>"
+            buckets.setdefault(bucket, []).append(file_path)
+
+        for bucket_files in buckets.values():
+            bucket_files.sort(
+                key=lambda path: normalize_rel_path(str(path.relative_to(self.project_path))).lower(),
+            )
+
+        selected: list[Path] = []
+        bucket_names = sorted(buckets)
+        cursor = 0
+        while len(selected) < self.max_files and bucket_names:
+            remaining: list[str] = []
+            for bucket in bucket_names:
+                bucket_files = buckets[bucket]
+                if cursor < len(bucket_files):
+                    selected.append(bucket_files[cursor])
+                    if len(selected) >= self.max_files:
+                        break
+                if cursor + 1 < len(bucket_files):
+                    remaining.append(bucket)
+            cursor += 1
+            bucket_names = remaining
+
+        selected.sort(key=lambda path: normalize_rel_path(str(path.relative_to(self.project_path))).lower())
+        self._facts.analysis_stats.update(
+            {
+                "files_truncated": len(files) - len(selected),
+                "file_cap_strategy": "round_robin_by_project_area",
+                "file_cap_buckets": len(buckets),
             },
         )
         return selected
@@ -267,8 +365,25 @@ class FactsBuilder:
         )
 
         if self.max_files and len(all_files) > self.max_files:
-            logger.info(f"File cap reached: {len(all_files)} > {self.max_files}. Truncating.")
-            all_files = all_files[: self.max_files]
+            logger.info(
+                "File cap reached: %s > %s. Sampling across project areas.",
+                len(all_files),
+                self.max_files,
+            )
+            uncapped_files = all_files
+            all_files = self._apply_file_cap(uncapped_files)
+            selected_paths = {
+                normalize_rel_path(str(path.relative_to(self.project_path)))
+                for path in all_files
+            }
+            self._capped_out_files = {
+                normalize_rel_path(str(path.relative_to(self.project_path)))
+                for path in uncapped_files
+                if normalize_rel_path(str(path.relative_to(self.project_path))) not in selected_paths
+            }
+        else:
+            self._facts.analysis_stats["files_truncated"] = 0
+            self._capped_out_files = set()
 
         self.progress.total_files = len(all_files)
         logger.info(f"Found {self.progress.total_files} files to analyze")
@@ -287,12 +402,14 @@ class FactsBuilder:
                 # Route to the correct handler.
                 if file_path.name.endswith(".blade.php"):
                     self._process_blade_file(file_path)
-                elif file_path.suffix.lower() in {".php", ".inc", ".phtml", ".php3", ".php4", ".php5"}:
+                elif file_path.suffix.lower() in _PHP_SOURCE_SUFFIXES:
                     self._process_php_file(file_path)
+                elif file_path.suffix.lower() in _JS_SOURCE_SUFFIXES:
+                    self._process_js_file(file_path)
                 elif self._is_auxiliary_scan_file(file_path):
                     self._process_auxiliary_file(file_path)
                 else:
-                    self._process_js_file(file_path)
+                    return
 
                 self._update_progress(file_path, progress_callback)
             except Exception as e:
@@ -301,7 +418,21 @@ class FactsBuilder:
                     self.progress.errors.append(f"{file_path}: {e}")
 
         with ThreadPoolExecutor(max_workers=max_workers) as executor:
-            executor.map(_process_single_file, all_files)
+            # Consume the iterator so worker completion and any unexpected
+            # wrapper-level exception are observed before sidecar enrichment.
+            list(executor.map(_process_single_file, all_files))
+        with self._lock:
+            self._facts.files.sort(key=str.lower)
+        if self._is_cancelled():
+            self._facts.analysis_stats.update(
+                {
+                    "cancelled": True,
+                    "files_selected": len(all_files),
+                    "files_processed": self.progress.files_processed,
+                    "build_ms": round((time.perf_counter() - build_start) * 1000.0, 3),
+                },
+            )
+            return self._facts
 
         # Laravel migration facts are extracted as a side pass so migrations can stay
         # out of the generic scan surface used by unrelated regex rules.
@@ -318,7 +449,12 @@ class FactsBuilder:
             {
                 "files_selected": len(all_files),
                 "files_processed": self.progress.files_processed,
-                "parse_errors": len(self.progress.errors),
+                "processing_errors": len(self.progress.errors),
+                "processing_error_samples": list(self.progress.errors[:20]),
+                "parse_errors": int(self._facts.analysis_stats.get("php_ast_error_files", 0) or 0)
+                + int(self._facts.analysis_stats.get("php_ast_failures", 0) or 0)
+                + int(self._facts.analysis_stats.get("js_ast_error_files", 0) or 0)
+                + int(self._facts.analysis_stats.get("js_ast_failures", 0) or 0),
                 "build_ms": round((time.perf_counter() - build_start) * 1000.0, 3),
             },
         )
@@ -385,29 +521,45 @@ class FactsBuilder:
         """Compute hash for file content."""
         return fast_hash_hex(content, 16)
 
+    def _register_source_file(self, rel_path: str, file_hash: str) -> None:
+        """Register a scanned source in O(1) while preserving stable list order."""
+        with self._lock:
+            if rel_path not in self._registered_files:
+                self._registered_files.add(rel_path)
+                self._facts.files.append(rel_path)
+            self._facts.file_hashes[rel_path] = file_hash
+
+    def _increment_analysis_stat(self, key: str, amount: int = 1) -> None:
+        with self._lock:
+            current = int(self._facts.analysis_stats.get(key, 0) or 0)
+            self._facts.analysis_stats[key] = current + int(amount)
+
+    def _append_analysis_sample(self, key: str, sample: dict[str, str], *, limit: int = 20) -> None:
+        """Record a bounded, JSON-safe diagnostic sample from concurrent workers."""
+        with self._lock:
+            current = self._facts.analysis_stats.get(key)
+            samples = list(current) if isinstance(current, list) else []
+            if len(samples) < limit:
+                samples.append({str(name): str(value)[:500] for name, value in sample.items()})
+                self._facts.analysis_stats[key] = samples
+
     def _is_auxiliary_scan_file(self, file_path: Path) -> bool:
         """Files that are scanned for regex/security rules but not parsed structurally."""
         low = str(file_path.name or "").lower()
-        return low in {
-            "composer.json",
-            "composer.lock",
-            "package.json",
-            "package-lock.json",
-            "yarn.lock",
-            "pnpm-lock.yaml",
-            "pnpm-lock.yml",
-        }
+        if low in _AUXILIARY_TEXT_NAMES or low.startswith(".env."):
+            return True
+        return file_path.suffix.lower() in _AUXILIARY_TEXT_SUFFIXES
 
     def _process_auxiliary_file(self, file_path: Path) -> None:
         """Register config and lock files for regex-based rules."""
         try:
-            content = file_path.read_text(encoding="utf-8", errors="replace")
+            content = read_text_cached(
+                file_path,
+                max_size_bytes=self._max_scan_bytes(file_path),
+            )
             file_hash = self._get_file_hash(content)
             rel_path = normalize_rel_path(str(file_path.relative_to(self.project_path)))
-            with self._lock:
-                if rel_path not in self._facts.files:
-                    self._facts.files.append(rel_path)
-                self._facts.file_hashes[rel_path] = file_hash
+            self._register_source_file(rel_path, file_hash)
         except Exception as e:
             logger.warning(f"Error processing auxiliary file {file_path}: {e}")
             with self._lock:
@@ -449,7 +601,8 @@ class FactsBuilder:
     def _get_treesitter_js(self, ext: str) -> tuple[object | None, object | None]:
         """Get a Tree-sitter parser/language for a JS/TS extension (thread-local)."""
         ext = (ext or "").lower().lstrip(".")
-        if ext not in {"js", "jsx", "ts", "tsx"}:
+        grammar_ext = {"mjs": "js", "cjs": "js", "mts": "ts", "cts": "ts"}.get(ext, ext)
+        if grammar_ext not in {"js", "jsx", "ts", "tsx"}:
             return (None, None)
 
         if not hasattr(self._local, "js_parsers"):
@@ -465,7 +618,7 @@ class FactsBuilder:
             return (None, None)
 
         try:
-            if ext in {"js", "jsx"}:
+            if grammar_ext in {"js", "jsx"}:
                 import tree_sitter_javascript
                 lang = tree_sitter.Language(tree_sitter_javascript.language())
                 parser = tree_sitter.Parser(lang)
@@ -473,7 +626,7 @@ class FactsBuilder:
                 import tree_sitter_typescript
                 lang_ptr = (
                     tree_sitter_typescript.language_tsx()
-                    if ext == "tsx"
+                    if grammar_ext == "tsx"
                     else tree_sitter_typescript.language_typescript()
                 )
                 lang = tree_sitter.Language(lang_ptr)
@@ -488,18 +641,26 @@ class FactsBuilder:
     def _process_php_file(self, file_path: Path):
         """Process a PHP file and extract facts."""
         try:
-            content = file_path.read_text(encoding="utf-8", errors="replace")
+            content = read_text_cached(
+                file_path,
+                max_size_bytes=self._max_scan_bytes(file_path),
+            )
             file_hash = self._get_file_hash(content)
             rel_path = normalize_rel_path(str(file_path.relative_to(self.project_path)))
 
             # Track scanned files using relative paths for portability.
-            with self._lock:
-                if rel_path not in self._facts.files:
-                    self._facts.files.append(rel_path)
-                self._facts.file_hashes[rel_path] = file_hash
+            self._register_source_file(rel_path, file_hash)
+            if self._looks_like_migration_source(content):
+                with self._lock:
+                    self._migration_sources[rel_path] = content
 
             # Detect direct env() usage (best practice: env() only in config files).
-            if not rel_path.startswith("config/") and not rel_path.startswith("src/config/"):
+            path_parts = {
+                part.lower()
+                for part in normalize_rel_path(rel_path).split("/")
+                if part
+            }
+            if "config" not in path_parts:
                 import re
                 env_pat = re.compile(r"\benv\s*\(")
                 env_hits = []
@@ -531,11 +692,24 @@ class FactsBuilder:
                     try:
                         ts_had_errors = self._parse_php_treesitter(rel_path, content, file_hash, rel_path, True)
                         parsed = True
+                        self._increment_analysis_stat("php_ast_files")
+                        if ts_had_errors:
+                            self._increment_analysis_stat("php_ast_error_files")
+                            self._append_analysis_sample(
+                                "parse_error_samples",
+                                {"language": "php", "file": rel_path, "error": "tree-sitter reported syntax errors"},
+                            )
                     except Exception as e:
                         logger.error(f"Tree-sitter parsing failed for {rel_path}: {e}")
+                        self._increment_analysis_stat("php_ast_failures")
+                        self._append_analysis_sample(
+                            "parse_error_samples",
+                            {"language": "php", "file": rel_path, "error": str(e)},
+                        )
 
             # Fallback to regex parsing only if Tree-sitter is unavailable/failed.
             if not parsed:
+                self._increment_analysis_stat("php_regex_fallback_files")
                 self._parse_php_basic(rel_path, content, file_hash, rel_path)
             elif ts_had_errors:
                 # Parse-error salvage: recover obvious class-scope members without
@@ -560,7 +734,8 @@ class FactsBuilder:
 
         except Exception as e:
             logger.warning(f"Error processing {file_path}: {e}")
-            self.progress.errors.append(f"{file_path}: {e}")
+            with self._lock:
+                self.progress.errors.append(f"{file_path}: {e}")
 
     @staticmethod
     def _looks_like_route_source(file_path: str, content: str) -> bool:
@@ -1321,7 +1496,9 @@ class FactsBuilder:
 
         # Detect class
         class_match = re.search(
-            r"class\s+(\w+)(?:\s+extends\s+(\w+))?(?:\s+implements\s+([\w,\s]+))?",
+            r"class\s+(\w+)"
+            r"(?:\s+extends\s+(\\?[\w\\]+))?"
+            r"(?:\s+implements\s+([\\\w,\s]+))?",
             content,
         )
 
@@ -1496,6 +1673,10 @@ class FactsBuilder:
         parent = str(getattr(class_info, "extends", "") or "").lower()
         parent_base = parent.replace("/", "\\").split("\\")[-1]
         implements = {str(item or "").lower() for item in (getattr(class_info, "implements", []) or [])}
+        implement_bases = {
+            item.replace("/", "\\").split("\\")[-1]
+            for item in implements
+        }
 
         buckets: list[str] = []
 
@@ -1517,9 +1698,9 @@ class FactsBuilder:
             _add("exceptions")
         if "/middleware/" in low_path or name.endswith("middleware"):
             _add("middleware")
-        if "/jobs/" in low_path or ("shouldqueue" in implements and "/listeners/" not in low_path and "/notifications/" not in low_path):
+        if "/jobs/" in low_path or ("shouldqueue" in implement_bases and "/listeners/" not in low_path and "/notifications/" not in low_path):
             _add("jobs")
-        if "/events/" in low_path or name.endswith("event") or "shouldbroadcast" in implements or "shouldbroadcastnow" in implements:
+        if "/events/" in low_path or name.endswith("event") or {"shouldbroadcast", "shouldbroadcastnow"} & implement_bases:
             _add("events")
         if "/listeners/" in low_path or name.endswith("listener"):
             _add("listeners")
@@ -1537,30 +1718,75 @@ class FactsBuilder:
         return buckets
 
     def _process_laravel_sidecar_files(self) -> None:
-        migration_files: list[tuple[str, Path, str]] = []
+        migration_files: dict[str, tuple[Path, str]] = {
+            rel_path: (self.project_path / Path(rel_path), content)
+            for rel_path, content in self._migration_sources.items()
+        }
+        sidecar_reads = 0
+        skipped_by_cap = 0
         for rel_path, candidate in inventory_paths(self.project_path, self._get_project_inventory()):
             if candidate.suffix.lower() != ".php":
+                continue
+            normalized = normalize_rel_path(rel_path)
+            if normalized in self._registered_files:
+                continue
+            if normalized in self._capped_out_files:
+                skipped_by_cap += 1
+                continue
+            # The ordinary scan recognizes migrations semantically in any
+            # layout. This side pass exists only because conventional Laravel
+            # migration directories are deliberately excluded from generic
+            # regex rules; do not reread every other ignored PHP artifact.
+            if not self._is_conventional_migration_sidecar(normalized):
                 continue
             try:
                 if candidate.stat().st_size > self.max_file_size_kb * 1024:
                     continue
-                content = candidate.read_text(encoding="utf-8", errors="replace")
+                content = read_text_cached(
+                    candidate,
+                    max_size_bytes=self.max_file_size_kb * 1024,
+                )
+                sidecar_reads += 1
             except OSError:
                 continue
-            low = content.lower()
-            if "schema::" not in low:
+            if not self._looks_like_migration_source(content):
                 continue
-            if not re.search(r"\bextends\s+(?:\\?[\w\\]+\\)?Migration\b", content, re.IGNORECASE):
-                continue
-            migration_files.append((normalize_rel_path(rel_path), candidate, content))
+            migration_files[normalized] = (candidate, content)
 
-        for rel_path, migration_file, content in sorted(migration_files, key=lambda item: item[0]):
+        self._facts.analysis_stats.update(
+            {
+                "migration_candidates": len(migration_files),
+                "migration_sidecar_reads": sidecar_reads,
+                "migration_primary_reuse": len(self._migration_sources),
+                "migration_sidecar_skipped_by_file_cap": skipped_by_cap,
+            },
+        )
+        for rel_path, (migration_file, content) in sorted(migration_files.items()):
             if self._is_cancelled():
                 return
             try:
                 self._extract_migration_facts(rel_path, content)
             except Exception as exc:
                 logger.warning(f"Error processing migration sidecar {migration_file}: {exc}")
+
+    @staticmethod
+    def _looks_like_migration_source(content: str) -> bool:
+        """Recognize Laravel migrations by code shape, independent of location."""
+        low = (content or "").lower()
+        return bool(
+            "schema::" in low
+            and re.search(
+                r"\bextends\s+(?:\\?[\w\\]+\\)?Migration\b",
+                content or "",
+                re.IGNORECASE,
+            )
+        )
+
+    @staticmethod
+    def _is_conventional_migration_sidecar(file_path: str) -> bool:
+        """Identify only the framework directory excluded by the main scan."""
+        normalized = "/" + normalize_rel_path(file_path).lower().strip("/")
+        return "/database/migrations/" in normalized
 
     def _extract_migration_facts(self, file_path: str, content: str) -> None:
         import re
@@ -2978,16 +3204,19 @@ class FactsBuilder:
             route_entries: list[tuple[str, str, str, int]] = []
             route_matches = list(route_call.finditer(stmt))
             match_matches = list(route_match.finditer(stmt))
-            use_local_fragments = len(route_matches) + len(match_matches) > 1
             for m in route_matches:
-                fragment = self._route_call_fragment(stmt, m.start()) if use_local_fragments else stmt
+                # A group callback and its nested route may be represented as
+                # one statement. Always isolate the concrete route call so
+                # group prefixes/middleware are not counted once as inherited
+                # context and again as inline route context.
+                fragment = self._route_chain_fragment(stmt, m.start())
                 route_entries.append(((m.group("verb") or "").upper(), (m.group("uri") or "").strip(), fragment, m.start()))
 
             for m in match_matches:
                 uri = (m.group("uri") or "").strip()
                 methods_blob = m.group("methods") or ""
                 methods = re.findall(r"['\"]([A-Za-z]+)['\"]", methods_blob)
-                fragment = self._route_call_fragment(stmt, m.start()) if use_local_fragments else stmt
+                fragment = self._route_chain_fragment(stmt, m.start())
                 for meth in methods:
                     route_entries.append((str(meth).upper(), uri, fragment, m.start()))
 
@@ -2998,11 +3227,12 @@ class FactsBuilder:
             if ("->group(" in stmt_l or "route::group(" in stmt_l) and all(m not in {"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "ANY"} for m, _, _, _ in route_entries):
                 continue
 
-            inherited = self._route_context_for_offset(group_contexts, stmt_start)
-            inherited_mw = inherited.get("middleware", []) if isinstance(inherited, dict) else []
-            inherited_prefixes = inherited.get("prefixes", []) if isinstance(inherited, dict) else []
-
             for verb, uri, route_fragment, route_offset in route_entries:
+                # A top-level group is represented as one statement containing
+                # all nested route calls. Resolve context at this route call.
+                inherited = self._route_context_for_offset(group_contexts, stmt_start + route_offset)
+                inherited_mw = inherited.get("middleware", []) if isinstance(inherited, dict) else []
+                inherited_prefixes = inherited.get("prefixes", []) if isinstance(inherited, dict) else []
                 controller, action = self._extract_route_handler(route_fragment)
                 route_name = self._extract_route_name(route_fragment)
                 inline_mw = self._extract_route_middleware(route_fragment)
@@ -3023,6 +3253,15 @@ class FactsBuilder:
                     source="static",
                 )
                 self._facts.routes.append(route)
+
+    def _route_chain_fragment(self, text: str, route_call_start: int) -> str:
+        """Include fluent modifiers that appear before the concrete route verb."""
+        call_start = max(0, int(route_call_start))
+        chain_start = text.rfind("Route::", 0, call_start + len("Route::"))
+        return self._route_call_fragment(
+            text,
+            chain_start if chain_start >= 0 else route_call_start,
+        )
 
     def _route_call_fragment(self, text: str, start: int) -> str:
         """Return a single route call chain from a grouped route statement."""
@@ -3170,39 +3409,48 @@ class FactsBuilder:
         return out
 
     def _extract_route_group_contexts(self, statements: list[tuple[int, int, str]]) -> list[dict]:
-        """Extract route group block ranges with their own middleware/prefix context."""
+        """Extract every nested route-group range and its middleware/prefix context."""
         groups: list[dict] = []
         for stmt_start, _stmt_end, stmt in statements:
-            low = stmt.lower()
-            if "group(" not in low:
+            if "group" not in stmt.lower():
                 continue
 
-            open_brace = stmt.find("{")
-            if open_brace < 0:
-                continue
-            close_brace = self._find_matching_brace(stmt, open_brace)
-            if close_brace <= open_brace:
-                continue
+            for route_start in (match.start() for match in re.finditer(r"Route::", stmt, re.IGNORECASE)):
+                window = stmt[route_start : route_start + 4_000]
+                group_header = re.search(
+                    r"^Route::(?:(?!;)[\s\S])*?\bgroup\s*\(\s*"
+                    r"(?:(?!;|\bfunction\b)[\s\S])*?"
+                    r"(?:static\s+)?function\s*\([^)]*\)\s*"
+                    r"(?:use\s*\([^)]*\)\s*)?(?::\s*[^\{]+)?\{",
+                    window,
+                    re.IGNORECASE,
+                )
+                if not group_header:
+                    continue
+                open_brace = route_start + group_header.end() - 1
+                # A brace before the matched callback means this Route:: token
+                # belongs to an enclosing closure rather than this group chain.
+                if "{" in stmt[route_start:open_brace]:
+                    continue
+                close_brace = self._find_matching_brace(stmt, open_brace)
+                if close_brace <= open_brace:
+                    continue
 
-            header = stmt[:open_brace]
-            header_low = header.lower()
-            if "->group(" not in header_low and "route::group(" not in header_low:
-                continue
+                header = stmt[route_start:open_brace]
+                groups.append(
+                    {
+                        "start": stmt_start + open_brace,
+                        "end": stmt_start + close_brace,
+                        "middleware": self._extract_route_middleware(header),
+                        "prefixes": self._extract_route_prefixes(header),
+                    },
+                )
 
-            middleware = self._extract_route_middleware(header)
-            prefixes = self._extract_route_prefixes(header)
-
-            groups.append(
-                {
-                    "start": stmt_start + open_brace,
-                    "end": stmt_start + close_brace,
-                    "middleware": middleware,
-                    "prefixes": prefixes,
-                },
-            )
-
-        groups.sort(key=lambda g: (int(g["start"]), int(g["end"])))
-        return groups
+        unique = {
+            (int(group["start"]), int(group["end"])): group
+            for group in groups
+        }
+        return sorted(unique.values(), key=lambda g: (int(g["start"]), int(g["end"])))
 
     def _route_context_for_offset(self, groups: list[dict], offset: int) -> dict:
         middleware: list[str] = []
@@ -3261,10 +3509,10 @@ class FactsBuilder:
         out: list[str] = []
         chain_pat = re.compile(r"(?:Route::|->)\s*prefix\s*\((?P<arg>.*?)\)", re.IGNORECASE | re.DOTALL)
         for m in chain_pat.finditer(text or ""):
-            arg = m.group("arg") or ""
-            vals = re.findall(r"['\"]([^'\"]+)['\"]", arg)
-            if vals:
-                out.append(vals[0])
+            arg = (m.group("arg") or "").strip()
+            literal = re.fullmatch(r"['\"](?P<value>[^'\"]+)['\"]", arg)
+            if literal:
+                out.append(literal.group("value"))
 
         legacy_pat = re.compile(
             r"['\"]prefix['\"]\s*=>\s*['\"](?P<pfx>[^'\"]+)['\"]",
@@ -3550,29 +3798,47 @@ class FactsBuilder:
     def _process_js_file(self, file_path: Path):
         """Process JavaScript/React file and extract facts."""
         try:
-            content = file_path.read_text(encoding="utf-8", errors="replace")
+            content = read_text_cached(
+                file_path,
+                max_size_bytes=self._max_scan_bytes(file_path),
+            )
             file_hash = self._get_file_hash(content)
             rel_path = normalize_rel_path(str(file_path.relative_to(self.project_path)))
 
-            with self._lock:
-                if rel_path not in self._facts.files:
-                    self._facts.files.append(rel_path)
-                self._facts.file_hashes[rel_path] = file_hash
+            self._register_source_file(rel_path, file_hash)
 
             # Tree-sitter is primary for JS structure when available.
-            parsed = False
+            ast_usable = False
+            ast_components = 0
             ext = file_path.suffix.lower().lstrip(".")
             with _TREE_SITTER_NATIVE_LOCK:
                 js_parser, js_lang = self._get_treesitter_js(ext)
                 if js_parser and js_lang:
                     try:
-                        parsed = self._parse_react_treesitter(rel_path, content, file_hash, js_parser, js_lang)
+                        self._increment_analysis_stat("js_ast_attempted_files")
+                        ast_usable, ast_components = self._parse_react_treesitter(
+                            rel_path,
+                            content,
+                            file_hash,
+                            js_parser,
+                            js_lang,
+                        )
                     except Exception as e:
                         logger.warning(f"Tree-sitter JS parsing failed for {rel_path}: {e}")
+                        self._increment_analysis_stat("js_ast_failures")
+                        self._append_analysis_sample(
+                            "parse_error_samples",
+                            {"language": "javascript", "file": rel_path, "error": str(e)},
+                        )
 
-            if not parsed:
+            if not ast_usable:
                 # Fallback: regex-based parsing (allowed fallback).
+                self._increment_analysis_stat("js_regex_fallback_files")
                 self._parse_react_basic(rel_path, content, file_hash)
+            else:
+                self._increment_analysis_stat("js_ast_parsed_files")
+                if ast_components:
+                    self._increment_analysis_stat("js_ast_component_files")
 
             # Build lightweight frontend symbol graph for cross-file hook/import analysis.
             self._collect_frontend_symbol_graph(rel_path, content)
@@ -3582,7 +3848,14 @@ class FactsBuilder:
             with self._lock:
                 self.progress.errors.append(f"{file_path}: {e}")
 
-    def _parse_react_treesitter(self, file_path: str, content: str, file_hash: str, parser, lang) -> bool:
+    def _parse_react_treesitter(
+        self,
+        file_path: str,
+        content: str,
+        file_hash: str,
+        parser,
+        lang,
+    ) -> tuple[bool, int]:
         """Tree-sitter-based React component parsing (JS/JSX/TS/TSX)."""
         import re
 
@@ -3590,6 +3863,12 @@ class FactsBuilder:
 
         tree = parser.parse(content.encode("utf-8", errors="ignore"))
         root = tree.root_node
+        if bool(getattr(root, "has_error", False)):
+            self._increment_analysis_stat("js_ast_error_files")
+            self._append_analysis_sample(
+                "parse_error_samples",
+                {"language": "javascript", "file": file_path, "error": "tree-sitter reported syntax errors"},
+            )
         imports = sorted(
             {
                 *re.findall(r"^\s*import\s+.*?\s+from\s+['\"]([^'\"]+)['\"]", content, flags=re.MULTILINE),
@@ -3605,13 +3884,15 @@ class FactsBuilder:
             """
             (function_declaration) @fn
             (variable_declarator value: (arrow_function)) @var
+            (variable_declarator value: (call_expression)) @wrapped
+            (class_declaration) @class
             """,
         )
         cur = tree_sitter.QueryCursor(q)
         caps = self._get_caps_dict(cur.captures(root))
 
         # Build candidates from captures
-        candidates: list[tuple[str, tree_sitter.Node]] = []
+        candidates: list[tuple[str, tree_sitter.Node, bool]] = []
 
         for node in caps.get("fn", []):
             name_node = node.child_by_field_name("name")
@@ -3619,7 +3900,7 @@ class FactsBuilder:
                 continue
             name = content[name_node.start_byte:name_node.end_byte]
             if name and name[0].isupper():
-                candidates.append((name, node))
+                candidates.append((name, node, False))
 
         for decl in caps.get("var", []):
             name_node = decl.child_by_field_name("name")
@@ -3629,12 +3910,41 @@ class FactsBuilder:
             name = content[name_node.start_byte:name_node.end_byte]
             if name and name[0].isupper():
                 # Use the value node for body/LOC, but keep declarator for start line.
-                candidates.append((name, decl))
+                candidates.append((name, decl, False))
+
+        for decl in caps.get("wrapped", []):
+            name_node = decl.child_by_field_name("name")
+            if not name_node:
+                continue
+            name = content[name_node.start_byte:name_node.end_byte]
+            if name and name[0].isupper():
+                candidates.append((name, decl, False))
+
+        for node in caps.get("class", []):
+            name_node = node.child_by_field_name("name")
+            if not name_node:
+                continue
+            name = content[name_node.start_byte:name_node.end_byte]
+            header = content[node.start_byte : min(node.end_byte, node.start_byte + 500)]
+            if name and name[0].isupper() and re.search(
+                r"\bextends\s+(?:React\s*\.\s*)?(?:Pure)?Component\b",
+                header,
+            ):
+                candidates.append((name, node, True))
+
+        def contains_render_output(node: tree_sitter.Node, body_text: str) -> bool:
+            stack = [node]
+            while stack:
+                current = stack.pop()
+                if current.type in {"jsx_element", "jsx_self_closing_element", "jsx_fragment"}:
+                    return True
+                stack.extend(current.children)
+            return bool(re.search(r"\b(?:React\s*\.\s*)?createElement\s*\(|\b(?:jsx|jsxs)\s*\(", body_text))
 
         seen: set[tuple[str, int]] = set()
         extracted = 0
         components_in_file: list[ReactComponentInfo] = []
-        for name, node in candidates:
+        for name, node, is_class_component in candidates:
             value_node = node
             if node.type == "variable_declarator":
                 value_node = node.child_by_field_name("value") or node
@@ -3646,6 +3956,8 @@ class FactsBuilder:
 
             line_end = value_node.end_point.row + 1
             body_text = content[value_node.start_byte:value_node.end_byte]
+            if not contains_render_output(value_node, body_text):
+                continue
 
             has_api_calls = any(p in body_text for p in ["fetch(", "axios.", "useSWR", "useQuery"])
             state_count = body_text.count("useState")
@@ -3657,8 +3969,8 @@ class FactsBuilder:
                 name=name,
                 file_path=file_path,
                 file_hash=file_hash,
-                is_function_component=True,
-                is_class_component=False,
+                is_function_component=not is_class_component,
+                is_class_component=is_class_component,
                 line_start=line_start,
                 line_end=line_end,
                 loc=line_end - line_start + 1,
@@ -3745,8 +4057,8 @@ class FactsBuilder:
                 pass  # SRP flags are supplemental; never break core extraction
 
         if extracted == 0 and root.has_error:
-            return False
-        return extracted > 0
+            return False, 0
+        return True, extracted
 
 
     def _parse_react_basic(self, file_path: str, content: str, file_hash: str):
@@ -3874,14 +4186,14 @@ class FactsBuilder:
     def _process_blade_file(self, file_path: Path):
         """Process Blade template for queries and issues."""
         try:
-            content = file_path.read_text(encoding="utf-8", errors="replace")
+            content = read_text_cached(
+                file_path,
+                max_size_bytes=self._max_scan_bytes(file_path),
+            )
             file_hash = self._get_file_hash(content)
             rel_path = normalize_rel_path(str(file_path.relative_to(self.project_path)))
 
-            with self._lock:
-                if rel_path not in self._facts.files:
-                    self._facts.files.append(rel_path)
-                self._facts.file_hashes[rel_path] = file_hash
+            self._register_source_file(rel_path, file_hash)
 
             # Detect queries and echoes outside the lock (inner methods have their own locks).
             self._detect_blade_queries(rel_path, content)
@@ -4574,6 +4886,21 @@ class FactsBuilder:
         model_hits = max(model_hits, len(getattr(self._facts, "models", []) or []))
         for cls in getattr(self._facts, "classes", []) or []:
             namespace = str(getattr(cls, "namespace", "") or "").lower().replace("/", "\\")
+            name = str(getattr(cls, "name", "") or "")
+            parent = str(getattr(cls, "extends", "") or "").replace("/", "\\").split("\\")[-1].lower()
+            namespace_tokens = {
+                token
+                for token in namespace.split("\\")
+                if token
+            }
+            if name.lower().endswith("action") or namespace_tokens & {"action", "actions", "usecase", "usecases"}:
+                detected_layers.add("actions")
+            if re.search(r"(?:DTO|Data|Payload|ValueObject|TransferObject)$", name, re.IGNORECASE):
+                detected_layers.add("dto")
+            if parent.endswith("serviceprovider"):
+                detected_layers.add("providers")
+            if parent.endswith("jsonresource") or name.lower().endswith("resource"):
+                detected_layers.add("resources")
             if any(marker in f"\\{namespace}\\" for marker in ("\\domain\\", "\\domains\\", "\\module\\", "\\modules\\")):
                 modular_root_hits += 1
 
@@ -5207,6 +5534,10 @@ class FactsBuilder:
         has_resource_files = any(
             "/http/resources/" in str(path or "").lower().replace("\\", "/")
             for path in (getattr(self._facts, "files", []) or [])
+        ) or any(
+            str(getattr(class_info, "name", "") or "").lower().endswith("resource")
+            or str(getattr(class_info, "extends", "") or "").replace("/", "\\").split("\\")[-1].lower().endswith("jsonresource")
+            for class_info in (getattr(self._facts, "classes", []) or [])
         )
 
         def _mark(key: str, enabled: bool, confidence: float, evidence: list[str]) -> None:
@@ -5627,26 +5958,31 @@ class FactsBuilder:
         return sorted(found)
 
     def _detect_shared_infra_roots(self) -> list[str]:
-        markers = (
-            ("app/Providers/", "app/Providers"),
-            ("app/Console/", "app/Console"),
-            ("app/Exceptions/", "app/Exceptions"),
-            ("app/Http/Middleware/", "app/Http/Middleware"),
-            ("app/Policies/", "app/Policies"),
-            ("app/Listeners/", "app/Listeners"),
-            ("resources/js/layouts/", "resources/js/layouts"),
-            ("resources/js/components/", "resources/js/components"),
-            ("resources/js/shared/", "resources/js/shared"),
-            ("resources/js/i18n/", "resources/js/i18n"),
-            ("resources/js/hooks/", "resources/js/hooks"),
-            ("resources/js/utils/", "resources/js/utils"),
-        )
+        semantic_segments = {
+            "providers",
+            "console",
+            "exceptions",
+            "middleware",
+            "policies",
+            "listeners",
+            "layouts",
+            "components",
+            "shared",
+            "i18n",
+            "hooks",
+            "utils",
+        }
         found: set[str] = set()
         for rel_path in getattr(self._facts, "files", []) or []:
-            low = str(rel_path or "").replace("\\", "/")
-            for marker, normalized in markers:
-                if low.startswith(marker):
-                    found.add(normalized)
+            segments = [
+                part
+                for part in normalize_rel_path(str(rel_path or "")).split("/")
+                if part
+            ]
+            for index, segment in enumerate(segments[:-1]):
+                if segment.lower() in semantic_segments:
+                    found.add("/".join(segments[: index + 1]))
+                    break
         return sorted(found)
 
     def _strip_frontend_root_segments(self, file_path: str) -> list[str]:

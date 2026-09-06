@@ -78,6 +78,10 @@ export function RemediationRunsPanel({ jobId, selectedFingerprints }: Remediatio
 
   const updateComparison = (comparison: RescanComparison) => {
     if (!activeRun) return;
+    if (comparison.run) {
+      updateRun(comparison.run);
+      return;
+    }
     updateRun({ ...activeRun, rescan_comparison: comparison });
   };
 
@@ -147,7 +151,13 @@ export function RemediationRunsPanel({ jobId, selectedFingerprints }: Remediatio
 
             <div className="space-y-3">
               {activeRun.tasks.map((task) => (
-                <RemediationTaskCard key={task.task_id} task={task} />
+                <RemediationTaskCard
+                  key={task.task_id}
+                  task={task}
+                  runId={activeRun.run_id}
+                  runDispositions={activeRun.dispositions}
+                  onRunUpdated={updateRun}
+                />
               ))}
             </div>
 

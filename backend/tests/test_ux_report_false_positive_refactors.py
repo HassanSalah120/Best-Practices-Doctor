@@ -37,6 +37,17 @@ export const ADMIN_USER_COLUMNS = [
 export const formatRole = (role: string) => role.toUpperCase();
 """
     rendered_page = "export default function AdminUsersPage() { return <main>Users</main>; }"
+    rendered_page_facts = _facts()
+    rendered_page_facts.react_components = [
+        ReactComponentInfo(
+            name="AdminUsersPage",
+            file_path="features/admin/AdminUsersPage.tsx",
+            file_hash="fixture",
+            line_start=1,
+            line_end=1,
+            loc=1,
+        ),
+    ]
 
     assert rule.analyze_regex(
         "resources/js/pages/Lms/AdminUsers/AdminUsersPage.data.ts",
@@ -47,7 +58,7 @@ export const formatRole = (role: string) => role.toUpperCase();
         rule.analyze_regex(
             "features/admin/AdminUsersPage.tsx",
             rendered_page,
-            _facts(),
+            rendered_page_facts,
         ),
     ) == 1
 
@@ -135,7 +146,7 @@ const second = cva('focus-within:shadow-[0_0_0_3px_rgb(from_var(--color-lms-purp
         'bg-[linear-gradient(180deg,rgb(from_var(--panel)_r_g_b),rgb(from_var(--bg)_r_g_b))] '
         'transition-transform" />'
     )
-    actual_motion = '<div className="animate-spin" />'
+    actual_motion = '<div className="animate-bounce" />'
 
     assert TailwindArbitraryRadiusShadowRule(RuleConfig()).analyze_regex("src/Card.tsx", shadows, _facts()) == []
     assert TailwindArbitraryValueOveruseRule(RuleConfig()).analyze_regex("src/Overlay.tsx", overlay, _facts()) == []

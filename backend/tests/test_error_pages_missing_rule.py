@@ -84,3 +84,19 @@ def test_error_pages_missing_accepts_prefixed_inertia_error_pages():
 
     findings = rule.run(facts).findings
     assert findings == []
+
+
+def test_error_pages_missing_accepts_semantic_pages_in_renamed_trees():
+    rule = ErrorPagesMissingRule(RuleConfig())
+    facts = Facts(project_path=".")
+    facts.project_context.project_type = "laravel_inertia_react"
+    facts.files = [
+        "client/views/error-pages/NotFound.tsx",
+        "client/views/error-pages/Forbidden.tsx",
+        "client/views/error-pages/SessionExpired.tsx",
+        "client/views/error-pages/TooManyRequests.tsx",
+        "client/views/error-pages/ServerError.tsx",
+        "client/views/error-pages/Maintenance.tsx",
+    ]
+
+    assert rule.run(facts).findings == []

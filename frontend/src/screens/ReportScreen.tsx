@@ -25,6 +25,8 @@ import { SuppressionManager } from "@/components/report/SuppressionManager";
 import { ProjectIntelligenceMapPanel } from "@/components/report/ProjectIntelligenceMapPanel";
 import { RuntimeContractPanel } from "@/components/report/RuntimeContractPanel";
 import { AgentRulesPanel } from "@/components/report/AgentRulesPanel";
+import { AnalyzerDiagnosticsPanel } from "@/components/report/AnalyzerDiagnosticsPanel";
+import { AiAnalysisPanel } from "@/components/report/AiAnalysisPanel";
 import type { ActionPlanItem, PromptDraft, PromptDraftScope } from "@/components/report/reportTypes";
 
 interface ReportScreenProps {
@@ -64,6 +66,38 @@ const PRIORITY_FILTER_OPTIONS: ReadonlyArray<{ id: PriorityFilterMode; label: st
 ];
 
 const confidenceRank: Record<string, number> = { high: 3, medium: 2, low: 1 };
+
+function readLocalSetting(key: string): string | null {
+    if (typeof window === "undefined") return null;
+    try {
+        return window.localStorage.getItem(key);
+    } catch {
+        return null;
+    }
+}
+
+function writeLocalSetting(key: string, value: string): void {
+    if (typeof window === "undefined") return;
+    try {
+        window.localStorage.setItem(key, value);
+    } catch {
+        // Storage may be unavailable in locked-down browser or desktop environments.
+    }
+}
+
+function readAssignmentSetting(key: string): Record<string, string> {
+    const raw = readLocalSetting(key);
+    if (!raw) return {};
+    try {
+        const value: unknown = JSON.parse(raw);
+        if (typeof value !== "object" || value === null || Array.isArray(value)) return {};
+        return Object.fromEntries(
+            Object.entries(value).filter((entry): entry is [string, string] => typeof entry[1] === "string"),
+        );
+    } catch {
+        return {};
+    }
+}
 
 function normalizeRuleConfidence(finding: Finding, rule?: RuleV2): "high" | "medium" | "low" {
     if (rule?.confidence === "high" || rule?.confidence === "medium" || rule?.confidence === "low") {
@@ -188,12 +222,9 @@ function createAgentRulesReadFirstBlock(): PromptBlock {
         type: "context",
         title: "Read First",
         content: [
-            "Before editing, look for and read the applicable project instruction files when they exist:",
-            "`AGENTS.md`, including any nested `AGENTS.md` that governs an affected file",
-            "`RULES.md` and `SKILLS.md`",
-            "`.bpdoctor/agent/RULES.md`",
-            "Follow the False Positive Protocol there: if the finding is not real, document file, line, evidence, and architectural reason instead of changing code.",
-            "Treat analyzer findings as hypotheses that must be verified against the actual code, imports, callers, configuration, routes, tests, and framework wiring before editing.",
+            "Read applicable `AGENTS.md` (including nested files), `RULES.md`, `SKILLS.md`, and `.bpdoctor/agent/RULES.md`.",
+            "Treat each finding as a hypothesis: verify it against the code, callers, routes, configuration, tests, and framework wiring before editing.",
+            "For a false positive, leave code unchanged and record the file/line and architectural evidence.",
         ],
     };
 }
@@ -205,14 +236,8 @@ function createOperatingProtocolBlock(): PromptBlock {
         content: [
             "Define the verifiable goal before editing.",
             "Make the smallest scoped change that satisfies that goal.",
-            "Read `PROJECT_MAP.md` when present; otherwise use the BPD project map/evidence in this report.",
-            "Account for every finding listed in this brief. Never silently skip a rule, file, location, or fingerprint.",
-            "Give every finding exactly one final disposition: fixed, false positive with evidence, already correct, or blocked with a concrete reason.",
-            "If the scope is too large for one pass, process deterministic batches and continue until the complete disposition ledger is accounted for.",
-            "Inspect shared root causes once, but preserve a separate disposition for every finding that overlaps that root cause.",
-            "Do not leave hidden orphans: document disconnected, deprecated, or incomplete work.",
-            "Run the narrowest relevant verification first, then broaden when risk requires it.",
-            "Check official current package/version information only when adding or upgrading dependencies.",
+            "Use `PROJECT_MAP.md` when present. Account for every fingerprint exactly once: fixed, false_positive, already_correct, or blocked.",
+            "Investigate shared root causes once, but retain a disposition for every affected finding. Verify narrowly first, then broaden only when risk requires it.",
         ],
     };
 }
@@ -369,6 +394,9 @@ export const ReportScreen: React.FC<ReportScreenProps> = ({
 }) => {
     const [report, setReport] = useState<ScanReport | null>(null);
     const [loading, setLoading] = useState(true);
+    const [reportError, setReportError] = useState<string | null>(null);
+    const [reportLoadAttempt, setReportLoadAttempt] = useState(0);
+    const [actionError, setActionError] = useState<string | null>(null);
     const [selectedFilePath, setSelectedFilePath] = useState<string | null>(null);
     const [fileFindings, setFileFindings] = useState<Finding[]>([]);
     const [fileFindingsLoading, setFileFindingsLoading] = useState(false);
@@ -403,11 +431,14 @@ export const ReportScreen: React.FC<ReportScreenProps> = ({
     const [selectedFindingFingerprints, setSelectedFindingFingerprints] = useState<Set<string>>(new Set());
     const [bulkBusy, setBulkBusy] = useState(false);
     const [assignmentDraft, setAssignmentDraft] = useState("");
-    const [ruleAssignments, setRuleAssignments] = useState<Record<string, string>>({});
-    const [findingAssignments, setFindingAssignments] = useState<Record<string, string>>({});
+    const [ruleAssignments, setRuleAssignments] = useState<Record<string, string>>(() =>
+        readAssignmentSetting("bpd_rule_assignments"),
+    );
+    const [findingAssignments, setFindingAssignments] = useState<Record<string, string>>(() =>
+        readAssignmentSetting("bpd_finding_assignments"),
+    );
     const [editorScheme, setEditorScheme] = useState<EditorScheme>(() => {
-        if (typeof window === "undefined") return "vscode";
-        const saved = window.localStorage.getItem("bpd_editor_scheme");
+        const saved = readLocalSetting("bpd_editor_scheme");
         return saved === "phpstorm" ? "phpstorm" : "vscode";
     });
     const [leftDupFile, setLeftDupFile] = useState<string | null>(null);
@@ -418,21 +449,28 @@ export const ReportScreen: React.FC<ReportScreenProps> = ({
     const checksListContainerRef = useRef<HTMLDivElement | null>(null);
 
     useEffect(() => {
+        let cancelled = false;
         const fetchReport = async () => {
+            setLoading(true);
+            setReportError(null);
             try {
                 const data = await ApiClient.getReport(jobId);
+                if (cancelled) return;
                 setReport(data);
-                if (data.file_summaries.length > 0) {
-                    setSelectedFilePath(data.file_summaries[0].path);
-                }
+                setSelectedFilePath(data.file_summaries[0]?.path ?? null);
             } catch (err) {
-                console.error("Failed to load report", err);
+                if (cancelled) return;
+                setReport(null);
+                setReportError(err instanceof Error ? err.message : "Failed to load the completed report.");
             } finally {
-                setLoading(false);
+                if (!cancelled) setLoading(false);
             }
         };
-        fetchReport();
-    }, [jobId]);
+        void fetchReport();
+        return () => {
+            cancelled = true;
+        };
+    }, [jobId, reportLoadAttempt]);
 
     useEffect(() => {
         // Load ruleset profiles (Phase D UI control). Keep defaults if backend doesn't support it.
@@ -470,43 +508,42 @@ export const ReportScreen: React.FC<ReportScreenProps> = ({
     }, []);
 
     useEffect(() => {
-        if (typeof window === "undefined") return;
-        try {
-            const rawRules = window.localStorage.getItem("bpd_rule_assignments");
-            const rawFindings = window.localStorage.getItem("bpd_finding_assignments");
-            if (rawRules) setRuleAssignments(JSON.parse(rawRules) as Record<string, string>);
-            if (rawFindings) setFindingAssignments(JSON.parse(rawFindings) as Record<string, string>);
-        } catch {
-            // ignore invalid local storage payloads
-        }
-    }, []);
-
-    useEffect(() => {
-        if (typeof window === "undefined") return;
-        window.localStorage.setItem("bpd_editor_scheme", editorScheme);
+        writeLocalSetting("bpd_editor_scheme", editorScheme);
     }, [editorScheme]);
 
     useEffect(() => {
-        if (typeof window === "undefined") return;
-        window.localStorage.setItem("bpd_rule_assignments", JSON.stringify(ruleAssignments));
+        writeLocalSetting("bpd_rule_assignments", JSON.stringify(ruleAssignments));
     }, [ruleAssignments]);
 
     useEffect(() => {
-        if (typeof window === "undefined") return;
-        window.localStorage.setItem("bpd_finding_assignments", JSON.stringify(findingAssignments));
+        writeLocalSetting("bpd_finding_assignments", JSON.stringify(findingAssignments));
     }, [findingAssignments]);
 
     useEffect(() => {
-        if (selectedFilePath) {
-            setFileFindingsLoading(true);
-            ApiClient.getFileFindings(jobId, selectedFilePath)
-                .then(setFileFindings)
-                .catch((err) => {
-                    console.error("Failed to load file findings", err);
-                    setFileFindings([]);
-                })
-                .finally(() => setFileFindingsLoading(false));
+        let cancelled = false;
+        if (!selectedFilePath) {
+            setFileFindings([]);
+            setFileFindingsLoading(false);
+            return;
         }
+
+        setFileFindingsLoading(true);
+        ApiClient.getFileFindings(jobId, selectedFilePath)
+            .then((findings) => {
+                if (!cancelled) setFileFindings(findings);
+            })
+            .catch((err) => {
+                if (cancelled) return;
+                console.error("Failed to load file findings", err);
+                setFileFindings([]);
+            })
+            .finally(() => {
+                if (!cancelled) setFileFindingsLoading(false);
+            });
+
+        return () => {
+            cancelled = true;
+        };
     }, [jobId, selectedFilePath]);
 
     useEffect(() => {
@@ -1021,7 +1058,20 @@ export const ReportScreen: React.FC<ReportScreenProps> = ({
         </div>
     );
 
-    if (!report) return <div>Error loading report</div>;
+    if (!report) return (
+        <Card className="mx-auto max-w-2xl border-red-400/20 bg-red-400/10">
+            <CardHeader>
+                <CardTitle>Report could not be loaded</CardTitle>
+                <CardDescription className="text-red-100/70">
+                    {reportError ?? "The analyzer completed without returning a readable report."}
+                </CardDescription>
+            </CardHeader>
+            <CardContent className="flex flex-wrap gap-3">
+                <Button onClick={() => setReportLoadAttempt((attempt) => attempt + 1)}>Retry</Button>
+                <Button variant="outline" onClick={onBack}>Back to start</Button>
+            </CardContent>
+        </Card>
+    );
 
     const severityCount = report.findings_by_severity;
     const rulesExecuted = (report.rules_executed && report.rules_executed.length > 0)
@@ -1344,59 +1394,39 @@ export const ReportScreen: React.FC<ReportScreenProps> = ({
     };
 
     const promptText = (value: unknown): string => String(value ?? "").trim();
-    const promptJson = (value: unknown): string => {
-        try {
-            return JSON.stringify(value);
-        } catch {
-            return String(value ?? "");
-        }
+    const promptEvidence = (value: unknown, max = 420): string => compact(promptText(value), max);
+    const promptTraceSummaries = (value: unknown): string[] => {
+        if (!Array.isArray(value)) return [];
+        return value
+            .slice(0, 3)
+            .map((trace) => {
+                if (typeof trace === "string") return promptEvidence(trace, 180);
+                if (!trace || typeof trace !== "object") return "";
+                const row = trace as Record<string, unknown>;
+                return promptEvidence(row.summary ?? row.reason ?? row.message ?? row.id, 180);
+            })
+            .filter(Boolean);
     };
 
     const buildFindingPromptRecord = (finding: Finding, index: number): string => {
         const metadata = finding.metadata ?? {};
-        const decisionProfile = metadata.decision_profile;
-        const evidenceTraces = Array.isArray(metadata.evidence_traces) ? metadata.evidence_traces : [];
-        const displayedMetadataKeys = new Set([
-            "decision_profile",
-            "evidence_traces",
-            "analysis_contract",
-            "trace_quality",
-            "confidence_basis",
-            "false_positive_guidance",
-        ]);
-        const additionalMetadata = Object.fromEntries(
-            Object.entries(metadata).filter(([key]) => !displayedMetadataKeys.has(key)),
-        );
+        const traceSummaries = promptTraceSummaries(metadata.evidence_traces);
         const confidence = typeof finding.confidence === "number"
-            ? `${Math.round(finding.confidence * 100)}% (${finding.confidence.toFixed(2)})`
+            ? `${Math.round(finding.confidence * 100)}%`
             : "not supplied";
         const classification = finding.classification ?? "risk";
         const lines = [
-            `#### Finding ${index + 1}: ${finding.fingerprint || finding.id || "unidentified"}`,
-            `- Rule: ${finding.rule_id}`,
-            `- Location: ${displayPath(finding.file)}:${promptFindingLocation(finding)}`,
-            `- Severity: ${finding.severity}`,
-            `- Classification: ${classification}`,
-            `- Category: ${finding.category}`,
-            `- Confidence: ${confidence}`,
-            typeof finding.score_impact === "number" ? `- Score impact: ${finding.score_impact}` : "",
-            `- Title: ${promptText(finding.title)}`,
-            finding.context ? `- Analyzer context: ${promptText(finding.context)}` : "",
-            finding.description ? `- Reported issue: ${promptText(finding.description)}` : "",
-            finding.why_it_matters ? `- Reported impact: ${promptText(finding.why_it_matters)}` : "",
-            finding.suggested_fix ? `- Suggested remediation: ${promptText(finding.suggested_fix)}` : "",
-            finding.evidence_signals?.length ? `- Evidence signals: ${finding.evidence_signals.map(promptText).join(" | ")}` : "",
+            `#### ${index + 1}. ${finding.rule_id} — ${displayPath(finding.file)}:${promptFindingLocation(finding)} (${finding.fingerprint || finding.id || "unidentified"})`,
+            `- ${finding.severity} ${classification}; confidence ${confidence}. ${promptEvidence(finding.title, 220)}`,
+            finding.description ? `- Evidence: ${promptEvidence(finding.description)}` : "",
+            finding.context ? `- Symbol/context: ${promptEvidence(finding.context, 180)}` : "",
+            finding.why_it_matters ? `- Risk: ${promptEvidence(finding.why_it_matters, 300)}` : "",
+            finding.suggested_fix ? `- Fix: ${promptEvidence(finding.suggested_fix, 360)}` : "",
+            finding.evidence_signals?.length ? `- Signals: ${finding.evidence_signals.map((signal) => promptEvidence(signal, 120)).join(" | ")}` : "",
             finding.related_files?.length ? `- Related files: ${finding.related_files.map(displayPath).join(", ")}` : "",
             finding.related_methods?.length ? `- Related methods: ${finding.related_methods.map(promptText).join(", ")}` : "",
-            finding.tags?.length ? `- Tags: ${finding.tags.map(promptText).join(", ")}` : "",
-            metadata.analysis_contract ? `- Analysis contract: ${promptText(metadata.analysis_contract)}` : "",
-            metadata.trace_quality ? `- Trace quality: ${promptText(metadata.trace_quality)}` : "",
-            metadata.confidence_basis ? `- Confidence basis: ${promptText(metadata.confidence_basis)}` : "",
-            metadata.false_positive_guidance ? `- False-positive guidance: ${promptText(metadata.false_positive_guidance)}` : "",
-            decisionProfile ? `- Context decision profile: ${promptJson(decisionProfile)}` : "",
-            evidenceTraces.length ? `- Semantic evidence traces: ${promptJson(evidenceTraces)}` : "",
-            Object.keys(additionalMetadata).length ? `- Additional analyzer metadata: ${promptJson(additionalMetadata)}` : "",
-            finding.code_example ? `- Analyzer reference example (not necessarily project code):\n\n\`\`\`\n${finding.code_example.trim()}\n\`\`\`` : "",
+            metadata.false_positive_guidance ? `- False-positive check: ${promptEvidence(metadata.false_positive_guidance, 260)}` : "",
+            traceSummaries.length ? `- Trace: ${traceSummaries.join(" | ")}` : "",
             "- Required disposition: `fixed`, `false_positive`, `already_correct`, or `blocked` — include verification evidence.",
         ].filter(Boolean);
         return lines.join("\n");
@@ -1736,14 +1766,6 @@ export const ReportScreen: React.FC<ReportScreenProps> = ({
             findingsChecklist.push(ruleLines.join("\n"));
         });
 
-        const affectedFileIndex = [
-            "Every affected file is listed here. Do not stop after the first screenful.",
-            ...sortedFiles.map((file) => {
-                const data = byFile[file];
-                return `${displayPath(file)}: ${data.count} issue(s) [${Array.from(data.rules).sort().join(", ")}]`;
-            }),
-        ];
-
         return buildPrompt([
             createPromptContext({
                 intent: promptIntentFromFindings(allFindings),
@@ -1775,7 +1797,6 @@ export const ReportScreen: React.FC<ReportScreenProps> = ({
             { type: "instruction", title: "Work Lanes", content: workLanes.join("\n\n") },
             overlapNotes.length > 0 ? { type: "instruction", title: "Overlap Notes", content: overlapNotes } : { type: "instruction", title: "Overlap Notes", content: "" },
             { type: "findings", title: "Complete Findings By Rule And File", content: findingsChecklist.join("\n\n") },
-            { type: "findings", title: "Full Affected File Index", content: affectedFileIndex },
             createStandardPromptConstraints([
                 "Apply the same pattern consistently across all files for each confirmed rule.",
                 "For rules that point to the same file, line, or root cause, investigate once and avoid duplicate edits.",
@@ -2037,6 +2058,7 @@ export const ReportScreen: React.FC<ReportScreenProps> = ({
     const silenceRuleGlobally = async (ruleId: string) => {
         if (bulkBusy) return;
         setBulkBusy(true);
+        setActionError(null);
         try {
             const ruleset = await ApiClient.getRuleset();
             const nextRules = { ...(ruleset.rules ?? {}) };
@@ -2061,7 +2083,7 @@ export const ReportScreen: React.FC<ReportScreenProps> = ({
                 return next;
             });
         } catch (err) {
-            alert(err instanceof Error ? err.message : "Failed to silence rule");
+            setActionError(err instanceof Error ? err.message : "Failed to silence rule");
         } finally {
             setBulkBusy(false);
         }
@@ -2151,6 +2173,21 @@ export const ReportScreen: React.FC<ReportScreenProps> = ({
 
     return (
         <div className="space-y-6">
+            {actionError ? (
+                <div
+                    className="flex items-start justify-between gap-4 rounded-xl border border-red-400/20 bg-red-400/10 px-4 py-3 text-sm text-red-100"
+                    role="alert"
+                >
+                    <span>{actionError}</span>
+                    <button
+                        type="button"
+                        className="shrink-0 font-semibold text-red-100/70 hover:text-red-50"
+                        onClick={() => setActionError(null)}
+                    >
+                        Dismiss
+                    </button>
+                </div>
+            ) : null}
             {/* Compact Scan Summary */}
             <div className="relative overflow-hidden rounded-2xl border border-white/10 bg-gradient-to-r from-cyan-500/12 via-slate-950/70 to-emerald-500/10 p-4">
                 <div className="absolute right-0 top-0 h-28 w-56 rounded-full bg-cyan-400/10 blur-3xl" />
@@ -2225,6 +2262,7 @@ export const ReportScreen: React.FC<ReportScreenProps> = ({
                         onClick={async () => {
                             if (!report?.project_path) return;
                             try {
+                                setActionError(null);
                                 setRescanLoading(true);
                                 const { job_id } = await ApiClient.startScan({
                                     path: report.project_path,
@@ -2234,7 +2272,7 @@ export const ReportScreen: React.FC<ReportScreenProps> = ({
                                 });
                                 onRescan(job_id);
                             } catch (err) {
-                                alert(err instanceof Error ? err.message : "Failed to start rescan");
+                                setActionError(err instanceof Error ? err.message : "Failed to start rescan");
                             } finally {
                                 setRescanLoading(false);
                             }
@@ -2250,12 +2288,13 @@ export const ReportScreen: React.FC<ReportScreenProps> = ({
                             disabled={resetBaselineLoading}
                             onClick={async () => {
                                 try {
+                                    setActionError(null);
                                     setResetBaselineLoading(true);
                                     const updated = await ApiClient.resetBaseline(jobId);
                                     setReport(updated);
                                     setShowNewOnly(false);
                                 } catch (err) {
-                                    alert(err instanceof Error ? err.message : "Failed to reset baseline");
+                                    setActionError(err instanceof Error ? err.message : "Failed to reset baseline");
                                 } finally {
                                     setResetBaselineLoading(false);
                                 }
@@ -3367,6 +3406,7 @@ export const ReportScreen: React.FC<ReportScreenProps> = ({
                                             const next = e.target.value;
                                             if (!report?.project_path) return;
                                             try {
+                                                setActionError(null);
                                                 setSwitchingProfile(true);
                                                 await ApiClient.setActiveRulesetProfile(next);
                                                 setActiveProfile(next);
@@ -3378,7 +3418,7 @@ export const ReportScreen: React.FC<ReportScreenProps> = ({
                                                 });
                                                 onRescan(job_id);
                                             } catch (err) {
-                                                alert(err instanceof Error ? err.message : "Failed to switch profile");
+                                                setActionError(err instanceof Error ? err.message : "Failed to switch profile");
                                             } finally {
                                                 setSwitchingProfile(false);
                                             }
@@ -3568,6 +3608,15 @@ export const ReportScreen: React.FC<ReportScreenProps> = ({
 
             {activeTab === "tools" ? (
                 <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                    <div className="lg:col-span-2">
+                        <AiAnalysisPanel jobId={jobId} />
+                    </div>
+                    <div className="lg:col-span-2">
+                        <AnalyzerDiagnosticsPanel
+                            analysisDebug={report.analysis_debug}
+                            durationMs={report.duration_ms}
+                        />
+                    </div>
                     <div className="lg:col-span-2 grid grid-cols-1 xl:grid-cols-[minmax(0,1.1fr)_minmax(22rem,0.9fr)] gap-6">
                         <ReportArchitecturePanel projectContext={projectContextDebug} />
                         <div className="space-y-6">

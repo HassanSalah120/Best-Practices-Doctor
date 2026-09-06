@@ -232,6 +232,15 @@ def test_service_extraction_skips_controller_method_that_delegates_to_action():
 
 def test_contract_suggestion_parses_fqcn_params():
     facts = Facts(project_path=".")
+    facts.contracts.extend(
+        ClassInfo(
+            name=f"Boundary{index}Contract",
+            fqcn=f"App\\Contracts\\Boundary{index}Contract",
+            file_path=f"app/Contracts/Boundary{index}Contract.php",
+            file_hash=str(index),
+        )
+        for index in range(3)
+    )
     facts.methods.append(
         MethodInfo(
             name="__construct",

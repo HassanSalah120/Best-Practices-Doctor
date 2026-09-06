@@ -29,7 +29,18 @@ class UnsafeCspPolicyRule(Rule):
         "laravel_api",
         "laravel_livewire",
     ]
-    regex_file_extensions = [".php"]
+    regex_file_extensions = [
+        ".php",
+        ".js",
+        ".ts",
+        ".conf",
+        ".config",
+        ".htaccess",
+        ".json",
+        ".toml",
+        ".yaml",
+        ".yml",
+    ]
 
     _DIRECTIVE = re.compile(
         r"(?P<directive>(?:default|script|style)-src(?:-elem|-attr)?)\s+"
@@ -51,8 +62,16 @@ class UnsafeCspPolicyRule(Rule):
         r"|(?:config\s*\(\s*['\"]app\.env['\"]\s*\)|env\s*\(\s*['\"]APP_ENV['\"]\s*\))"
         r"\s*(?:===?|==)\s*['\"](?:local|development|testing)['\"]"
         r"|!\s*(?:(?:app\s*\(\s*\)|app)\s*->|App\s*::)\s*environment\s*\([^)]*production"
+        r"|import\.meta\.env\.DEV\b"
+        r"|process\.env\.NODE_ENV\s*(?:===?|==)\s*['\"](?:development|test)['\"]"
+        r"|process\.env\.NODE_ENV\s*(?:!==?|!=)\s*['\"]production['\"]"
         r")",
         re.IGNORECASE,
+    )
+    _METHOD_DECLARATION = re.compile(
+        r"\b(?P<visibility>public|protected|private)\s+(?:static\s+)?function\s+"
+        r"(?P<name>[A-Za-z_]\w*)\s*\([^)]*\)\s*(?::\s*[^\{]+)?\{",
+        re.IGNORECASE | re.DOTALL,
     )
     severity_weight = 0
     confidence = "high"
@@ -63,7 +82,11 @@ class UnsafeCspPolicyRule(Rule):
     applies_to = ["config"]
     references = ["OWASP A05:2021 - Security Misconfiguration", "CWE-1021"]
     related_rules = []
-    false_positive_notes = "Report-only policies, nonce/hash compatibility fallbacks, and provably development-only allowances are excluded; style-only allowances are reported separately at medium severity."
+    false_positive_notes = (
+        "Report-only policies, nonce/hash compatibility fallbacks, and provably development-only allowances "
+        "are excluded. Style-only allowances are omitted by default and can be audited with the "
+        "`report_style_inline` strict-profile threshold."
+    )
     detection_type = "regex"
     analysis_cost = "low"
     auto_fixable = False
@@ -116,12 +139,16 @@ class UnsafeCspPolicyRule(Rule):
             if not tokens:
                 continue
 
+            style_only = directive.startswith("style-src")
+            if style_only and not bool(self.get_threshold("report_style_inline", False)):
+                continue
+
             absolute_offsets = [
                 directive_match.start("sources") + match.start()
                 for match in unsafe_matches
                 if match.group(2).lower() in tokens
             ]
-            if all(self._is_development_only(text, offset) for offset in absolute_offsets):
+            if all(self._is_proven_development_only(text, offset) for offset in absolute_offsets):
                 continue
 
             line = text.count("\n", 0, directive_match.start()) + 1
@@ -131,7 +158,6 @@ class UnsafeCspPolicyRule(Rule):
                 continue
             seen.add(key)
 
-            style_only = directive.startswith("style-src")
             severity = Severity.MEDIUM if style_only else Severity.HIGH
             title = (
                 "CSP style directive permits inline styles"
@@ -171,6 +197,84 @@ class UnsafeCspPolicyRule(Rule):
                 )
             )
         return findings
+
+    def _is_proven_development_only(self, text: str, offset: int) -> bool:
+        if self._is_development_only(text, offset):
+            return True
+
+        methods = self._method_ranges(text)
+        enclosing = next(
+            (method for method in methods if method[2] <= offset <= method[3]),
+            None,
+        )
+        if enclosing is None:
+            return False
+        return self._private_helper_is_development_only(text, enclosing, methods, set())
+
+    def _private_helper_is_development_only(
+        self,
+        text: str,
+        method: tuple[str, str, int, int],
+        methods: list[tuple[str, str, int, int]],
+        visiting: set[str],
+    ) -> bool:
+        """Prove reachability through private same-class helper calls.
+
+        A private method cannot be invoked from another class. It is therefore
+        safe to suppress only when every local call is either lexically inside
+        a development guard or comes from another private helper with the same
+        proof. Public/protected helpers remain production-reachable.
+        """
+        visibility, name, body_start, body_end = method
+        key = f"{name}@{body_start}"
+        if visibility != "private" or key in visiting:
+            return False
+
+        call_pattern = re.compile(
+            rf"(?:\$this\s*->\s*|(?:self|static)\s*::\s*){re.escape(name)}\s*\(",
+            re.IGNORECASE,
+        )
+        call_sites = [
+            match.start()
+            for match in call_pattern.finditer(text)
+            if not (body_start <= match.start() <= body_end)
+        ]
+        if not call_sites:
+            return False
+
+        next_visiting = {*visiting, key}
+        for call_offset in call_sites:
+            if self._is_development_only(text, call_offset):
+                continue
+            caller = next(
+                (candidate for candidate in methods if candidate[2] <= call_offset <= candidate[3]),
+                None,
+            )
+            if caller is None or not self._private_helper_is_development_only(
+                text,
+                caller,
+                methods,
+                next_visiting,
+            ):
+                return False
+        return True
+
+    def _method_ranges(self, text: str) -> list[tuple[str, str, int, int]]:
+        methods: list[tuple[str, str, int, int]] = []
+        for match in self._METHOD_DECLARATION.finditer(text):
+            opening = match.end() - 1
+            closing = self._matching_brace(text, opening)
+            if closing < 0:
+                continue
+            methods.append(
+                (
+                    str(match.group("visibility") or "").lower(),
+                    str(match.group("name") or ""),
+                    opening,
+                    closing,
+                ),
+            )
+        return methods
 
     def _is_report_only_policy(self, text: str) -> bool:
         lowered = text.lower()

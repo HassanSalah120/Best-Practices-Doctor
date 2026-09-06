@@ -32,6 +32,8 @@ VALID_APPLIES_TO = {
     "migration",
     "service",
     "job",
+    "command",
+    "seeder",
     "observer",
     "middleware",
     "route",

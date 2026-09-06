@@ -137,6 +137,11 @@ def handle_signal(signum, frame):
 
 def main() -> None:
     """Run the backend with an ephemeral port and discovery file."""
+    if len(sys.argv) > 1 and sys.argv[1].lower() == "guard":
+        from core.guard import main as guard_main
+
+        raise SystemExit(guard_main(sys.argv[2:]))
+
     # Parse CLI arguments
     parser = argparse.ArgumentParser()
     parser.add_argument("--run-id", type=str, help="Unique run ID from Tauri")
@@ -150,6 +155,11 @@ def main() -> None:
     app.state.run_id = run_id
     app.state.token = token
     os.environ["APP_AUTH_TOKEN"] = token
+    # Tauri supplies a run id and can return the matching per-run token to the
+    # WebView. Standalone browser mode has no secure token handoff and keeps its
+    # explicit BPD_REQUIRE_AUTH setting (normally false on loopback).
+    if args.run_id:
+        settings.require_auth = True
     os.environ["BPD_STARTED_AT"] = str(int(time.time()))
 
     # Get ephemeral port

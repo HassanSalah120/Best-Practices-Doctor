@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 
+from core.semantic_tokens import contains_concept
 from rules.base import Rule
 from schemas.facts import Facts
 from schemas.finding import Category, Finding, FindingClassification, Severity
@@ -98,7 +99,7 @@ class ModelHiddenSensitiveAttributesMissingRule(Rule):
                     raw_values = list(config.values or [])
                 for value in raw_values:
                     value_l = str(value).lower()
-                    if any(token in value_l for token in self._SENSITIVE_TOKENS):
+                    if contains_concept(value_l, self._SENSITIVE_TOKENS):
                         if any(value_l.endswith(suffix) for suffix in self._SAFE_NON_SECRET_SUFFIXES):
                             continue
                         candidates.add(value_l)

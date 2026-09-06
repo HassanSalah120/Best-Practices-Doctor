@@ -111,8 +111,8 @@ def test_tailwind_overuse_skips_class_strings_made_entirely_of_theme_references(
 
 
 def test_motion_guard_must_apply_to_the_motion_behavior() -> None:
-    unrelated_guard = '<div className="animate-spin motion-safe:opacity-50" />'
-    real_fallback = '<div className="animate-spin motion-reduce:animate-none" />'
+    unrelated_guard = '<div className="animate-bounce motion-safe:opacity-50" />'
+    real_fallback = '<div className="animate-bounce motion-reduce:animate-none" />'
     rule = TailwindMotionReduceMissingRule(RuleConfig())
 
     assert len(rule.analyze_regex("src/Spinner.tsx", unrelated_guard, _facts())) == 1
