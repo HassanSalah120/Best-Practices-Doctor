@@ -34,6 +34,12 @@ The root npm commands dispatch to PowerShell on Windows and Bash on macOS. macOS
 4. Register public rule metadata and defaults.
 5. Add positive, near-miss, and false-positive tests.
 6. Update snapshots or public documentation when contracts change.
+7. New analyzer rules must also satisfy the nine-item rule addition gate:
+   `bpd-rule-trust-hardening-plan/tracking/RULE_ADDITION_GATE.md` (concern,
+   applicability, TP/TN/near-miss fixtures, confidence rationale, overlap
+   search, severity rationale, runtime cost). The governance suite
+   (`backend/tests/rule_hardening/test_rule_governance.py`) enforces metadata,
+   test presence, related-edge records, and alias integrity in CI.
 
 ## Verification
 

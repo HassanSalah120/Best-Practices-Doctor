@@ -2,8 +2,9 @@
 Baseline Manager
 
 Phase 3 design:
-- Deterministic on-disk path in the scanned project:
-  `.bpdoctor/baselines/<project_slug>/<profile>.json`
+- Deterministic on-disk path in the app-data dir:
+  `<app_data>/baselines/<project_slug>/<profile>.json`
+- Legacy read fallback: `.bpdoctor/baselines/<project_slug>/<profile>.json`
 - Snapshot-based baseline (not just fingerprints)
 - First-class diff model:
   - new findings (regressions)
@@ -108,10 +109,11 @@ def _resolve_profile(profile: str | None) -> str:
 
 
 def _baseline_path(project_path: str, profile: str | None = None) -> Path:
-    root = Path(project_path).resolve()
+    from config import ensure_app_data_dir
+
     slug = _project_slug(project_path)
     prof = _resolve_profile(profile)
-    base_dir = root / ".bpdoctor" / "baselines" / slug
+    base_dir = ensure_app_data_dir() / "baselines" / slug
     base_dir.mkdir(parents=True, exist_ok=True)
     return base_dir / f"{prof}.json"
 
@@ -349,7 +351,14 @@ def _apply_semantic_relocation_matches(
 def load_baseline_snapshot(project_path: str, profile: str | None = None) -> BaselineSnapshot | None:
     p = _baseline_path(project_path, profile)
     if not p.exists():
-        return None
+        root = Path(project_path).resolve()
+        slug = _project_slug(project_path)
+        prof = _resolve_profile(profile)
+        legacy = root / ".bpdoctor" / "baselines" / slug / f"{prof}.json"
+        if legacy.exists():
+            p = legacy
+        else:
+            return None
     try:
         payload = json.loads(p.read_text(encoding="utf-8"))
     except Exception:

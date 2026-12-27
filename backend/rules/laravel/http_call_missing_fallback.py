@@ -43,7 +43,8 @@ class HttpCallMissingFallbackRule(Rule):
     tags = {"domain": "laravel", "type": "architecture", "concern": "http-fallback"}
 
     _HTTP_METHODS = {"get", "post", "put", "patch", "delete", "send"}
-    _RESPONSE_GUARDS = {"ok", "successful", "failed", "status"}
+    _RESPONSE_GUARDS = {"ok", "successful", "failed", "status", "throw", "throwif", "throwunless", "onerror"}
+    _CHAINED_GUARDS = {"ok", "successful", "failed", "status", "throw", "throwif", "throwunless", "onerror"}
 
     def analyze(self, facts: Facts, metrics: dict[str, MethodMetrics] | None = None) -> list[Finding]:
         return []
@@ -68,6 +69,8 @@ class HttpCallMissingFallbackRule(Rule):
             if not self._is_target_http_call(call, source):
                 continue
             if self._is_inside_type(call, "try_statement"):
+                continue
+            if self._is_chained_guard(call, source):
                 continue
 
             assignment = self._enclosing_assignment(call)
@@ -145,6 +148,20 @@ class HttpCallMissingFallbackRule(Rule):
                 child, source,
             ):
                 return True
+        return False
+
+    def _is_chained_guard(self, node: tree_sitter.Node, source: bytes) -> bool:
+        current = node.parent
+        prev = node
+        while current is not None and current.type == "member_call_expression":
+            if current.children and current.children[0] == prev:
+                method_name = self._method_name(current, source)
+                if method_name in self._CHAINED_GUARDS:
+                    return True
+                prev = current
+                current = current.parent
+            else:
+                break
         return False
 
     def _is_inside_type(self, node: tree_sitter.Node, node_type: str) -> bool:

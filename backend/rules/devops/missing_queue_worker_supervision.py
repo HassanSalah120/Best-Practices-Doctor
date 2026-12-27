@@ -73,12 +73,21 @@ class MissingQueueWorkerSupervisionRule(Rule):
         composer = read_project_file(facts, "composer.json").lower()
         if any(token in composer for token in ("laravel/horizon", "laravel/queue", "enqueue/")):
             return True
+        if getattr(facts, "jobs", None):
+            return True
+        for cls in getattr(facts, "classes", []) or []:
+            implements = [str(i or "").lower() for i in getattr(cls, "implements", []) or []]
+            if any("shouldqueue" in imp for imp in implements):
+                return True
         for path in iter_project_files(facts, "*.php"):
             try:
-                content = path.read_text(encoding="utf-8", errors="replace")
-                if "ShouldQueue" in content or re.search(
-                    r"\b(?:[A-Z][A-Za-z0-9_]*Job::dispatch|dispatch\s*\(\s*new\s+[A-Z][A-Za-z0-9_]*Job\b)",
-                    content,
+                content = read_path(path)
+                if "ShouldQueue" in content or (
+                    "dispatch" in content.lower()
+                    and re.search(
+                        r"\b(?:[A-Z][A-Za-z0-9_]*Job::dispatch|dispatch\s*\(\s*new\s+[A-Z][A-Za-z0-9_]*Job\b)",
+                        content,
+                    )
                 ):
                     return True
             except Exception:

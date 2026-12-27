@@ -6,7 +6,7 @@ Suggests converting single-method services into Action classes (use-case oriente
 from rules.base import Rule
 from core.project_recommendations import enabled_team_standards
 from schemas.facts import ClassInfo, Facts, MethodInfo
-from schemas.finding import Category, Finding, Severity
+from schemas.finding import Category, Finding, FindingClassification, Severity
 from schemas.metrics import MethodMetrics
 
 
@@ -16,6 +16,7 @@ class ActionClassSuggestionRule(Rule):
     description = "Suggests an Action class when a service has a single public method"
     category = Category.ARCHITECTURE
     default_severity = Severity.LOW
+    default_classification = FindingClassification.ADVISORY
     applicable_project_types = [
         "laravel_blade",
         "laravel_inertia_react",

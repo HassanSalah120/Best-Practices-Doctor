@@ -10,7 +10,7 @@ import re
 
 from rules.base import Rule
 from schemas.facts import Facts
-from schemas.finding import Category, Finding, Severity
+from schemas.finding import Category, Finding, FindingClassification, Severity
 from schemas.metrics import MethodMetrics
 
 
@@ -20,6 +20,7 @@ class NullFilteringSuggestionRule(Rule):
     description = "Suggests filtering null values from response arrays"
     category = Category.PERFORMANCE
     default_severity = Severity.LOW
+    default_classification = FindingClassification.ADVISORY
     type = "ast"
     applicable_project_types = [
         "laravel_inertia_react",

@@ -60,6 +60,12 @@ class BroadcastChannelAuthorizationMissingRule(Rule):
                 continue
             if kind == "deny_all":
                 continue
+            if kind == "ownership" and bool(
+                getattr(channel, "has_authorization_logic", False)
+            ):
+                # Proven user-scoped ownership callback: the authorization
+                # evidence exists, so there is nothing missing to report.
+                continue
 
             confidence = 0.92 if kind == "allow_all" else 0.84
             if confidence + 1e-9 < min_confidence:

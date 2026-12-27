@@ -1,0 +1,277 @@
+# Corpus: tenancy (J), queue (K), cache (N), pagination (O) shared fixtures.
+- case_id: tenancy-no-scope-registration
+  family: tenancy
+  rules: [tenant-global-scope-missing]
+  label: TP
+  files:
+    app/Providers/AppServiceProvider.php: |
+      <?php
+      class AppServiceProvider {
+        public function register() {
+        }
+      }
+    app/Models/Invoice.php: |
+      <?php
+      class Invoice extends Model {
+        protected $fillable = ['clinic_id', 'name'];
+      }
+    app/Models/Patient.php: |
+      <?php
+      class Patient extends Model {
+        protected $fillable = ['clinic_id', 'name'];
+      }
+  overlay:
+    files_list: [app/Providers/AppServiceProvider.php]
+    models:
+      - {name: Invoice, file_path: app/Models/Invoice.php}
+      - {name: Patient, file_path: app/Models/Patient.php}
+    context:
+      tenant_mode: tenant
+      capabilities: {multi_tenant: {enabled: true, confidence: 0.9, source: corpus}}
+  expected: {tenant-global-scope-missing: 1}
+  rationale: Tenant project, two tenant models, provider without scope registration.
+  scope: app/Providers/AppServiceProvider.php
+- case_id: tenancy-scope-registered
+  family: tenancy
+  rules: [tenant-global-scope-missing]
+  label: TN
+  files:
+    app/Providers/AppServiceProvider.php: |
+      <?php
+      class AppServiceProvider {
+        public function boot() {
+          Invoice::addGlobalScope(new TenantScope);
+        }
+      }
+    app/Models/Invoice.php: |
+      <?php
+      class Invoice extends Model {
+        protected $fillable = ['clinic_id', 'name'];
+      }
+    app/Models/Patient.php: |
+      <?php
+      class Patient extends Model {
+        protected $fillable = ['clinic_id', 'name'];
+      }
+  overlay:
+    files_list: [app/Providers/AppServiceProvider.php]
+    models:
+      - {name: Invoice, file_path: app/Models/Invoice.php}
+      - {name: Patient, file_path: app/Models/Patient.php}
+    context:
+      tenant_mode: tenant
+      capabilities: {multi_tenant: {enabled: true, confidence: 0.9, source: corpus}}
+  expected: {tenant-global-scope-missing: 0}
+  rationale: Global scope registered in provider boot.
+  scope: app/Providers/AppServiceProvider.php
+- case_id: tenancy-non-tenant-project
+  family: tenancy
+  rules: [tenant-global-scope-missing]
+  label: APPLICABILITY
+  files:
+    app/Providers/AppServiceProvider.php: |
+      <?php
+      class AppServiceProvider {
+        public function register() {
+        }
+      }
+    app/Models/Invoice.php: |
+      <?php
+      class Invoice extends Model {
+        protected $fillable = ['clinic_id', 'name'];
+      }
+    app/Models/Patient.php: |
+      <?php
+      class Patient extends Model {
+        protected $fillable = ['clinic_id', 'name'];
+      }
+  overlay:
+    files_list: [app/Providers/AppServiceProvider.php]
+    models:
+      - {name: Invoice, file_path: app/Models/Invoice.php}
+      - {name: Patient, file_path: app/Models/Patient.php}
+    context:
+      tenant_mode: single
+      capabilities: {multi_tenant: {enabled: false, confidence: 0.9, source: corpus}}
+  expected: {tenant-global-scope-missing: 0}
+  rationale: Single-tenant project is outside the tenancy scope entirely.
+  scope: app/Providers/AppServiceProvider.php
+- case_id: tenancy-single-model-near
+  family: tenancy
+  rules: [tenant-global-scope-missing]
+  label: NEAR_MISS
+  files:
+    app/Providers/AppServiceProvider.php: |
+      <?php
+      class AppServiceProvider {
+        public function register() {
+        }
+      }
+    app/Models/Invoice.php: |
+      <?php
+      class Invoice extends Model {
+        protected $fillable = ['clinic_id', 'name'];
+      }
+  overlay:
+    files_list: [app/Providers/AppServiceProvider.php]
+    models:
+      - {name: Invoice, file_path: app/Models/Invoice.php}
+    context:
+      tenant_mode: tenant
+      capabilities: {multi_tenant: {enabled: true, confidence: 0.9, source: corpus}}
+  expected: {tenant-global-scope-missing: 0}
+  rationale: Single tenant model is below the multi-model threshold; manual scoping may suffice.
+  scope: app/Providers/AppServiceProvider.php
+- case_id: queue-no-retry
+  family: queue-async
+  rules: [job-missing-retry-policy, queue-job-missing-failure-handling, job-missing-idempotency-guard]
+  label: TP
+  files:
+    app/Jobs/SendMail.php: |
+      <?php
+      class SendMail implements ShouldQueue {
+        public function handle() {
+          Mail::to($u)->send($m);
+        }
+      }
+    app/Jobs/BillMail.php: |
+      <?php
+      class BillMail implements ShouldQueue, ShouldBeUnique {
+        public $tries = 3;
+        public function failed($e) {
+          report($e);
+        }
+        public function handle() {
+          Mail::to($u)->send($m);
+        }
+      }
+    app/Jobs/NotifyMail.php: |
+      <?php
+      class NotifyMail implements ShouldQueue, ShouldBeUnique {
+        public $tries = 3;
+        public function failed($e) {
+          report($e);
+        }
+        public function handle() {
+          Notification::send($u, new Receipt);
+        }
+      }
+    composer.json: '{"name":"acme/app","require":{"laravel/framework":"^11.0"}}'
+  expected:
+    job-missing-retry-policy: 1
+    queue-job-missing-failure-handling: 1
+    job-missing-idempotency-guard: 1
+  expected_public: [job-missing-idempotency-guard, queue-job-missing-failure-handling]
+  engine: true
+  rationale: Three jobs establish queue-heavy calibration so all detectors run; the resilience pair collapses to failure-handling while idempotency (different remediation) survives independently.
+  scope: SendMail job
+  project_type: laravel_blade
+- case_id: queue-with-retry
+  family: queue-async
+  rules: [job-missing-retry-policy, queue-job-missing-failure-handling, job-missing-idempotency-guard]
+  label: TN
+  files:
+    app/Jobs/SendMail.php: |
+      <?php
+      class SendMail implements ShouldQueue, ShouldBeUnique {
+        public $tries = 3;
+        public function uniqueId() {
+          return $this->mailId;
+        }
+        public function failed($e) {
+          report($e);
+        }
+        public function handle() {
+          Mail::to($u)->send($m);
+        }
+      }
+  expected:
+    job-missing-retry-policy: 0
+    queue-job-missing-failure-handling: 0
+    job-missing-idempotency-guard: 0
+  rationale: Tries + failed handler + ShouldBeUnique cover all three concerns.
+  scope: SendMail job
+  project_type: laravel_blade
+- case_id: cache-stampede-open
+  family: cache-behavior
+  rules: [cache-stampede-risk, cache-missing-fallback]
+  label: TP
+  files:
+    app/Services/ReportService.php: |
+      <?php
+      $value = Cache::remember('report', 3600, fn() => heavyQuery());
+  expected:
+    cache-stampede-risk: 1
+    cache-missing-fallback: 0
+  rationale: Remember-without-lock fires stampede only; fallback is a disjoint trigger.
+  scope: ReportService remember call
+- case_id: cache-stampede-locked
+  family: cache-behavior
+  rules: [cache-stampede-risk, cache-missing-fallback]
+  label: TN
+  files:
+    app/Services/ReportService.php: |
+      <?php
+      Cache::lock('report-lock')->get(fn() => Cache::remember('report', 3600, fn() => heavyQuery()));
+  expected:
+    cache-stampede-risk: 0
+    cache-missing-fallback: 0
+  rationale: Lock-guarded remember.
+  scope: ReportService remember call
+- case_id: cache-fallback-missing
+  family: cache-behavior
+  rules: [cache-stampede-risk, cache-missing-fallback]
+  label: TP
+  files:
+    app/Services/ProfileService.php: |
+      <?php
+      class ProfileService {
+        public function name(): string {
+          $user = Cache::get('current-user');
+          return $user['name'];
+        }
+      }
+  expected:
+    cache-stampede-risk: 0
+    cache-missing-fallback: 1
+  rationale: Get-without-default dereferenced fires fallback only.
+  scope: ProfileService::name
+- case_id: cache-fallback-default
+  family: cache-behavior
+  rules: [cache-stampede-risk, cache-missing-fallback]
+  label: TN
+  files:
+    app/Services/ProfileService.php: |
+      <?php
+      class ProfileService {
+        public function cached(): array {
+          return Cache::get('current-user', []);
+        }
+      }
+  expected:
+    cache-stampede-risk: 0
+    cache-missing-fallback: 0
+  rationale: Default value covers the miss path.
+  scope: ProfileService::cached
+- case_id: pagination-foreach-all
+  family: large-data-pagination
+  rules: [chunk-missing-for-large-datasets]
+  label: TP
+  files:
+    app/Jobs/SyncUsers.php: |
+      <?php
+      foreach (User::all() as $user) { process($user); }
+  expected: {chunk-missing-for-large-datasets: 1}
+  rationale: Full-table iteration without chunking.
+  scope: SyncUsers loop
+- case_id: pagination-chunked
+  family: large-data-pagination
+  rules: [chunk-missing-for-large-datasets]
+  label: TN
+  files:
+    app/Jobs/SyncUsers.php: |
+      <?php
+      User::chunk(500, fn($users) => $users->each(fn($user) => process($user)));
+  expected: {chunk-missing-for-large-datasets: 0}
+  rationale: Chunked iteration.
+  scope: SyncUsers loop

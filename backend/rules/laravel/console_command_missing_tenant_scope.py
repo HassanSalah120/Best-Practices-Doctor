@@ -34,7 +34,7 @@ class ConsoleCommandMissingTenantScopeRule(Rule):
     group = "Access Control"
     applies_to = ["php-class"]
     references = ["OWASP A01:2021 - Broken Access Control", "CWE-284 Improper Access Control"]
-    related_rules = ["tenant-scope-enforcement", "missing-tenant-middleware", "multi-tenant-boundary-violation"]
+    related_rules = ["tenant-scope-enforcement", "tenant-access-middleware-missing"]
     false_positive_notes = (
         "Will false-positive on single-tenant apps or commands that intentionally operate across all tenants "
         "(for example, superadmin reporting). Add a suppression comment if intentional."
@@ -47,7 +47,54 @@ class ConsoleCommandMissingTenantScopeRule(Rule):
     _QUERY_RE = re.compile(r"\b(?P<model>[A-Z][A-Za-z0-9_]*)::(?:where[A-Za-z]*|all|get)\s*\(|DB::table\s*\(")
     _CLASS_RE = re.compile(r"class\s+(?P<name>[A-Za-z_]\w*)\s+extends\s+Command")
     _GLOBAL_MODELS = {"User", "Setting", "Config", "Permission", "Role"}
-    _SYSTEM_COMMAND_WORDS = ("Superadmin", "Global", "System", "Maintenance", "Migration", "Install", "Setup")
+    _NON_MODEL_CLASSES = {
+        "File",
+        "Storage",
+        "Cache",
+        "Route",
+        "Redis",
+        "Http",
+        "Arr",
+        "Str",
+        "Collection",
+        "Schema",
+        "Config",
+        "Env",
+        "Log",
+        "Event",
+        "Mail",
+        "Gate",
+        "Auth",
+        "Session",
+        "Cookie",
+        "Crypt",
+        "Hash",
+        "Validator",
+        "Response",
+        "Request",
+        "Carbon",
+        "Date",
+        "CarbonImmutable",
+        "Artisan",
+        "Queue",
+        "Bus",
+        "Notification",
+        "Broadcast",
+        "ParallelTesting",
+        "Process",
+    }
+    _SYSTEM_COMMAND_WORDS = (
+        "Superadmin",
+        "Global",
+        "System",
+        "Maintenance",
+        "Migration",
+        "Install",
+        "Setup",
+        "Validate",
+        "Fixture",
+        "Benchmark",
+    )
     _TENANT_SCOPE_RE = re.compile(
         r"(clinic_id|tenant_id|organization_id|company_id|team_id|whereNull\s*\(\s*['\"]clinic_id['\"]|"
         r"->forTenant\s*\(|->forClinic\s*\(|->whereTenant\s*\()",
@@ -85,7 +132,9 @@ class ConsoleCommandMissingTenantScopeRule(Rule):
         findings: list[Finding] = []
         for match in self._QUERY_RE.finditer(content):
             model = match.groupdict().get("model") or ""
-            if model in self._GLOBAL_MODELS:
+            if model in self._GLOBAL_MODELS or model in self._NON_MODEL_CLASSES:
+                continue
+            if re.search(rf"\buse\s+Illuminate\\Support\\Facades\\{re.escape(model)}\b", content):
                 continue
             statement = self._statement_around(content, match.start())
             if self._TENANT_SCOPE_RE.search(statement):

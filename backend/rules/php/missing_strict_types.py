@@ -33,12 +33,30 @@ class MissingStrictTypesRule(Rule):
     auto_fixable = False
     tags = {"domain": "php", "type": "quality", "concern": "typing"}
 
-    _CODE_MARKER = re.compile(r"\b(class|interface|trait|enum|function)\b")
+    _EXCLUDED_PATH_PARTS = (
+        "/config/",
+        "/bootstrap/",
+        "/routes/",
+        "/database/migrations/",
+        "/database/seeders/",
+        "/database/factories/",
+        "/resources/views/",
+        "/resources/lang/",
+        "/lang/",
+    )
+
+    _CODE_MARKER = re.compile(
+        r"(?<![:$->])\b(?:(?:class|interface|trait|enum)\s+[a-zA-Z_\x7f-\xff]|class\s*(?:\{|extends|implements)|function\s*(?:[a-zA-Z_\x7f-\xff]|\()|fn\s*\()",
+        re.IGNORECASE,
+    )
 
     def analyze(self, facts: Facts, metrics: dict[str, MethodMetrics] | None = None) -> list[Finding]:
         return []
 
     def analyze_regex(self, file_path: str, content: str, facts: Facts, metrics: dict[str, MethodMetrics] | None = None) -> list[Finding]:
+        normalized_path = (file_path or "").replace("\\", "/").lower()
+        if any(part in normalized_path for part in self._EXCLUDED_PATH_PARTS):
+            return []
         text = content.lstrip("\ufeff\n\r\t ")
         if not text.startswith("<?php") or "declare(strict_types=1)" in text[:200]:
             return []

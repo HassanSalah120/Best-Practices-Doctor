@@ -1,4 +1,4 @@
-﻿"""Compatibility module for APGMenuButtonContractRule."""
+"""Compatibility module for APGMenuButtonContractRule."""
 
 from .wcag_apg_ast_rules import APGMenuButtonContractRule
 

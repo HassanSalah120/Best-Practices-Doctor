@@ -58,6 +58,7 @@ export function ReportFindingDetailCard({
   const [ignored, setIgnored] = useState(false);
   const [showFullFix, setShowFullFix] = useState(false);
   const [examplesOpen, setExamplesOpen] = useState(false);
+  const [provenanceOpen, setProvenanceOpen] = useState(false);
   const occurrences = findings.length;
   const severityVariant = getSeverityBadgeVariant(finding.severity);
   const decisionProfile = finding.metadata?.decision_profile;
@@ -84,6 +85,21 @@ export function ReportFindingDetailCard({
       ? `${Math.round(decisionProfile.profile_confidence * 100)}% ${String(decisionProfile.profile_confidence_kind ?? "unknown")}`
       : null;
   const effectiveLine = Number.isFinite(finding.line_start) ? finding.line_start : 1;
+  const suppressedRules = Array.isArray(finding.metadata?.suppressed_overlap_rules)
+    ? finding.metadata.suppressed_overlap_rules.filter(Boolean)
+    : [];
+  const sourceRules = Array.isArray(finding.metadata?.source_rule_ids)
+    ? finding.metadata.source_rule_ids.filter(Boolean)
+    : typeof finding.metadata?.source_rule_id === "string" && finding.metadata.source_rule_id
+      ? [finding.metadata.source_rule_id]
+      : [];
+  const contributorRules = [...new Set([...suppressedRules, ...sourceRules])].filter(
+    (ruleId) => ruleId !== finding.rule_id,
+  );
+  const hasProvenance =
+    Boolean(finding.why_flagged) ||
+    Boolean(finding.why_not_ignored) ||
+    contributorRules.length > 0;
   const ignoreComment = useMemo(() => `// @tool-ignore-next-line ${finding.rule_id}`, [finding.rule_id]);
 
   const submitFeedback = async (feedbackType: "false_positive" | "not_actionable") => {
@@ -91,7 +107,7 @@ export function ReportFindingDetailCard({
     try {
       setFeedbackBusy(true);
       setFeedbackError("");
-      await ApiClient.submitFindingFeedback(finding.fingerprint, feedbackType);
+      await ApiClient.submitFindingFeedback(finding.fingerprint, feedbackType, jobId);
       setFeedbackRecorded(true);
       setFeedbackOpen(false);
     } catch (err) {
@@ -487,6 +503,45 @@ export function ReportFindingDetailCard({
                 </span>
               ))}
             </div>
+          </div>
+        ) : null}
+
+        {hasProvenance ? (
+          <div className="rounded-xl border border-emerald-400/20 bg-gradient-to-br from-emerald-400/10 to-transparent p-3.5">
+            <button
+              type="button"
+              onClick={() => setProvenanceOpen((open) => !open)}
+              aria-expanded={provenanceOpen}
+              className="mb-1 flex w-full items-center gap-1.5 text-xs font-semibold text-emerald-200"
+            >
+              <Info className="h-3.5 w-3.5" />
+              Why this was reported{provenanceOpen ? "" : " (show)"}
+            </button>
+            {confidenceLabel ? (
+              <p className="mb-1 text-[11px] text-white/55">Confidence: {confidenceLabel}</p>
+            ) : null}
+            {contributorRules.length > 0 ? (
+              <div className="mb-2 flex flex-wrap gap-2">
+                {contributorRules.map((ruleId) => (
+                  <span
+                    key={ruleId}
+                    className="rounded-md border border-white/10 bg-slate-900/60 px-2 py-1 font-mono text-[11px] text-white/60"
+                  >
+                    folded in: {ruleId}
+                  </span>
+                ))}
+              </div>
+            ) : null}
+            {provenanceOpen ? (
+              <div className="space-y-1.5">
+                {finding.why_flagged ? (
+                  <p className="text-xs leading-relaxed text-emerald-100/85">{finding.why_flagged}</p>
+                ) : null}
+                {finding.why_not_ignored ? (
+                  <p className="text-xs leading-relaxed text-emerald-100/70">{finding.why_not_ignored}</p>
+                ) : null}
+              </div>
+            ) : null}
           </div>
         ) : null}
       </CardContent>

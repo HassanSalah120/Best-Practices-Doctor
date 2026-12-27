@@ -69,7 +69,9 @@ class DangerousHtmlSinkWithoutSanitizerRule(Rule):
 
         text_lower = text.lower()
         sink_matches = list(self._SINK_PATTERN.finditer(text))
-        style_sinks = {m.start() for m in self._STYLE_SINK_PATTERN.finditer(text)}
+        style_spans = [
+            (m.start(), m.end()) for m in self._STYLE_SINK_PATTERN.finditer(text)
+        ]
         if not sink_matches:
             return []
 
@@ -77,19 +79,20 @@ class DangerousHtmlSinkWithoutSanitizerRule(Rule):
         sink_line = 1
         is_style_sink = False
 
-        for match in sink_matches:
+        for index, match in enumerate(sink_matches):
             start = match.start()
             end = match.end()
-            window_start = max(0, start - 280)
-            window_end = min(len(text_lower), end + 280)
-            sink_window = text_lower[window_start:window_end]
-
-            if any(sig in sink_window for sig in self._SANITIZER_SIGNALS):
+            value_expr = self._html_value_expression(text, end)
+            value_lower = value_expr.lower()
+            if any(sig in value_lower for sig in self._SANITIZER_SIGNALS):
+                # Sanitizer call wraps this sink's own value expression.
+                continue
+            if self._identifier_assignment_sanitized(text_lower, value_lower, start, end):
                 continue
 
             sink_match = match
             sink_line = self._find_line(text, start)
-            is_style_sink = start in style_sinks
+            is_style_sink = any(s_start < start < s_end + 8 for s_start, s_end in style_spans)
             break
 
         if sink_match is None:
@@ -115,8 +118,47 @@ class DangerousHtmlSinkWithoutSanitizerRule(Rule):
                     "sanitizer_missing=true",
                     f"style_tag_sink={str(is_style_sink).lower()}",
                 ],
+                metadata={
+                    "overlap_group": "react-dangerous-html",
+                    "overlap_scope": f"{file_path}:{sink_line}:dangerouslySetInnerHTML",
+                    "overlap_rank": 80,
+                },
             ),
         ]
+
+    def _html_value_expression(self, text: str, pos: int) -> str:
+        """Extract the `__html:` value expression (balanced scan, capped)."""
+        snippet = (text or "")[pos:pos + 300]
+        depth_brace = 0
+        depth_paren = 0
+        out: list[str] = []
+        for char in snippet:
+            if char == "{":
+                depth_brace += 1
+            elif char == "}":
+                if depth_brace == 0:
+                    break
+                depth_brace -= 1
+            elif char == "(":
+                depth_paren += 1
+            elif char == ")":
+                if depth_paren > 0:
+                    depth_paren -= 1
+            out.append(char)
+        return "".join(out).strip().rstrip(",").strip()
+
+    def _identifier_assignment_sanitized(
+        self, text_lower: str, value_lower: str, start: int, end: int
+    ) -> bool:
+        """True when a bare-identifier value was assigned a sanitizer nearby."""
+        identifier = value_lower.strip()
+        if not re.fullmatch(r"[a-z_$][\w$]*", identifier):
+            return False
+        window = text_lower[max(0, start - 280):end + 280]
+        assignment = re.search(re.escape(identifier) + r"\s*=\s*([^;]{1,200})", window)
+        if not assignment:
+            return False
+        return any(sig in assignment.group(1) for sig in self._SANITIZER_SIGNALS)
 
     def _find_line(self, text: str, idx_hint: int | None = None) -> int:
         idx = idx_hint if idx_hint is not None else text.find("dangerouslySetInnerHTML")

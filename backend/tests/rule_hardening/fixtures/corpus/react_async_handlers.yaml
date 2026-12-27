@@ -1,0 +1,114 @@
+# Corpus: async-react-handlers (family S) shared fixtures.
+- case_id: async-unguarded-handler
+  family: async-react-handlers
+  rules: [unhandled-promise-in-handler, unsafe-async-handler-without-guard]
+  label: TP
+  files:
+    resources/js/pages/SaveForm.tsx: |
+      function SaveForm() {
+        const handleSave = async () => {
+          await api.post('/save');
+        };
+        return <button onClick={handleSave}>Save</button>;
+      }
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected:
+    unhandled-promise-in-handler: 1
+    unsafe-async-handler-without-guard: 1
+  expected_public: [unhandled-promise-in-handler]
+  engine: true
+  rationale: One unguarded handler fires both pre-dedupe; unhandled owns the final finding (Phase 04).
+  scope: SaveForm handleSave
+- case_id: async-guarded-handler
+  family: async-react-handlers
+  rules: [unhandled-promise-in-handler, unsafe-async-handler-without-guard]
+  label: TN
+  files:
+    resources/js/pages/SaveForm.tsx: |
+      function SaveForm() {
+        const [processing, setProcessing] = useState(false);
+        const handleSave = async () => {
+          if (processing) return;
+          setProcessing(true);
+          try {
+            await api.post('/save');
+          } finally {
+            setProcessing(false);
+          }
+        };
+        return <button onClick={handleSave} disabled={processing}>Save</button>;
+      }
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected:
+    unhandled-promise-in-handler: 0
+    unsafe-async-handler-without-guard: 0
+  rationale: Busy-guard + try/finally + disabled silences both.
+  scope: SaveForm handleSave
+- case_id: async-fire-and-forget-then
+  family: async-react-handlers
+  rules: [unhandled-promise-in-handler, unsafe-async-handler-without-guard]
+  label: TP
+  files:
+    resources/js/pages/SaveForm.tsx: |
+      function SaveForm() {
+        const handleSave = () => {
+          api.post('/save').then(() => toast('ok'));
+        };
+        return <button onClick={handleSave}>Save</button>;
+      }
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected:
+    unhandled-promise-in-handler: 1
+    unsafe-async-handler-without-guard: 0
+  expected_public: [unhandled-promise-in-handler]
+  engine: true
+  rationale: Then-chain without catch is unguarded async work; only the promise rule covers non-async-function shapes.
+  scope: SaveForm handleSave
+- case_id: async-sync-handler
+  family: async-react-handlers
+  rules: [unhandled-promise-in-handler, unsafe-async-handler-without-guard]
+  label: TN
+  files:
+    resources/js/pages/SaveForm.tsx: |
+      function SaveForm() {
+        const handleSave = () => {
+          setName('x');
+        };
+        return <button onClick={handleSave}>Save</button>;
+      }
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected:
+    unhandled-promise-in-handler: 0
+    unsafe-async-handler-without-guard: 0
+  rationale: Synchronous handler is outside the async scope.
+  scope: SaveForm handleSave
+- case_id: async-double-submit-form
+  family: async-react-handlers
+  rules: [form-double-submit]
+  label: TP
+  files:
+    src/F.tsx: |
+      export const F = () => {
+        const submit = async (e) => { e.preventDefault(); await api.post('/f', data); };
+        return <form onSubmit={submit}><button type='submit'>go</button></form>;
+      };
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {form-double-submit: 1}
+  confidence: {form-double-submit: {min: 0.8}}
+  rationale: Submit without double-submit guard.
+  scope: F submit
+- case_id: async-double-submit-guarded
+  family: async-react-handlers
+  rules: [form-double-submit]
+  label: TN
+  files:
+    src/F.tsx: |
+      export const F = () => {
+        const [busy, setBusy] = useState(false);
+        const submit = async (e) => { e.preventDefault(); if (busy) return; setBusy(true); await api.post('/f', data); setBusy(false); };
+        return <form onSubmit={submit}><button type='submit' disabled={busy}>go</button></form>;
+      };
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {form-double-submit: 0}
+  rationale: Busy-guard + disabled submit.
+  scope: F submit

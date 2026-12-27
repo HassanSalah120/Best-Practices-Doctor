@@ -129,7 +129,12 @@ class UnsafeAsyncHandlerWithoutGuardRule(Rule):
                         "handler_guard=0",
                         "trigger_guard=0",
                     ],
-                    metadata={"decision_profile": {"handler": handler_name, "guarded": False}},
+                    metadata={
+                        "decision_profile": {"handler": handler_name, "guarded": False},
+                        "overlap_group": "async-react-handler",
+                        "overlap_scope": f"{file_path}:{line_number}:async-handler",
+                        "overlap_rank": 70,
+                    },
                 ),
             )
 

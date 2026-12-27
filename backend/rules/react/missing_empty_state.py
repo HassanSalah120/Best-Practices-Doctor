@@ -1,4 +1,4 @@
-﻿"""Compatibility module for MissingEmptyStateRule."""
+"""Compatibility module for MissingEmptyStateRule."""
 
 from .react_gap_expansion_rules import MissingEmptyStateRule
 

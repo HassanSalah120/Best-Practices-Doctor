@@ -51,7 +51,9 @@ def test_phase3_baseline_snapshot_saved_under_project_folder(tmp_path: Path):
 
     p = Path(saved.path)
     assert p.exists()
-    assert ".bpdoctor/baselines/" in str(p).replace("\\", "/")
+    # Baselines live in the app-data dir (`.bpdoctor/baselines/` is the
+    # legacy read fallback, not the write path).
+    assert "/baselines/" in str(p).replace("\\", "/")
     assert p.name == "balanced.json"
     assert saved.finding_count == 2
     assert saved.fingerprints == ["fp-a", "fp-b"]
@@ -62,6 +64,28 @@ def test_phase3_baseline_snapshot_saved_under_project_folder(tmp_path: Path):
     assert loaded.fingerprints == ["fp-a", "fp-b"]
     assert loaded.counts_by_severity.get("high", 0) == 1
     assert loaded.counts_by_severity.get("medium", 0) == 1
+
+
+def test_phase3_baseline_legacy_dotbpdoctor_path_still_loads(tmp_path: Path):
+    from core.baseline import _baseline_path, _project_slug
+
+    project = tmp_path / "clinic-app"
+    project.mkdir(parents=True, exist_ok=True)
+
+    saved = save_baseline_snapshot(
+        str(project),
+        [_finding("fp-a")],
+        profile="balanced",
+    )
+    slug = _project_slug(str(project))
+    legacy = project / ".bpdoctor" / "baselines" / slug / "balanced.json"
+    legacy.parent.mkdir(parents=True, exist_ok=True)
+    legacy.write_text(Path(saved.path).read_text(encoding="utf-8"), encoding="utf-8")
+
+    loaded = load_baseline_snapshot(str(project), profile="balanced")
+    assert loaded is not None
+    assert loaded.fingerprints == ["fp-a"]
+    assert _baseline_path(str(project), "balanced").exists()
 
 
 def test_phase3_baseline_compare_reports_new_resolved_unchanged(tmp_path: Path):

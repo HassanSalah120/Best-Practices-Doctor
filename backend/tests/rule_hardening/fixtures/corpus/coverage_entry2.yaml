@@ -1,0 +1,293 @@
+# Corpus: entry coverage for the last review-first rules without fixtures.
+- case_id: cov-listener-tp
+  rules: [listener-shouldqueue-missing-for-io-bound-handler]
+  label: TP
+  files:
+    app/Listeners/SendWelcomeEmail.php: |
+      <?php
+      class SendWelcomeEmail {
+        public function handle() {
+          Mail::to($user)->send($mail);
+        }
+      }
+  overlay:
+    listeners:
+      - {name: SendWelcomeEmail, file_path: app/Listeners/SendWelcomeEmail.php}
+    methods:
+      - {name: handle, class: SendWelcomeEmail, fqcn: App\Listeners\SendWelcomeEmail, file: app/Listeners/SendWelcomeEmail.php, calls: ['Mail::to($user)->send($mail)']}
+  expected: {listener-shouldqueue-missing-for-io-bound-handler: 1}
+  rationale: IO-bound listener without ShouldQueue.
+  scope: listener:SendWelcomeEmail
+- case_id: cov-listener-tn
+  rules: [listener-shouldqueue-missing-for-io-bound-handler]
+  label: TN
+  files:
+    app/Listeners/LogVisit.php: |
+      <?php
+      class LogVisit {
+        public function handle() {
+          Log::info('visit');
+        }
+      }
+  overlay:
+    listeners:
+      - {name: LogVisit, file_path: app/Listeners/LogVisit.php}
+    methods:
+      - {name: handle, class: LogVisit, fqcn: App\Listeners\LogVisit, file: app/Listeners/LogVisit.php, calls: ["Log::info('visit')"]}
+  expected: {listener-shouldqueue-missing-for-io-bound-handler: 0}
+  rationale: CPU-trivial listener needs no queue.
+  scope: listener:LogVisit
+- case_id: cov-notification-tp
+  rules: [notification-shouldqueue-missing]
+  label: TP
+  files:
+    app/Notifications/InvoicePaid.php: |
+      <?php
+      class InvoicePaid extends Notification {
+        public function toMail() {
+          return MailMessage::line('Paid');
+        }
+      }
+  overlay:
+    notifications:
+      - {name: InvoicePaid, file_path: app/Notifications/InvoicePaid.php, extends: Notification}
+    methods:
+      - {name: toMail, class: InvoicePaid, fqcn: App\Notifications\InvoicePaid, file: app/Notifications/InvoicePaid.php, calls: ["MailMessage::line('Paid')"]}
+  expected: {notification-shouldqueue-missing: 1}
+  rationale: Mail notification without ShouldQueue.
+  scope: notification:InvoicePaid
+- case_id: cov-notification-tn
+  rules: [notification-shouldqueue-missing]
+  label: TN
+  files:
+    app/Notifications/InvoicePaid.php: |
+      <?php
+      class InvoicePaid extends Notification implements ShouldQueue {
+        public function toMail() {
+          return MailMessage::line('Paid');
+        }
+      }
+  overlay:
+    notifications:
+      - {name: InvoicePaid, file_path: app/Notifications/InvoicePaid.php, extends: Notification, implements: [ShouldQueue]}
+    methods:
+      - {name: toMail, class: InvoicePaid, fqcn: App\Notifications\InvoicePaid, file: app/Notifications/InvoicePaid.php, calls: ["MailMessage::line('Paid')"]}
+  expected: {notification-shouldqueue-missing: 0}
+  rationale: Queued notification.
+  scope: notification:InvoicePaid
+- case_id: cov-projstruct-chaotic-tp
+  rules: [react-project-structure-consistency]
+  label: TP
+  files:
+    src/pages/auth/Login.tsx: |
+      export const Login = () => <div/>;
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  overlay:
+    files_list: [src/hooks/useAuth.ts, src/features/appointment/useAppointment.ts, src/pages/patients/services/patientService.ts, src/lib/dateUtil.ts, src/usePatients.ts, src/appointmentService.ts, src/shared/types/user.types.ts, src/pages/auth/Login.tsx]
+  expected: {react-project-structure-consistency: 1}
+  rationale: Mixed chaotic layout.
+  scope: project structure
+- case_id: cov-projstruct-clean-tn
+  rules: [react-project-structure-consistency]
+  label: TN
+  files:
+    src/pages/auth/Login.tsx: |
+      export const Login = () => <div/>;
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  overlay:
+    files_list: [src/hooks/auth/useAuth.ts, src/services/auth/authService.ts, src/pages/auth/Login.tsx]
+  expected: {react-project-structure-consistency: 0}
+  rationale: Consistent category layout.
+  scope: project structure
+- case_id: cov-inlinehook-tp
+  rules: [no-inline-hooks]
+  label: TP
+  files:
+    src/Card.tsx: |
+      import { useState } from 'react';
+      function useCardState(init) {
+        const [v, setV] = useState(init);
+        return [v, setV];
+      }
+      export const Card = () => {
+        const [v] = useCardState(0);
+        return <div>{v}</div>;
+      };
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {no-inline-hooks: 1}
+  rationale: Hook defined inside a component file.
+  scope: src/Card.tsx
+- case_id: cov-inlinehook-tn
+  rules: [no-inline-hooks]
+  label: TN
+  files:
+    src/hooks/useCardState.ts: |
+      import { useState } from 'react';
+      export function useCardState(init) {
+        const [v, setV] = useState(init);
+        return [v, setV];
+      }
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {no-inline-hooks: 0}
+  rationale: Proper hook file placement.
+  scope: src/hooks/useCardState.ts
+- case_id: cov-inlinesvc-tp
+  rules: [no-inline-services]
+  label: TP
+  files:
+    src/Card.tsx: |
+      export const Card = ({n}) => {
+        return <div>{fetchOrders(n)} ({saveOrder(n)})</div>;
+      };
+      function fetchOrders(n) {
+        return api.get('/o/' + n);
+      }
+      function saveOrder(n) {
+        return api.post('/o', n);
+      }
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {no-inline-services: 1}
+  rationale: Service helper inside a component file.
+  scope: src/Card.tsx
+- case_id: cov-inlinesvc-tn
+  rules: [no-inline-services]
+  label: TN
+  files:
+    src/services/price.ts: |
+      export function formatPrice(n) {
+        return '$' + n;
+      }
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {no-inline-services: 0}
+  rationale: Proper service file placement.
+  scope: src/services/price.ts
+- case_id: cov-inlinetype-tp
+  rules: [no-inline-types]
+  label: TP
+  files:
+    src/Card.tsx: |
+      export const Card = () => <div>hi</div>;
+      type Helper = { a: string };
+      type Mode = 'x' | 'y';
+      export const x: Helper = { a: 'b' };
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {no-inline-types: 1}
+  rationale: Non-props type inside a component file.
+  scope: src/Card.tsx
+- case_id: cov-inlinetype-tn
+  rules: [no-inline-types]
+  label: TN
+  files:
+    src/types/card.types.ts: |
+      export type Helper = { a: string };
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {no-inline-types: 0}
+  rationale: Proper type file placement.
+  scope: src/types/card.types.ts
+- case_id: cov-actionnaming-tp
+  rules: [action-class-naming-consistency]
+  label: TP
+  files:
+    app/Actions/CreateOrderAction.php: |
+      <?php
+      namespace App\Actions\Orders;
+      class CreateOrderAction {}
+    app/Actions/Orders/Cancel.php: |
+      <?php
+      namespace App\Actions\Orders;
+      class Cancel {}
+  overlay:
+    classes:
+      - {name: CreateOrderAction, fqcn: App\Actions\Orders\CreateOrderAction, file_path: app/Actions/CreateOrderAction.php}
+      - {name: Cancel, fqcn: App\Actions\Orders\Cancel, file_path: app/Actions/Orders/Cancel.php}
+  expected: {action-class-naming-consistency: 1}
+  rationale: Mixed Action-suffixed and bare names in one scope.
+  scope: App\Actions\Orders
+- case_id: cov-actionnaming-tn
+  rules: [action-class-naming-consistency]
+  label: TN
+  files:
+    app/Actions/CreateOrder.php: |
+      <?php
+      namespace App\Actions\Orders;
+      class CreateOrderAction {}
+  overlay:
+    classes:
+      - {name: CreateOrderAction, fqcn: App\Actions\Orders\CreateOrderAction, file_path: app/Actions/CreateOrder.php}
+  expected: {action-class-naming-consistency: 0}
+  rationale: Consistently suffixed scope.
+  scope: App\Actions\Orders
+- case_id: cov-composite-tp
+  family: tenancy
+  rules: [composite-index-on-tenant-models]
+  label: TP
+  files:
+    database/migrations/2024_01_01_add_tenant.php: |
+      <?php
+      Schema::table('invoices', function ($t) { $t->unsignedBigInteger('tenant_id'); });
+  overlay:
+    migration_changes:
+      - {file_path: database/migrations/2024_01_01_add_tenant.php, line_number: 3, table_name: invoices, operation: add_column, column_name: tenant_id}
+    context:
+      tenant_mode: tenant
+      capabilities: {multi_tenant: {enabled: true, confidence: 0.9, source: corpus}}
+  expected: {composite-index-on-tenant-models: 1}
+  rationale: Tenant column without a composite index.
+  scope: invoices tenant_id
+- case_id: cov-composite-tn
+  family: tenancy
+  rules: [composite-index-on-tenant-models]
+  label: TN
+  files:
+    database/migrations/2024_01_01_add_tenant.php: |
+      <?php
+      Schema::table('invoices', function ($t) { $t->unsignedBigInteger('tenant_id')->index(); });
+  overlay:
+    migration_changes:
+      - {file_path: database/migrations/2024_01_01_add_tenant.php, line_number: 3, table_name: invoices, operation: add_column, column_name: tenant_id}
+    migration_indexes:
+      - {file_path: database/migrations/2024_01_01_add_tenant.php, line_number: 3, table_name: invoices, columns: [tenant_id, created_at]}
+    context:
+      tenant_mode: tenant
+      capabilities: {multi_tenant: {enabled: true, confidence: 0.9, source: corpus}}
+  expected: {composite-index-on-tenant-models: 0}
+  rationale: Composite index covers the tenant column.
+  scope: invoices tenant_id
+- case_id: cov-headersbase-tp
+  family: security-headers-csp
+  rules: [security-headers-baseline-missing]
+  label: TP
+  files:
+    app/Http/Kernel.php: |
+      <?php
+      class Kernel {
+        protected $middleware = [];
+      }
+    app/Http/Middleware/Secure.php: |
+      <?php
+      return response('x')->header('X-Frame-Options', 'DENY')->header('X-Content-Type-Options', 'nosniff');
+    routes/web.php: |
+      <?php
+      Route::get('/home', [H::class, 'index']);
+  overlay:
+    files_list: [app/Http/Kernel.php, app/Http/Middleware/Secure.php, routes/web.php]
+    routes:
+      - {method: GET, uri: home, middleware: [], file_path: routes/web.php, line_number: 2}
+  expected: {security-headers-baseline-missing: 1}
+  rationale: Partial baseline (2 visible, rest missing).
+  scope: header baseline
+- case_id: cov-headersbase-tn
+  family: security-headers-csp
+  rules: [security-headers-baseline-missing]
+  label: TN
+  files:
+    app/Http/Kernel.php: |
+      <?php
+      class Kernel {
+        protected $middleware = [];
+      }
+  overlay:
+    files_list: [app/Http/Kernel.php]
+  expected: {security-headers-baseline-missing: 0}
+  rationale: No visible header ownership boundary — possibly infrastructure-managed.
+  scope: header baseline

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import logging
 
-from core.rule_engine import (
+from core.rule_registry import (
     ALL_RULES,
     DISCOVERED_RULES,
     LEGACY_RULE_ALIASES,
@@ -87,9 +87,9 @@ def test_malformed_rule_missing_id_is_skipped_with_warning(monkeypatch, caplog):
         def analyze(self, facts, metrics=None):
             return []
 
-    monkeypatch.setattr("core.rule_engine._import_discovery_modules", lambda: [])
+    monkeypatch.setattr("core.rule_registry._import_discovery_modules", lambda: [])
     monkeypatch.setattr(
-        "core.rule_engine._iter_rule_subclasses",
+        "core.rule_registry._iter_rule_subclasses",
         lambda base: [MissingIdRule, ValidRule],
     )
     caplog.set_level(logging.WARNING)

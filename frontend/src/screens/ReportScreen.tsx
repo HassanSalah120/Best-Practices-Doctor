@@ -1,5 +1,5 @@
 import { useState, useEffect, useMemo, useRef, useCallback } from "react";
-import type { ScanReport, Finding, FileSummary, ScanProjectContextOverrides, RuleV2, ScanScore } from "@/types/api";
+import type { ScanReport, Finding, FileSummary, ScanProjectContextOverrides, RuleV2, ScanScore, CategoryScore } from "@/types/api";
 import { Severity, type Severity as SeverityT } from "@/types/api";
 import { ApiClient, type RuleMetadataResponse } from "@/lib/api";
 import { copyTextToClipboard } from "@/lib/clipboard";
@@ -12,21 +12,9 @@ import { ReportPromptWorkbench } from "@/components/report/ReportPromptWorkbench
 import { ReportActionPlanColumn } from "@/components/report/ReportActionPlanColumn";
 import { ReportFindingDetailCard } from "@/components/report/ReportFindingDetailCard";
 import { ReportScoreBar } from "@/components/report/ReportScoreBar";
-import { ReportTrendChart } from "@/components/report/ReportTrendChart";
-import { ReportCategoryBreakdown } from "@/components/report/ReportCategoryBreakdown";
-import { ReportArchitecturePanel } from "@/components/report/ReportArchitecturePanel";
-import { AutoFixPanel } from "@/components/report/AutoFixPanel";
-import { RemediationRunsPanel } from "@/components/report/RemediationRunsPanel";
-import { IncrementalScanPanel } from "@/components/report/IncrementalScanPanel";
-import { PRGatePanel } from "@/components/report/PRGatePanel";
-import { SarifExportPanel } from "@/components/report/SarifExportPanel";
-import { BaselineComparePanel } from "@/components/report/BaselineComparePanel";
-import { SuppressionManager } from "@/components/report/SuppressionManager";
-import { ProjectIntelligenceMapPanel } from "@/components/report/ProjectIntelligenceMapPanel";
-import { RuntimeContractPanel } from "@/components/report/RuntimeContractPanel";
 import { AgentRulesPanel } from "@/components/report/AgentRulesPanel";
-import { AnalyzerDiagnosticsPanel } from "@/components/report/AnalyzerDiagnosticsPanel";
-import { AiAnalysisPanel } from "@/components/report/AiAnalysisPanel";
+import { ReportToolsWorkspace } from "@/components/report/ReportToolsWorkspace";
+import { ReportFixWorkspace } from "@/components/report/ReportFixWorkspace";
 import type { ActionPlanItem, PromptDraft, PromptDraftScope } from "@/components/report/reportTypes";
 
 interface ReportScreenProps {
@@ -116,14 +104,61 @@ function scoreTone(score: number): string {
     return "border-red-400/30 bg-red-400/10 text-red-100";
 }
 
-function ScoreDashboard({ score }: { score: ScanScore }) {
-    const categories: Array<{ key: keyof Omit<ScanScore, "overall">; label: string }> = [
-        { key: "security", label: "Security" },
-        { key: "performance", label: "Performance" },
-        { key: "architecture", label: "Architecture" },
-        { key: "quality", label: "Quality" },
-        { key: "accessibility", label: "Accessibility" },
-    ];
+const CATEGORY_LABELS: Record<string, string> = {
+    laravel: "Laravel",
+    react: "React",
+    security: "Security",
+    performance: "Performance",
+    architecture: "Architecture",
+    maintainability: "Maintainability",
+    complexity: "Complexity",
+    validation: "Validation",
+    srp: "Single Responsibility",
+    dry: "DRY",
+    quality: "Quality",
+    accessibility: "Accessibility",
+};
+
+function formatCategoryLabel(key: string): string {
+    if (CATEGORY_LABELS[key]) return CATEGORY_LABELS[key];
+    return key
+        .replace(/_/g, " ")
+        .replace(/\b\w/g, (c) => c.toUpperCase());
+}
+
+function ScoreDashboard({
+    score,
+    categoryBreakdown,
+}: {
+    score: ScanScore;
+    categoryBreakdown?: Record<string, CategoryScore>;
+}) {
+    const breakdownEntries = Object.entries(categoryBreakdown ?? {});
+    const hasBreakdown = breakdownEntries.length > 0;
+
+    const categories = hasBreakdown
+        ? breakdownEntries.map(([key, cat]) => {
+              const hasWeight = cat.has_weight !== false && cat.weight > 0;
+              const value = cat.score !== null && cat.score !== undefined ? Math.round(cat.score) : null;
+              const raw = Math.round(cat.raw_score ?? 100);
+              return {
+                  key,
+                  label: formatCategoryLabel(key),
+                  value,
+                  raw,
+                  hasWeight,
+                  findingCount: cat.finding_count ?? 0,
+                  weight: cat.weight,
+              };
+          })
+        : [
+              { key: "security", label: "Security", value: Number(score.security ?? 100), raw: Number(score.security ?? 100), hasWeight: true, findingCount: 0, weight: 1 },
+              { key: "performance", label: "Performance", value: Number(score.performance ?? 100), raw: Number(score.performance ?? 100), hasWeight: true, findingCount: 0, weight: 1 },
+              { key: "architecture", label: "Architecture", value: Number(score.architecture ?? 100), raw: Number(score.architecture ?? 100), hasWeight: true, findingCount: 0, weight: 1 },
+              { key: "quality", label: "Quality", value: Number(score.quality ?? 100), raw: Number(score.quality ?? 100), hasWeight: true, findingCount: 0, weight: 1 },
+              { key: "accessibility", label: "Accessibility", value: Number(score.accessibility ?? 100), raw: Number(score.accessibility ?? 100), hasWeight: true, findingCount: 0, weight: 1 },
+          ];
+
     return (
         <Card className="border-white/10 bg-white/[0.03]">
             <CardContent className="grid gap-4 p-4 lg:grid-cols-[13rem_1fr]">
@@ -141,16 +176,35 @@ function ScoreDashboard({ score }: { score: ScanScore }) {
                 </div>
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-5">
                     {categories.map((item) => {
-                        const value = Number(score[item.key] ?? 100);
+                        const displayVal = item.value !== null ? item.value : "N/A";
                         return (
-                            <div key={item.key} className={cn("rounded-xl border p-3", scoreTone(value))}>
+                            <div
+                                key={item.key}
+                                className={cn(
+                                    "rounded-xl border p-3",
+                                    item.value !== null ? scoreTone(item.value) : "border-white/10 bg-white/[0.02] text-white/50"
+                                )}
+                                title={
+                                    item.hasWeight
+                                        ? `${item.label}: ${item.value ?? item.raw}% (weight: ${item.weight})`
+                                        : `${item.label}: Not counted in scoring weights (raw score: ${item.raw}%)`
+                                }
+                            >
                                 <div className="flex items-center justify-between gap-2">
                                     <span className="text-xs font-semibold uppercase tracking-[0.16em] opacity-75">{item.label}</span>
-                                    <span className="text-xl font-bold">{value}</span>
+                                    <span className="text-xl font-bold">{displayVal}</span>
                                 </div>
                                 <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-white/10">
-                                    <div className="h-full rounded-full bg-current" style={{ width: `${Math.max(0, Math.min(100, value))}%` }} />
+                                    <div
+                                        className="h-full rounded-full bg-current"
+                                        style={{ width: `${Math.max(0, Math.min(100, item.value ?? item.raw))}%` }}
+                                    />
                                 </div>
+                                {item.findingCount > 0 && (
+                                    <div className="mt-1 text-[10px] opacity-60">
+                                        {item.findingCount} finding{item.findingCount === 1 ? "" : "s"}
+                                    </div>
+                                )}
                             </div>
                         );
                     })}
@@ -222,8 +276,10 @@ function createAgentRulesReadFirstBlock(): PromptBlock {
         type: "context",
         title: "Read First",
         content: [
-            "Read applicable `AGENTS.md` (including nested files), `RULES.md`, `SKILLS.md`, and `.bpdoctor/agent/RULES.md`.",
+            "Read repository-native instructions first (`AGENTS.md`, `CLAUDE.md`, or equivalent). Then read BPDoctor's task-specific guidance under `.bpdoctor/agent/INSTRUCTIONS.md`, `.bpdoctor/agent/PROJECT.md`, and `.bpdoctor/agent/RULES.md`. If `.bpdoctor/agent/RULE_CATALOG.md` is present, read it only when additional rule-specific detail is required. Its absence is expected and is not a blocker.",
             "Treat each finding as a hypothesis: verify it against the code, callers, routes, configuration, tests, and framework wiring before editing.",
+            "Scanner confidence is prioritization metadata, not proof. Never use confidence percentage alone as justification for changing code.",
+            "For route/security findings, never determine authentication/authorization from the individual route statement alone. Resolve the complete pipeline: route -> nested route groups -> middleware aliases -> inherited middleware -> controller middleware -> authorization/policies -> framework defaults. If the effective pipeline cannot be resolved with available project evidence, do not change security behavior based on assumption; disposition the finding as blocked and state what evidence is missing.",
             "For a false positive, leave code unchanged and record the file/line and architectural evidence.",
         ],
     };
@@ -233,11 +289,19 @@ function createOperatingProtocolBlock(): PromptBlock {
     return {
         type: "constraints",
         title: "Operating Protocol",
+        ordered: true,
         content: [
-            "Define the verifiable goal before editing.",
-            "Make the smallest scoped change that satisfies that goal.",
-            "Use `PROJECT_MAP.md` when present. Account for every fingerprint exactly once: fixed, false_positive, already_correct, or blocked.",
-            "Investigate shared root causes once, but retain a disposition for every affected finding. Verify narrowly first, then broaden only when risk requires it.",
+            "LOAD CONTEXT: Read repository-native instructions first (`AGENTS.md`, `CLAUDE.md`), then read `.bpdoctor/agent/INSTRUCTIONS.md`, `.bpdoctor/agent/PROJECT.md`, and `.bpdoctor/agent/RULES.md`. If `.bpdoctor/agent/RULE_CATALOG.md` is present, consult it only when needed (its absence is expected).",
+            "SCOPE: Bound changes strictly to the specified fingerprints and affected files. No unrelated cleanup or cosmetic edits.",
+            "INVESTIGATE: Trace callers, callee pipelines, middleware, configuration, tests, and framework conventions before forming hypotheses.",
+            "CLASSIFY: Pre-determine disposition: confirmed defect, already correct, false positive, or blocked (insufficient evidence).",
+            "PLAN (Gate before editing): For nontrivial work, articulate an internal plan before editing code: define the verifiable goal, quantify confirmed vs false-positive vs blocked counts, identify shared root causes, declare planned edits vs expected untouched files, and define targeted verification commands.",
+            "EXECUTE (Isolated workspace): Prefer an isolated worktree/sandbox when supported (e.g. `git worktree add ../bpdoctor-fix-<id> -b fix/bpdoctor-<id>`). Otherwise create a dedicated branch only after confirming the current working tree is clean. Never discard or overwrite pre-existing user changes. Make the smallest behavior-preserving patch.",
+            "VERIFY LOCALLY: Run targeted tests, static analysis/typecheck, and inspect the local patch.",
+            "VERIFY BROADLY: Run affected subsystem tests or broader test suite when changes touch cross-cutting boundaries.",
+            "FRESH REVIEW PASS: Audit the diff objectively in a fresh pass (or via an independent review agent): verify it solves the confirmed defect, check for regressions, verify security and data contracts, and confirm zero scope creep.",
+            "RECONCILE: Account for every fingerprint exactly once in the final disposition ledger: fixed, false_positive, already_correct, or blocked.",
+            "REPORT: Record evidence that confirmed each fix, exact diff summary, test results, false-positive evidence, and residual risks.",
         ],
     };
 }
@@ -288,15 +352,15 @@ function promptIntentFromFindings(findings: Finding[]): PromptIntent {
     return "fix";
 }
 
-type PromptLane = "Must Fix" | "Should Review" | "Advisory";
+type PromptVerificationLane = "High-Priority Verification" | "Standard Verification" | "Advisory Review";
 
-function promptLaneForFindings(findings: Finding[]): PromptLane {
+function promptLaneForFindings(findings: Finding[]): PromptVerificationLane {
     const actionable = findings.filter((finding) => finding.classification !== "advisory");
-    if (actionable.length === 0) return "Advisory";
+    if (actionable.length === 0) return "Advisory Review";
     if (actionable.some((finding) => finding.severity === Severity.CRITICAL || finding.severity === Severity.HIGH)) {
-        return "Must Fix";
+        return "High-Priority Verification";
     }
-    return "Should Review";
+    return "Standard Verification";
 }
 
 function highestSeverityForFindings(findings: Finding[]): SeverityT {
@@ -365,6 +429,9 @@ function createStandardPromptConstraints(extra: string[] = []): PromptBlock {
             "If a finding is a false positive, leave code unchanged and document file/line evidence.",
             "Do not weaken, delete, or bypass tests, types, lint rules, authorization, validation, or security controls to make a finding disappear.",
             "Do not introduce a new abstraction or dependency unless the verified fix requires it and the project has no suitable existing pattern.",
+            "Execute changes in an isolated worktree or sandbox when supported (e.g. `git worktree add ...`); if using a branch, confirm the working tree is clean first. Never discard or overwrite pre-existing user changes.",
+            "Perform a fresh review pass of the diff against the original findings before finalizing (or delegate to an independent reviewer): verify no regressions, contract breaks, or scope creep.",
+            "Do not parallelize agents across overlapping files or shared state; only parallelize disjoint file scopes.",
             ...extra,
         ],
     };
@@ -376,7 +443,10 @@ function createStandardPromptOutput(extra: string[] = []): PromptBlock {
         ordered: true,
         content: [
             "Summary of verified changes and unchanged false positives",
-            "Changed files with a concise patch rationale per file",
+            "Internal pre-edit investigation & classification plan (quantified breakdown, files planned to edit vs expected untouched)",
+            "For each fixed finding, state what evidence confirmed the original finding before describing the patch",
+            "Changed files with a concise patch rationale per file and workspace isolation confirmation",
+            "Fresh review pass summary (or independent review audit) verifying defect resolution, absence of regressions, and zero scope creep",
             "Complete finding disposition ledger mapping every fingerprint to fixed, false positive, already correct, or blocked",
             "For every non-fixed finding, exact file/line evidence and the reason no code changed",
             "Tests added or updated, commands run, and their results",
@@ -967,6 +1037,26 @@ export const ReportScreen: React.FC<ReportScreenProps> = ({
         const fs = filteredReportFindings ?? [];
         if (fs.length === 0) return [];
 
+        // When backend provided authoritative action_plan, filter it without changing business priority.
+        if (report?.action_plan && report.action_plan.length > 0) {
+            const activeFingerprints = new Set(fs.map((f) => f.fingerprint));
+            return report.action_plan
+                .filter((item) => item.finding_fingerprints.some((fp) => activeFingerprints.has(fp)))
+                .map((item) => ({
+                    id: item.id,
+                    rule_id: item.rule_id,
+                    category: item.category,
+                    title: item.title,
+                    suggested_fix: item.suggested_fix ?? "",
+                    priority: item.priority,
+                    max_severity: item.max_severity,
+                    classification: item.classification ?? "risk",
+                    finding_fingerprints: item.finding_fingerprints,
+                    files: item.files,
+                }))
+                .sort((a, b) => (classificationRank[b.classification ?? "risk"] ?? 0) - (classificationRank[a.classification ?? "risk"] ?? 0) || b.priority - a.priority || (severityRank[b.max_severity] ?? 0) - (severityRank[a.max_severity] ?? 0) || b.finding_fingerprints.length - a.finding_fingerprints.length || a.rule_id.localeCompare(b.rule_id));
+        }
+
         const sevFallback: Record<string, number> = {
             [Severity.CRITICAL]: 10,
             [Severity.HIGH]: 5,
@@ -1021,7 +1111,7 @@ export const ReportScreen: React.FC<ReportScreenProps> = ({
                 };
             })
             .sort((a, b) => (classificationRank[b.classification ?? "risk"] ?? 0) - (classificationRank[a.classification ?? "risk"] ?? 0) || b.priority - a.priority || (severityRank[b.max_severity] ?? 0) - (severityRank[a.max_severity] ?? 0) || b.finding_fingerprints.length - a.finding_fingerprints.length || a.rule_id.localeCompare(b.rule_id));
-    }, [filteredReportFindings, report?.category_breakdown, severityRank, classificationRank, classificationWeight]);
+    }, [filteredReportFindings, report?.action_plan, report?.category_breakdown, severityRank, classificationRank, classificationWeight]);
 
     // Show a filter-aware action plan computed from the filtered finding set.
     const actionPlan: ActionPlanItem[] = actionPlanView.length > 0 ? actionPlanView : actionPlanFallback;
@@ -1408,21 +1498,74 @@ export const ReportScreen: React.FC<ReportScreenProps> = ({
             .filter(Boolean);
     };
 
-    const buildFindingPromptRecord = (finding: Finding, index: number): string => {
+    const GENERIC_SIGNAL_PREFIXES = [
+        "framework=",
+        "architecture_style=",
+        "project_type=",
+        "context_signal=",
+        "backend_framework=",
+        "backend_architecture_profile=",
+        "profile=",
+    ];
+
+    const filterDiscriminatingSignals = (signals?: string[]): string[] => {
+        if (!signals || signals.length === 0) return [];
+        return signals.filter((signal) => {
+            const normalized = signal.trim().toLowerCase();
+            return !GENERIC_SIGNAL_PREFIXES.some((prefix) => normalized.startsWith(prefix));
+        });
+    };
+
+    interface FindingPromptRecordOptions {
+        compact?: boolean;
+        baseGuidance?: {
+            why_it_matters?: string;
+            suggested_fix?: string;
+        };
+    }
+
+    const buildFindingPromptRecord = (
+        finding: Finding,
+        index: number,
+        options?: FindingPromptRecordOptions,
+    ): string => {
         const metadata = finding.metadata ?? {};
         const traceSummaries = promptTraceSummaries(metadata.evidence_traces);
         const confidence = typeof finding.confidence === "number"
             ? `${Math.round(finding.confidence * 100)}%`
             : "not supplied";
         const classification = finding.classification ?? "risk";
+        const discriminatingSignals = filterDiscriminatingSignals(finding.evidence_signals);
+
+        if (options?.compact) {
+            const lines = [
+                `#### ${index + 1}. ${displayPath(finding.file)}:${promptFindingLocation(finding)} (${finding.fingerprint || finding.id || "unidentified"})`,
+                `- ${finding.severity} ${classification}; confidence ${confidence}.`,
+                finding.context ? `- Symbol/context: ${promptEvidence(finding.context, 180)}` : "",
+                finding.description ? `- Evidence: ${promptEvidence(finding.description)}` : "",
+                (finding.suggested_fix && options.baseGuidance?.suggested_fix && finding.suggested_fix !== options.baseGuidance.suggested_fix)
+                    ? `- Finding-specific remediation if confirmed: ${promptEvidence(finding.suggested_fix, 360)}`
+                    : "",
+                (finding.why_it_matters && options.baseGuidance?.why_it_matters && finding.why_it_matters !== options.baseGuidance.why_it_matters)
+                    ? `- Finding-specific impact if confirmed: ${promptEvidence(finding.why_it_matters, 300)}`
+                    : "",
+                discriminatingSignals.length ? `- Signals: ${discriminatingSignals.map((signal) => promptEvidence(signal, 120)).join(" | ")}` : "",
+                finding.related_files?.length ? `- Related files: ${finding.related_files.map(displayPath).join(", ")}` : "",
+                finding.related_methods?.length ? `- Related methods: ${finding.related_methods.map(promptText).join(", ")}` : "",
+                traceSummaries.length ? `- Trace: ${traceSummaries.join(" | ")}` : "",
+                "- Required disposition: `fixed`, `false_positive`, `already_correct`, or `blocked` — include verification evidence.",
+            ].filter(Boolean);
+            return lines.join("\n");
+        }
+
         const lines = [
             `#### ${index + 1}. ${finding.rule_id} — ${displayPath(finding.file)}:${promptFindingLocation(finding)} (${finding.fingerprint || finding.id || "unidentified"})`,
             `- ${finding.severity} ${classification}; confidence ${confidence}. ${promptEvidence(finding.title, 220)}`,
             finding.description ? `- Evidence: ${promptEvidence(finding.description)}` : "",
             finding.context ? `- Symbol/context: ${promptEvidence(finding.context, 180)}` : "",
-            finding.why_it_matters ? `- Risk: ${promptEvidence(finding.why_it_matters, 300)}` : "",
-            finding.suggested_fix ? `- Fix: ${promptEvidence(finding.suggested_fix, 360)}` : "",
-            finding.evidence_signals?.length ? `- Signals: ${finding.evidence_signals.map((signal) => promptEvidence(signal, 120)).join(" | ")}` : "",
+            finding.why_it_matters ? `- Potential impact if confirmed: ${promptEvidence(finding.why_it_matters, 300)}` : "",
+            finding.suggested_fix ? `- Candidate remediation if confirmed: ${promptEvidence(finding.suggested_fix, 360)}` : "",
+            discriminatingSignals.length ? `- Signals: ${discriminatingSignals.map((signal) => promptEvidence(signal, 120)).join(" | ")}` : "",
             finding.related_files?.length ? `- Related files: ${finding.related_files.map(displayPath).join(", ")}` : "",
             finding.related_methods?.length ? `- Related methods: ${finding.related_methods.map(promptText).join(", ")}` : "",
             metadata.false_positive_guidance ? `- False-positive check: ${promptEvidence(metadata.false_positive_guidance, 260)}` : "",
@@ -1527,7 +1670,7 @@ export const ReportScreen: React.FC<ReportScreenProps> = ({
         const relFile = displayPath(selectedFilePath);
         const allFileFindings = dedupePromptFindings(fileFindings ?? []);
         const sampleFinding = allFileFindings[0];
-        const findings = allFileFindings.map(buildFindingPromptRecord);
+        const findings = allFileFindings.map((finding, idx) => buildFindingPromptRecord(finding, idx));
 
         return buildPrompt([
             createPromptContext({
@@ -1581,13 +1724,13 @@ export const ReportScreen: React.FC<ReportScreenProps> = ({
                 content: [
                     promptIntentInstruction[promptIntentFromFinding(finding)],
                     `${finding.severity}: ${finding.title}`,
-                    finding.suggested_fix ? `Expected fix: ${compact(finding.suggested_fix, 220)}` : "",
+                    finding.suggested_fix ? `Candidate remediation if confirmed: ${compact(finding.suggested_fix, 220)}` : "",
                 ],
             },
             {
                 type: "findings",
                 title: "Complete Finding Evidence",
-                content: completeGroup.map(buildFindingPromptRecord).join("\n\n"),
+                content: completeGroup.map((item, idx) => buildFindingPromptRecord(item, idx)).join("\n\n"),
             },
             createStandardPromptConstraints(["Consider edge cases in the fix.", "Use code comments only for non-obvious logic."]),
             { type: "verification", content: ["Add or update a focused test for behavior changes.", "Run the relevant existing tests."] },
@@ -1609,10 +1752,18 @@ export const ReportScreen: React.FC<ReportScreenProps> = ({
             (byFile[finding.file] ??= []).push(finding);
         });
 
+        const baseGuidance = {
+            why_it_matters: sample.why_it_matters,
+            suggested_fix: sample.suggested_fix,
+        };
+
         const completeEvidence = findings
             .slice()
             .sort((left, right) => left.file.localeCompare(right.file) || (left.line_start ?? 0) - (right.line_start ?? 0))
-            .map(buildFindingPromptRecord);
+            .map((finding, idx) => buildFindingPromptRecord(finding, idx, {
+                compact: findings.length > 1,
+                baseGuidance,
+            }));
 
         return buildPrompt([
             createPromptContext({
@@ -1627,9 +1778,11 @@ export const ReportScreen: React.FC<ReportScreenProps> = ({
                 content: [
                     promptIntentInstruction[promptIntentFromFinding(sample)],
                     `Pattern: ${sample.title}`,
-                    sample.suggested_fix ? `Expected fix: ${compact(sample.suggested_fix, 240)}` : "",
+                    sample.why_it_matters ? `Potential impact if confirmed: ${promptEvidence(sample.why_it_matters, 300)}` : "",
+                    sample.suggested_fix ? `Candidate remediation if confirmed: ${compact(sample.suggested_fix, 240)}` : "",
+                    sample.metadata?.false_positive_guidance ? `False-positive check: ${promptEvidence(sample.metadata.false_positive_guidance, 260)}` : "",
                     promptPriorityInstruction[promptPriorityFromFinding(sample)],
-                ],
+                ].filter(Boolean),
             },
             {
                 type: "findings",
@@ -1688,10 +1841,10 @@ export const ReportScreen: React.FC<ReportScreenProps> = ({
                 })[0];
         }
 
-        const laneRank: Record<PromptLane, number> = {
-            "Must Fix": 0,
-            "Should Review": 1,
-            Advisory: 2,
+        const laneRank: Record<PromptVerificationLane, number> = {
+            "High-Priority Verification": 0,
+            "Standard Verification": 1,
+            "Advisory Review": 2,
         };
         const sortedRuleEntries = Object.entries(byRule).sort(([, a], [, b]) => {
             const laneDelta = laneRank[promptLaneForFindings(a.findings)] - laneRank[promptLaneForFindings(b.findings)];
@@ -1707,9 +1860,9 @@ export const ReportScreen: React.FC<ReportScreenProps> = ({
         const actionableCount = allFindings.length - advisoryCount;
 
         const workLanes: string[] = [
-            "Handle Must Fix first, then Should Review. Advisory items are maturity/refactor guidance and should not expand the change unless the evidence proves a real defect.",
+            "Handle High-Priority Verification first, then Standard Verification. Advisory Review items are maturity/refactor guidance and should not expand the change unless the evidence proves a real defect.",
         ];
-        (["Must Fix", "Should Review", "Advisory"] as const).forEach((lane) => {
+        (["High-Priority Verification", "Standard Verification", "Advisory Review"] as const).forEach((lane) => {
             const entries = sortedRuleEntries.filter(([, data]) => promptLaneForFindings(data.findings) === lane);
             if (entries.length === 0) return;
             const laneLines = [`### ${lane}`];
@@ -1718,7 +1871,7 @@ export const ReportScreen: React.FC<ReportScreenProps> = ({
                 const aggregateSeverity = highestSeverityForFindings(data.findings);
                 laneLines.push(
                     `- [${aggregateSeverity}] ${ruleId}: ${data.findings.length} finding(s), ${fileCount} file(s)\n  Pattern: ${data.sample.title}${
-                        data.sample.suggested_fix ? `\n  Expected fix: ${promptText(data.sample.suggested_fix)}` : ""
+                        data.sample.suggested_fix ? `\n  Candidate remediation if confirmed: ${promptText(data.sample.suggested_fix)}` : ""
                     }`,
                 );
             });
@@ -1748,10 +1901,16 @@ export const ReportScreen: React.FC<ReportScreenProps> = ({
         sortedRuleEntries.forEach(([ruleId, data], index) => {
             const ruleFiles: Record<string, Finding[]> = {};
             for (const finding of data.findings) (ruleFiles[finding.file] ??= []).push(finding);
+            const baseGuidance = {
+                why_it_matters: data.sample.why_it_matters,
+                suggested_fix: data.sample.suggested_fix,
+            };
             const ruleLines = [
                 `### ${index + 1}. ${ruleId} [${highestSeverityForFindings(data.findings)}, ${promptLaneForFindings(data.findings)}]`,
                 `Pattern: ${data.sample.title}`,
-                data.sample.suggested_fix ? `Fix guidance: ${promptText(data.sample.suggested_fix)}` : "",
+                data.sample.why_it_matters ? `Potential impact if confirmed: ${promptEvidence(data.sample.why_it_matters, 300)}` : "",
+                data.sample.suggested_fix ? `Candidate remediation if confirmed: ${promptText(data.sample.suggested_fix)}` : "",
+                data.sample.metadata?.false_positive_guidance ? `False-positive check: ${promptEvidence(data.sample.metadata.false_positive_guidance, 260)}` : "",
             ].filter(Boolean);
             Object.keys(ruleFiles)
                 .sort((a, b) => a.localeCompare(b))
@@ -1759,7 +1918,10 @@ export const ReportScreen: React.FC<ReportScreenProps> = ({
                     const matches = ruleFiles[file].sort((a, b) => (a.line_start ?? 0) - (b.line_start ?? 0));
                     ruleLines.push(`**File: ${displayPath(file)}**`);
                     matches.forEach((finding) => {
-                        ruleLines.push(buildFindingPromptRecord(finding, findingNumber));
+                        ruleLines.push(buildFindingPromptRecord(finding, findingNumber, {
+                            compact: true,
+                            baseGuidance,
+                        }));
                         findingNumber += 1;
                     });
                 });
@@ -1973,14 +2135,16 @@ export const ReportScreen: React.FC<ReportScreenProps> = ({
     const bulkAcknowledgeSelectedChecks = async () => {
         if (!report || selectedChecks.size === 0 || bulkBusy) return;
         setBulkBusy(true);
+        setActionError(null);
         try {
             const targets = report.findings.filter((f) => selectedChecks.has(f.rule_id));
             const unique = new Map<string, Finding>();
             for (const finding of targets) {
                 if (!unique.has(finding.fingerprint)) unique.set(finding.fingerprint, finding);
             }
-            await Promise.allSettled(
-                Array.from(unique.values()).map((finding) =>
+            const uniqueList = Array.from(unique.values());
+            const results = await Promise.allSettled(
+                uniqueList.map((finding) =>
                     ApiClient.addSuppression(jobId, {
                         fingerprint: finding.fingerprint,
                         reason: "Suppressed from selected checks",
@@ -1990,11 +2154,25 @@ export const ReportScreen: React.FC<ReportScreenProps> = ({
                     }),
                 ),
             );
-            setAcknowledgedFingerprints((prev) => {
-                const next = new Set(prev);
-                for (const fingerprint of unique.keys()) next.add(fingerprint);
-                return next;
+            const succeeded = new Set<string>();
+            let failedCount = 0;
+            results.forEach((res, idx) => {
+                if (res.status === "fulfilled") {
+                    succeeded.add(uniqueList[idx].fingerprint);
+                } else {
+                    failedCount++;
+                }
             });
+            if (succeeded.size > 0) {
+                setAcknowledgedFingerprints((prev) => {
+                    const next = new Set(prev);
+                    for (const fp of succeeded) next.add(fp);
+                    return next;
+                });
+            }
+            if (failedCount > 0) {
+                setActionError(`Failed to suppress ${failedCount} finding(s).`);
+            }
             setSelectedChecks(new Set());
         } finally {
             setBulkBusy(false);
@@ -2026,6 +2204,7 @@ export const ReportScreen: React.FC<ReportScreenProps> = ({
     const bulkAcknowledgeSelectedFindings = async () => {
         if (selectedFindingFingerprints.size === 0 || bulkBusy) return;
         setBulkBusy(true);
+        setActionError(null);
         try {
             const byFingerprint = new Map<string, Finding>();
             for (const finding of report.findings) {
@@ -2033,8 +2212,9 @@ export const ReportScreen: React.FC<ReportScreenProps> = ({
                     byFingerprint.set(finding.fingerprint, finding);
                 }
             }
-            await Promise.allSettled(
-                Array.from(byFingerprint.values()).map((finding) =>
+            const findingList = Array.from(byFingerprint.values());
+            const results = await Promise.allSettled(
+                findingList.map((finding) =>
                     ApiClient.addSuppression(jobId, {
                         fingerprint: finding.fingerprint,
                         reason: "Suppressed from selected findings",
@@ -2044,11 +2224,25 @@ export const ReportScreen: React.FC<ReportScreenProps> = ({
                     }),
                 ),
             );
-            setAcknowledgedFingerprints((prev) => {
-                const next = new Set(prev);
-                for (const fingerprint of byFingerprint.keys()) next.add(fingerprint);
-                return next;
+            const succeeded = new Set<string>();
+            let failedCount = 0;
+            results.forEach((res, idx) => {
+                if (res.status === "fulfilled") {
+                    succeeded.add(findingList[idx].fingerprint);
+                } else {
+                    failedCount++;
+                }
             });
+            if (succeeded.size > 0) {
+                setAcknowledgedFingerprints((prev) => {
+                    const next = new Set(prev);
+                    for (const fp of succeeded) next.add(fp);
+                    return next;
+                });
+            }
+            if (failedCount > 0) {
+                setActionError(`Failed to suppress ${failedCount} finding(s).`);
+            }
             setSelectedFindingFingerprints(new Set());
         } finally {
             setBulkBusy(false);
@@ -2246,7 +2440,7 @@ export const ReportScreen: React.FC<ReportScreenProps> = ({
                 </div>
             </div>
 
-            <ScoreDashboard score={reportScore} />
+            <ScoreDashboard score={reportScore} categoryBreakdown={report.category_breakdown} />
 
             {/* Action Buttons Row */}
             <div className="flex flex-wrap items-center justify-between gap-4">
@@ -3227,62 +3421,17 @@ export const ReportScreen: React.FC<ReportScreenProps> = ({
                 </>
             ) : null}
 
-            {activeTab === "tools" ? (
-                <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-                    <div className="lg:col-span-12">
-                        <ProjectIntelligenceMapPanel jobId={jobId} />
-                    </div>
-                </div>
-            ) : null}
-
             {activeTab === "fix" ? (
-                <div className="space-y-6">
-                    <RemediationRunsPanel
-                        jobId={jobId}
-                        selectedFingerprints={Array.from(selectedFindingFingerprints)}
-                    />
-                    <div className="grid grid-cols-1 xl:grid-cols-[minmax(0,1.25fr)_minmax(22rem,0.75fr)] gap-6">
-                        <AutoFixPanel
-                            jobId={jobId}
-                            projectPath={report?.project_path ?? ""}
-                            selectedFile={selectedFilePath}
-                        />
-                        <Card className="border-white/10 bg-white/[0.035]">
-                            <CardHeader>
-                                <CardTitle className="flex items-center gap-2">
-                                    <Sparkles className="w-4 h-4 text-muted-foreground" />
-                                    Briefs for manual fixes
-                                </CardTitle>
-                                <CardDescription>
-                                    Auto-Fix only writes safe fixes. Use briefs for risky/refactor work that needs judgment.
-                                </CardDescription>
-                            </CardHeader>
-                            <CardContent className="space-y-3">
-                                <Button
-                                    variant="premium"
-                                    className="w-full justify-start"
-                                    onClick={openProjectPrompt}
-                                    disabled={actionPlan.length === 0}
-                                >
-                                    <Sparkles className="mr-2 h-4 w-4" />
-                                    Create project brief
-                                </Button>
-                                <Button
-                                    variant="outline"
-                                    className="w-full justify-start border-white/10 bg-white/5"
-                                    onClick={openFilePrompt}
-                                    disabled={!selectedFilePath || groupedFindings.length === 0}
-                                >
-                                    <FileText className="mr-2 h-4 w-4" />
-                                    Create selected-file brief
-                                </Button>
-                                <div className="rounded-xl border border-white/10 bg-slate-950/45 p-3 text-sm text-white/60">
-                                    Select a file or finding from Triage/Files to scope Auto-Fix and briefs.
-                                </div>
-                            </CardContent>
-                        </Card>
-                    </div>
-                </div>
+                <ReportFixWorkspace
+                    jobId={jobId}
+                    report={report}
+                    selectedFindingFingerprints={selectedFindingFingerprints}
+                    selectedFilePath={selectedFilePath}
+                    actionPlanLength={actionPlan.length}
+                    groupedFindingsLength={groupedFindings.length}
+                    openProjectPrompt={openProjectPrompt}
+                    openFilePrompt={openFilePrompt}
+                />
             ) : null}
 
             {activeTab === "files" ? (
@@ -3607,33 +3756,11 @@ export const ReportScreen: React.FC<ReportScreenProps> = ({
             ) : null}
 
             {activeTab === "tools" ? (
-                <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-                    <div className="lg:col-span-2">
-                        <AiAnalysisPanel jobId={jobId} />
-                    </div>
-                    <div className="lg:col-span-2">
-                        <AnalyzerDiagnosticsPanel
-                            analysisDebug={report.analysis_debug}
-                            durationMs={report.duration_ms}
-                        />
-                    </div>
-                    <div className="lg:col-span-2 grid grid-cols-1 xl:grid-cols-[minmax(0,1.1fr)_minmax(22rem,0.9fr)] gap-6">
-                        <ReportArchitecturePanel projectContext={projectContextDebug} />
-                        <div className="space-y-6">
-                            <ReportTrendChart jobId={jobId} />
-                            <ReportCategoryBreakdown findings={report.findings} />
-                        </div>
-                    </div>
-                    <IncrementalScanPanel
-                        jobId={jobId}
-                        projectPath={report?.project_path ?? ""}
-                    />
-                    <RuntimeContractPanel jobId={jobId} summary={report.runtime_contracts ?? null} />
-                    <PRGatePanel jobId={jobId} />
-                    <SarifExportPanel jobId={jobId} />
-                    <BaselineComparePanel jobId={jobId} />
-                    <SuppressionManager jobId={jobId} />
-                </div>
+                <ReportToolsWorkspace
+                    jobId={jobId}
+                    report={report}
+                    projectContextDebug={projectContextDebug}
+                />
             ) : null}
 
             <AgentRulesPanel

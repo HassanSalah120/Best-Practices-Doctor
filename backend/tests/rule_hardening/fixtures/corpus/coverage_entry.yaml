@@ -1,0 +1,716 @@
+# Corpus: entry coverage (TP+TN) for rules with no prior test reference or corpus.
+- case_id: cov-bulk-tp
+  rules: [bulk-insert-missing]
+  label: TP
+  files:
+    app/Services/ImportService.php: |
+      <?php
+      foreach ($items as $item) { DB::insert('insert into items values (?)', $item); }
+  expected: {bulk-insert-missing: 1}
+  rationale: Row-by-row insert in a loop.
+  scope: ImportService loop
+- case_id: cov-bulk-tn
+  rules: [bulk-insert-missing]
+  label: TN
+  files:
+    app/Services/ImportService.php: |
+      <?php
+      DB::table('items')->insert($items);
+  expected: {bulk-insert-missing: 0}
+  rationale: Bulk insert idiom.
+  scope: ImportService
+- case_id: cov-configloop-tp
+  rules: [config-in-loop]
+  label: TP
+  files:
+    app/S.php: |
+      <?php
+      foreach ($rows as $r) { $x = config('app.y'); }
+  overlay:
+    config_usages:
+      - {file_path: app/S.php, line_number: 2, method_name: go, in_loop: true, snippet: "config('app.y')"}
+      - {file_path: app/S.php, line_number: 2, method_name: go, in_loop: true, snippet: "config('app.y')"}
+  expected: {config-in-loop: 1}
+  rationale: Repeated config() calls in a loop.
+  scope: app/S.php go
+- case_id: cov-configloop-tn
+  rules: [config-in-loop]
+  label: TN
+  files:
+    app/S.php: |
+      <?php
+      $y = config('app.y');
+  overlay:
+    config_usages:
+      - {file_path: app/S.php, line_number: 2, method_name: go, in_loop: false, snippet: "config('app.y')"}
+  expected: {config-in-loop: 0}
+  rationale: Single hoisted config read.
+  scope: app/S.php go
+- case_id: cov-ctrlinherit-tp
+  rules: [controller-inheritance-inconsistency]
+  label: TP
+  files:
+    app/Http/Controllers/Stub.php: |
+      <?php
+      class Stub extends Controller {}
+  overlay:
+    controllers:
+      - {name: A1, file_path: app/Http/Controllers/A1.php}
+      - {name: A2, file_path: app/Http/Controllers/A2.php}
+      - {name: A3, file_path: app/Http/Controllers/A3.php}
+      - {name: B1, file_path: app/Http/Controllers/B1.php}
+      - {name: B2, file_path: app/Http/Controllers/B2.php}
+  expected: {controller-inheritance-inconsistency: 0}
+  rationale: Controller entries without extends data stay silent; documents the extends-fact requirement.
+  scope: controllers
+- case_id: cov-ctrlinherit-tn
+  rules: [controller-inheritance-inconsistency]
+  label: TN
+  files:
+    app/Http/Controllers/Stub.php: |
+      <?php
+      class Stub extends Controller {}
+  overlay:
+    controllers:
+      - {name: A1, file_path: app/Http/Controllers/A1.php}
+      - {name: A2, file_path: app/Http/Controllers/A2.php}
+  expected: {controller-inheritance-inconsistency: 0}
+  rationale: Too few controllers to judge consistency.
+  scope: controllers
+- case_id: cov-focuslost-tp
+  rules: [focus-lost-on-route-change]
+  label: TP
+  files:
+    src/Router.tsx: |
+      import { router } from './router';
+      router.on('navigate', () => { track(); });
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {focus-lost-on-route-change: 1}
+  rationale: Route lifecycle without focus restoration.
+  scope: src/Router.tsx
+- case_id: cov-focuslost-tn
+  rules: [focus-lost-on-route-change]
+  label: TN
+  files:
+    src/Router.tsx: |
+      import { router } from './router';
+      router.on('navigate', () => { document.querySelector('main').focus(); });
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {focus-lost-on-route-change: 0}
+  rationale: Focus restored on navigation.
+  scope: src/Router.tsx
+- case_id: cov-inputdebounce-tp
+  rules: [input-debounce-missing]
+  label: TP
+  files:
+    src/Search.tsx: |
+      export const Search = () => <input onChange={(e) => fetch('/s?q=' + e.target.value)} />;
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {input-debounce-missing: 1}
+  rationale: Network request per keystroke.
+  scope: Search input
+- case_id: cov-inputdebounce-tn
+  rules: [input-debounce-missing]
+  label: TN
+  files:
+    src/Search.tsx: |
+      export const Search = () => <input onChange={debounce((e) => fetch('/s?q=' + e.target.value), 300)} />;
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {input-debounce-missing: 0}
+  rationale: Debounced handler.
+  scope: Search input
+- case_id: cov-domainevent-tp
+  rules: [missing-domain-event]
+  label: TP
+  files:
+    app/Models/Order.php: |
+      <?php
+      class Order extends Model {
+        public function publish() {
+          $this->status = 'shipped';
+          $this->save();
+        }
+      }
+  overlay:
+    models:
+      - {name: Order, file_path: app/Models/Order.php}
+    events:
+      - {name: A, file_path: app/Events/A.php}
+      - {name: B, file_path: app/Events/B.php}
+      - {name: C, file_path: app/Events/C.php}
+  expected: {missing-domain-event: 1}
+  rationale: Model transition without a domain event in an event-using project.
+  scope: Order::ship
+- case_id: cov-domainevent-tn
+  rules: [missing-domain-event]
+  label: TN
+  files:
+    app/Models/Order.php: |
+      <?php
+      class Order extends Model {
+        public function publish() {
+          $this->status = 'shipped';
+          $this->save();
+        }
+      }
+  overlay:
+    models:
+      - {name: Order, file_path: app/Models/Order.php}
+  expected: {missing-domain-event: 0}
+  rationale: No domain-event usage in project (below threshold).
+  scope: Order::ship
+- case_id: cov-listvirt-tp
+  rules: [missing-list-virtualization]
+  label: TP
+  files:
+    src/Big.tsx: |
+      export const Big = ({all}) => {
+        const items = all.slice(0, 150);
+        return (
+          <div className='overflow-y-auto max-h-96'>
+            <ul>{items.map(i => <li key={i.id}>{i.n}</li>)}</ul>
+          </div>
+        );
+      };
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {missing-list-virtualization: 1}
+  rationale: Explicit 150-item bound in a scrollable list.
+  scope: Big list
+- case_id: cov-listvirt-tn
+  rules: [missing-list-virtualization]
+  label: TN
+  files:
+    src/Big.tsx: |
+      import { useVirtualizer } from '@tanstack/react-virtual';
+      export const Big = ({all}) => {
+        const items = all.slice(0, 150);
+        return (
+          <div className='overflow-y-auto max-h-96'>
+            <ul>{items.map(i => <li key={i.id}>{i.n}</li>)}</ul>
+          </div>
+        );
+      };
+    package.json: '{"dependencies":{"react":"19.0.0","@tanstack/react-virtual":"3.0.0"}}'
+  expected: {missing-list-virtualization: 0}
+  rationale: Virtualizer present.
+  scope: Big list
+- case_id: cov-modelfactory-tp
+  rules: [missing-model-factory]
+  label: TP
+  files:
+    app/Models/U.php: |
+      <?php
+      use Illuminate\Database\Eloquent\Factories\HasFactory;
+      class U extends Model {
+          use HasFactory;
+      }
+  overlay:
+    models:
+      - {name: U, file_path: app/Models/U.php, traits: [HasFactory]}
+    files_list: [app/Models/U.php]
+  expected: {missing-model-factory: 1}
+  rationale: Model with HasFactory trait without a factory file.
+  scope: app/Models/U.php
+- case_id: cov-modelfactory-tn
+  rules: [missing-model-factory]
+  label: TN
+  files:
+    app/Models/U.php: |
+      <?php
+      class U extends Model {}
+    database/factories/UFactory.php: |
+      <?php
+      class UFactory extends Factory {}
+  overlay:
+    models:
+      - {name: U, file_path: app/Models/U.php}
+    files_list: [app/Models/U.php, database/factories/UFactory.php]
+  expected: {missing-model-factory: 0}
+  rationale: Factory file present.
+  scope: app/Models/U.php
+- case_id: cov-nullguard-tp
+  rules: [missing-null-guard-after-relation-load]
+  label: TP
+  files:
+    app/C.php: |
+      <?php
+      $u = User::find(1);
+      $u->loadMissing('company');
+      echo $u->company->name;
+  expected: {missing-null-guard-after-relation-load: 1}
+  rationale: Unguarded relation dereference after load.
+  scope: app/C.php
+- case_id: cov-nullguard-tn
+  rules: [missing-null-guard-after-relation-load]
+  label: TN
+  files:
+    app/C.php: |
+      <?php
+      $u = User::find(1);
+      $u->loadMissing('company');
+      echo $u->company?->name;
+  expected: {missing-null-guard-after-relation-load: 0}
+  rationale: Nullsafe dereference guards the relation.
+  scope: app/C.php
+- case_id: cov-phi-tp
+  rules: [phi-encryption-missing]
+  label: TP
+  files:
+    app/Models/Patient.php: |
+      <?php
+      class Patient extends Model {
+        protected $casts = ['ssn' => 'string', 'name' => 'string'];
+      }
+  overlay:
+    models:
+      - {name: Patient, file_path: app/Models/Patient.php}
+    context:
+      project_business_context: healthcare clinic platform
+  expected: {phi-encryption-missing: 1}
+  rationale: SSN cast as plain string in a healthcare project.
+  scope: app/Models/Patient.php
+- case_id: cov-phi-tn
+  rules: [phi-encryption-missing]
+  label: TN
+  files:
+    app/Models/Patient.php: |
+      <?php
+      class Patient extends Model {
+        protected $casts = ['ssn' => 'encrypted', 'name' => 'string'];
+      }
+  overlay:
+    models:
+      - {name: Patient, file_path: app/Models/Patient.php}
+    context:
+      project_business_context: healthcare clinic platform
+  expected: {phi-encryption-missing: 0}
+  rationale: Encrypted cast covers the SSN.
+  scope: app/Models/Patient.php
+- case_id: cov-statichelper-tp
+  rules: [static-helper-abuse]
+  label: TP
+  files:
+    app/S.php: |
+      <?php
+      class Billing {
+        public function total() {
+          return BillingHelper::format($this->amount);
+        }
+      }
+  overlay:
+    methods:
+      - {name: total, class: Billing, file: app/S.php, calls: ['BillingHelper::format($this->amount)', 'BillingHelper::parse($x)']}
+  expected: {static-helper-abuse: 1}
+  rationale: Repeated Helper-class static calls.
+  scope: Billing::total
+- case_id: cov-statichelper-tn
+  rules: [static-helper-abuse]
+  label: TN
+  files:
+    app/S.php: |
+      <?php
+      class Billing {
+        public function total() {
+          return Cache::get('total');
+        }
+      }
+  overlay:
+    methods:
+      - {name: total, class: Billing, file: app/S.php, calls: ["Cache::get('total')"]}
+  expected: {static-helper-abuse: 0}
+  rationale: Allowlisted facade call.
+  scope: Billing::total
+- case_id: cov-syncmail-tp
+  rules: [synchronous-mail-in-request]
+  label: TP
+  files:
+    app/Http/Controllers/MailController.php: |
+      <?php
+      class MailController {
+        public function send() {
+          Mail::to($u)->send(new Welcome($u));
+        }
+      }
+  overlay:
+    controllers:
+      - {name: MailController, file_path: app/Http/Controllers/MailController.php}
+  expected: {synchronous-mail-in-request: 1}
+  rationale: Synchronous send in a controller action.
+  scope: MailController::send
+- case_id: cov-syncmail-tn
+  rules: [synchronous-mail-in-request]
+  label: TN
+  files:
+    app/Http/Controllers/MailController.php: |
+      <?php
+      class MailController implements ShouldQueue {
+        public function send() {
+          Mail::to($u)->send(new Welcome($u));
+        }
+      }
+  overlay:
+    controllers:
+      - {name: MailController, file_path: app/Http/Controllers/MailController.php}
+  expected: {synchronous-mail-in-request: 0}
+  rationale: Queued mailer stays silent.
+  scope: MailController::send
+- case_id: cov-vitechunk-tp
+  rules: [vite-chunk-config-missing]
+  label: TP
+  files:
+    vite.config.ts: |
+      import { defineConfig } from 'vite';
+      export default defineConfig({ build: { chunkSizeWarningLimit: 5000 } });
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  overlay:
+    npm_packages:
+      a1: '1.0.0'
+      a2: '1.0.0'
+      a3: '1.0.0'
+      a4: '1.0.0'
+      a5: '1.0.0'
+      a6: '1.0.0'
+      a7: '1.0.0'
+      a8: '1.0.0'
+      a9: '1.0.0'
+      a10: '1.0.0'
+      a11: '1.0.0'
+      a12: '1.0.0'
+      a13: '1.0.0'
+      a14: '1.0.0'
+      a15: '1.0.0'
+      a16: '1.0.0'
+      a17: '1.0.0'
+      a18: '1.0.0'
+      a19: '1.0.0'
+      a20: '1.0.0'
+      a21: '1.0.0'
+  expected: {vite-chunk-config-missing: 1}
+  rationale: Raised warning limit hides useful chunk warnings in a large app.
+  scope: vite.config.ts
+- case_id: cov-vitechunk-tn
+  rules: [vite-chunk-config-missing]
+  label: TN
+  files:
+    vite.config.ts: |
+      import { defineConfig } from 'vite';
+      export default defineConfig({ build: { chunkSizeWarningLimit: 500 } });
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  overlay:
+    npm_packages:
+      a1: '1.0.0'
+  expected: {vite-chunk-config-missing: 0}
+  rationale: Default-scale limit with few dependencies.
+  scope: vite.config.ts
+- case_id: cov-cicd-tp
+  rules: [ci-cd-hardening-missing]
+  label: TP
+  files:
+    .github/workflows/ci.yml: |
+      name: ci
+      on: push
+      jobs:
+        deploy:
+          runs-on: ubuntu-latest
+          steps:
+            - run: ./deploy.sh
+  expected: {ci-cd-hardening-missing: 1}
+  rationale: Deploying pipeline without a test gate.
+  scope: ci workflow
+- case_id: cov-cicd-tn
+  rules: [ci-cd-hardening-missing]
+  label: TN
+  files:
+    .github/workflows/ci.yml: |
+      name: ci
+      on: push
+      jobs:
+        test:
+          runs-on: ubuntu-latest
+          steps:
+            - run: pytest -q
+        deploy:
+          runs-on: ubuntu-latest
+          steps:
+            - run: ./deploy.sh
+  expected: {ci-cd-hardening-missing: 0}
+  rationale: Test gate present before deploy.
+  scope: ci workflow
+- case_id: cov-coverage-low-tp
+  rules: [test-coverage-ratio]
+  label: TP
+  files:
+    clover.xml: |
+      <?xml version="1.0"?>
+      <coverage line-rate="0.42"><project/></coverage>
+    app/S.php: |
+      <?php
+      function f($x) { return $x; }
+  expected: {test-coverage-ratio: 1}
+  rationale: Measured 42% below the 60% target.
+  scope: clover.xml
+- case_id: cov-coverage-ok-tn
+  rules: [test-coverage-ratio]
+  label: TN
+  files:
+    clover.xml: |
+      <?xml version="1.0"?>
+      <coverage line-rate="0.95"><project/></coverage>
+    app/S.php: |
+      <?php
+      function f($x) { return $x; }
+  expected: {test-coverage-ratio: 0}
+  rationale: 95% meets the target.
+  scope: clover.xml
+- case_id: cov-health-tn
+  rules: [missing-health-check-endpoint]
+  label: TN
+  files:
+    routes/web.php: |
+      <?php
+      Route::get('/health', [H::class, 'check']);
+  overlay:
+    routes:
+      - {method: GET, uri: health, middleware: [], file_path: routes/web.php, line_number: 2}
+  expected: {missing-health-check-endpoint: 0}
+  rationale: Health route present.
+  scope: GET health
+- case_id: cov-animation-tn
+  rules: [animation-no-pause-control]
+  label: TN
+  files:
+    src/A2.tsx: |
+      export const A2 = () => <div>static</div>;
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {animation-no-pause-control: 0}
+  rationale: No animation at all.
+  scope: src/A2.tsx
+- case_id: cov-dateformat-tn
+  rules: [date-format-missing-cast]
+  label: TN
+  files:
+    app/M2.php: |
+      <?php
+      protected $casts = ['ordered_at' => 'datetime'];
+      public function label() { return $this->ordered_at->format('Y-m-d'); }
+  expected: {date-format-missing-cast: 0}
+  rationale: Cast covers the format call.
+  scope: app/M2.php
+- case_id: cov-heavylogic-tn
+  rules: [heavy-logic-in-routes]
+  label: TN
+  files:
+    routes/web.php: |
+      <?php
+      Route::get('/x', [XController::class, 'show']);
+  expected: {heavy-logic-in-routes: 0}
+  rationale: Thin controller reference, no closure logic.
+  scope: routes/web.php
+- case_id: cov-loosedefault-tn
+  rules: [loose-default-object-prop]
+  label: TN
+  files:
+    src/C2.tsx: |
+      export const C2 = ({name = 'x'}) => <div>{name}</div>;
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {loose-default-object-prop: 0}
+  rationale: Primitive default is safe.
+  scope: src/C2.tsx
+- case_id: cov-circuit-tn
+  rules: [missing-circuit-breaker]
+  label: TN
+  files:
+    app/S2.php: |
+      <?php
+      $r = Http::timeout(10)->get('https://api.example.com/x');
+  expected: {missing-circuit-breaker: 0}
+  rationale: Explicit timeout present.
+  scope: app/S2.php
+- case_id: cov-domain-tn
+  rules: [missing-domain-event]
+  label: TN
+  files:
+    app/Models/Order.php: |
+      <?php
+      class Order extends Model {
+        public function ship() {
+          $this->status = 'shipped';
+          $this->save();
+        }
+      }
+  overlay:
+    models:
+      - {name: Order, file_path: app/Models/Order.php}
+    events:
+      - {name: A, file_path: app/Events/A.php}
+  expected: {missing-domain-event: 0}
+  rationale: Single event is below the project threshold.
+  scope: Order::ship
+- case_id: cov-strict-tn
+  rules: [missing-strict-types]
+  label: TN
+  files:
+    app/S2.php: |
+      <?php
+      declare(strict_types=1);
+      function f($x) { return $x; }
+  expected: {missing-strict-types: 0}
+  rationale: Strict declaration present.
+  scope: app/S2.php
+- case_id: cov-typedecl-tn
+  rules: [missing-type-declarations]
+  label: TN
+  files:
+    app/S3.php: |
+      <?php
+      function f(string $x): string { return $x; }
+  expected: {missing-type-declarations: 0}
+  rationale: Fully typed signature.
+  scope: app/S3.php
+- case_id: cov-obsolete-tn
+  rules: [obsolete-x-xss-protection-header]
+  label: TN
+  files:
+    app/M2.php: |
+      <?php
+      return response('x')->header('Content-Security-Policy', "default-src 'self'");
+  expected: {obsolete-x-xss-protection-header: 0}
+  rationale: Modern header, no obsolete directive.
+  scope: app/M2.php
+- case_id: cov-video-tn
+  rules: [video-missing-captions]
+  label: TN
+  files:
+    src/V2.tsx: |
+      export const V2 = () => <video src='x.mp4'><track kind='captions' src='c.vtt' /></video>;
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {video-missing-captions: 0}
+  rationale: Captions track present.
+  scope: src/V2.tsx
+- case_id: cov-windowany-tn
+  rules: [window-any-typing]
+  label: TN
+  files:
+    src/W2.ts: |
+      declare global { interface Window { foo: string } }
+      const w = window.foo;
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {window-any-typing: 0}
+  rationale: Properly typed global augmentation.
+  scope: src/W2.ts
+- case_id: cov-animation-tp
+  rules: [animation-no-pause-control]
+  label: TP
+  files:
+    src/A.tsx: |
+      export const A = () => <div className='animate-spin'>x</div>;
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {animation-no-pause-control: 1}
+  rationale: Unpausable animation variant (second shape).
+  scope: src/A.tsx
+- case_id: cov-dateformat-tp
+  rules: [date-format-missing-cast]
+  label: TP
+  files:
+    app/M.php: |
+      <?php
+      public function label() { return $this->shipped_at->format('Y-m-d'); }
+  expected: {date-format-missing-cast: 1}
+  rationale: Uncast date format variant.
+  scope: app/M.php
+- case_id: cov-heavylogic-tp
+  rules: [heavy-logic-in-routes]
+  label: TP
+  files:
+    routes/api.php: |
+      <?php
+      Route::post('api/run', function () { $a = DB::table('t')->get(); return response()->json($a); });
+  overlay:
+    routes:
+      - {method: POST, uri: api/run, middleware: [], file_path: routes/api.php, line_number: 2}
+  expected: {heavy-logic-in-routes: 1}
+  rationale: Query inside an API closure.
+  scope: POST api/run
+- case_id: cov-loosedefault-tp
+  rules: [loose-default-object-prop]
+  label: TP
+  files:
+    src/C.tsx: |
+      export const C = ({opts = {}}) => <div/>;
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {loose-default-object-prop: 1}
+  rationale: Mutable object default.
+  scope: src/C.tsx
+- case_id: cov-circuit-tp
+  rules: [missing-circuit-breaker]
+  label: TP
+  files:
+    app/S.php: |
+      <?php
+      $r = Http::get('https://api.example.com/x');
+  expected: {missing-circuit-breaker: 1}
+  rationale: Bare external call.
+  scope: app/S.php
+- case_id: cov-strict-tp
+  rules: [missing-strict-types]
+  label: TP
+  files:
+    app/S.php: |
+      <?php
+      function f($x) { return $x; }
+  expected: {missing-strict-types: 1}
+  rationale: Missing strict declaration.
+  scope: app/S.php
+- case_id: cov-typedecl-tp
+  rules: [missing-type-declarations]
+  label: TP
+  files:
+    app/S2b.php: |
+      <?php
+      function f($x) { return $x; }
+  expected: {missing-type-declarations: 1}
+  rationale: Untyped signature.
+  scope: app/S2b.php
+- case_id: cov-obsolete-tp
+  rules: [obsolete-x-xss-protection-header]
+  label: TP
+  files:
+    app/M.php: |
+      <?php
+      return response('x')->header('X-XSS-Protection', '1; mode=block');
+  expected: {obsolete-x-xss-protection-header: 1}
+  rationale: Obsolete header directive.
+  scope: app/M.php
+- case_id: cov-video-tp
+  rules: [video-missing-captions]
+  label: TP
+  files:
+    src/V.tsx: |
+      export const V = () => <video src='x.mp4' />;
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {video-missing-captions: 1}
+  rationale: Video without captions.
+  scope: src/V.tsx
+- case_id: cov-windowany-tp
+  rules: [window-any-typing]
+  label: TP
+  files:
+    src/W.ts: |
+      const w = (window as any).foo;
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {window-any-typing: 1}
+  rationale: Any-cast window access.
+  scope: src/W.ts
+- case_id: cov-health-tp
+  rules: [missing-health-check-endpoint]
+  label: TP
+  files:
+    routes/web.php: |
+      <?php
+      Route::get('/home', [H::class, 'index']);
+  overlay:
+    routes:
+      - {method: GET, uri: home, middleware: [], file_path: routes/web.php, line_number: 2}
+  expected: {missing-health-check-endpoint: 1}
+  rationale: No health route in the project.
+  scope: routes/web.php

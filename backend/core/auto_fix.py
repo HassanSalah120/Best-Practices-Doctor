@@ -25,6 +25,7 @@ class FixSuggestion:
     fixed_code: str
     line_start: int
     line_end: int
+    fingerprint: str = ""
     confidence: float = 0.8
     auto_applicable: bool = False  # Can this be auto-applied?
     strategy: str = "risky"  # safe|risky|refactor
@@ -56,6 +57,7 @@ class FixSuggestion:
         """Convert to dictionary for serialization."""
         return {
             "rule_id": self.rule_id,
+            "fingerprint": self.fingerprint,
             "title": self.title,
             "description": self.description,
             "original_code": self.original_code,
@@ -197,6 +199,7 @@ class AutoFixEngine:
 
         return FixSuggestion(
             rule_id=rule_id,
+            fingerprint=str(getattr(finding, "fingerprint", "") or ""),
             title=f"Fix: {finding.title}",
             description=fix_config.get("description", ""),
             original_code=original_code,

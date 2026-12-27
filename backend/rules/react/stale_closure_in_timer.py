@@ -1,4 +1,4 @@
-﻿"""Compatibility module for StaleClosureInTimerRule."""
+"""Compatibility module for StaleClosureInTimerRule."""
 
 from .react_gap_expansion_rules import StaleClosureInTimerRule
 

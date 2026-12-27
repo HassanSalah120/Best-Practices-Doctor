@@ -132,6 +132,7 @@ class ScoringEngine:
             "laravel": Category.LARAVEL_BEST_PRACTICE.value,
             "react": Category.REACT_BEST_PRACTICE.value,
             "best_practices": Category.MAINTAINABILITY.value,
+            "srp": Category.MAINTAINABILITY.value,
         }
 
         normalized: dict[str, float] = {}
@@ -347,7 +348,12 @@ class ScoringEngine:
             performance=result.category_scores.get("performance", CategoryScore(category="performance")).raw_score,
         )
 
-    def calculate_v2_score(self, findings: list[Finding], rules_executed: list[str] | None = None) -> ScanScore:
+    def calculate_v2_score(
+        self,
+        findings: list[Finding],
+        rules_executed: list[str] | None = None,
+        scoring_result: ScoringResult | None = None,
+    ) -> ScanScore:
         """Calculate the v2 rule-weighted score dashboard."""
         try:
             from core.rule_engine import RUNTIME_RULES
@@ -410,9 +416,12 @@ class ScoringEngine:
             else:
                 scores[bucket] = max(0, round(100 - (penalty / possible * 100)))
 
-        weighted_total = sum(scores[bucket] * V2_SCORE_WEIGHTS[bucket] for bucket in V2_SCORE_BUCKETS)
-        total_weight = sum(V2_SCORE_WEIGHTS.values())
-        scores["overall"] = max(0, min(100, round(weighted_total / total_weight))) if total_weight > 0 else 100
+        if scoring_result is not None:
+            scores["overall"] = max(0, min(100, round(scoring_result.overall_score)))
+        else:
+            weighted_total = sum(scores[bucket] * V2_SCORE_WEIGHTS[bucket] for bucket in V2_SCORE_BUCKETS)
+            total_weight = sum(V2_SCORE_WEIGHTS.values())
+            scores["overall"] = max(0, min(100, round(weighted_total / total_weight))) if total_weight > 0 else 100
 
         return ScanScore(
             overall=scores["overall"],
@@ -492,7 +501,7 @@ class ScoringEngine:
         )
 
         scores = self.create_quality_scores(scoring_result)
-        v2_score = self.calculate_v2_score(findings, rules_executed=rules_executed)
+        v2_score = self.calculate_v2_score(findings, rules_executed=rules_executed, scoring_result=scoring_result)
 
         # Generate File Summaries
         file_map: dict[str, FileSummary] = {}

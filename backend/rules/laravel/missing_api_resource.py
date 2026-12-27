@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import re
 
-from core.source_scopes import shares_function_scope
+from core.source_scopes import FunctionScope, iter_function_scopes, shares_function_scope
 from rules.base import Rule
 from rules.laravel._inertia_helpers import route_targets_controller_file
 from rules.laravel._route_helpers import is_api_route_file
@@ -68,8 +68,12 @@ class MissingApiResourceRule(Rule):
     _SAFE_RESPONSE_PATTERNS = [
         re.compile(r"response\s*\(\s*\)\s*->\s*json\s*\(", re.IGNORECASE),
         re.compile(r"response\s*\(\)\s*->\s*json\s*\(", re.IGNORECASE),
+        re.compile(r"response\s*\(\s*\)\s*->\s*(?:stream|download|file|streamDownload|noContent)\s*\(", re.IGNORECASE),
+        re.compile(r"Response\s*::\s*(?:stream|download|file|noContent)\s*\(", re.IGNORECASE),
         re.compile(r"->\s*toResponse\s*\(", re.IGNORECASE),
         re.compile(r"JsonResponse", re.IGNORECASE),
+        re.compile(r"StreamedResponse", re.IGNORECASE),
+        re.compile(r"BinaryFileResponse", re.IGNORECASE),
     ]
 
     _ALLOWLIST_PATHS = (
@@ -127,6 +131,7 @@ class MissingApiResourceRule(Rule):
         min_raw_return_signals = int(self.get_threshold("min_raw_return_signals", 1) or 1)
 
         raw_vars = self._collect_raw_query_variables(text)
+        scopes = iter_function_scopes(text, language="php")
         candidates: list[tuple[int, str, str, float]] = []
 
         line_offset = 0
@@ -154,6 +159,11 @@ class MissingApiResourceRule(Rule):
                     for source_offset in raw_vars.get(var_name, [])
                 )
             if not direct_query_return and not raw_var_return:
+                line_offset += len(line)
+                continue
+
+            return_offset = line_offset + (return_var_match.start() if return_var_match else 0)
+            if self._is_safe_function_scope(scopes, return_offset, text):
                 line_offset += len(line)
                 continue
 
@@ -275,5 +285,16 @@ class MissingApiResourceRule(Rule):
     def _collect_raw_query_variables(self, text: str) -> dict[str, list[int]]:
         raw_vars: dict[str, list[int]] = {}
         for match in self._RAW_ASSIGNMENT_PATTERN.finditer(text or ""):
+            full = match.group(0)
+            if re.search(r"\$(?:request|attributes|session|config|cache)->\s*get\s*\(", full, re.IGNORECASE):
+                continue
             raw_vars.setdefault(match.group(1).lower(), []).append(match.start())
         return raw_vars
+
+    def _is_safe_function_scope(self, scopes: list[FunctionScope], offset: int, text: str) -> bool:
+        for scope in scopes:
+            if scope.contains(offset):
+                header = text[scope.start : scope.body_start]
+                if re.search(r":\s*[^;{]*\b(StreamedResponse|BinaryFileResponse)\b", header, re.IGNORECASE):
+                    return True
+        return False

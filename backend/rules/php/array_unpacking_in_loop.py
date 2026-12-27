@@ -33,8 +33,19 @@ class ArrayUnpackingInLoopRule(Rule):
     auto_fixable = False
     tags = {"domain": "php", "type": "performance", "concern": "loops"}
 
-    _LOOP = re.compile(r"\b(?:foreach|for|while)\s*\([^)]*\)\s*\{(?P<body>.*?)\}", re.IGNORECASE | re.DOTALL)
-    _BAD = re.compile(r"\barray_merge\s*\(|=\s*\[\s*\.\.\.", re.IGNORECASE)
+    _LOOP = re.compile(
+        r"\b(?:foreach|for|while)\s*\((?:[^()]|\([^()]*\))*\)\s*\{(?P<body>.*?)\}"
+        r"|\bdo\s*\{(?P<body2>.*?)\}\s*while\s*\((?:[^()]|\([^()]*\))*\)",
+        re.IGNORECASE | re.DOTALL,
+    )
+    _ACCUMULATOR_RE = re.compile(
+        r"(?:"
+        r"\$([a-zA-Z_\x80-\xff][a-zA-Z0-9_\x80-\xff]*)\s*=\s*(?:array_merge(?:_recursive)?\s*\([^;)]*?\$\1\b|\[[^;\]]*?\.\.\.\$\1\b)"
+        r"|"
+        r"\$this->([a-zA-Z_\x80-\xff][a-zA-Z0-9_\x80-\xff]*)\s*=\s*(?:array_merge(?:_recursive)?\s*\([^;)]*?\$this->\2\b|\[[^;\]]*?\.\.\.\$this->\2\b)"
+        r")",
+        re.IGNORECASE | re.DOTALL,
+    )
 
     def analyze(self, facts: Facts, metrics: dict[str, MethodMetrics] | None = None) -> list[Finding]:
         return []
@@ -42,7 +53,8 @@ class ArrayUnpackingInLoopRule(Rule):
     def analyze_regex(self, file_path: str, content: str, facts: Facts, metrics: dict[str, MethodMetrics] | None = None) -> list[Finding]:
         findings: list[Finding] = []
         for match in self._LOOP.finditer(content):
-            if not self._BAD.search(match.group("body")):
+            body = match.group("body") or match.group("body2") or ""
+            if not self._ACCUMULATOR_RE.search(body):
                 continue
             line = content.count("\n", 0, match.start()) + 1
             findings.append(self.create_finding(

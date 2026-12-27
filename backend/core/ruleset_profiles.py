@@ -51,6 +51,8 @@ def list_profiles() -> list[str]:
                 continue
             for p in d.glob("*.yaml"):
                 name = p.stem.strip().lower()
+                if name.endswith("_context_matrix"):
+                    continue
                 if _is_safe_profile_name(name):
                     found.add(name)
         except Exception:

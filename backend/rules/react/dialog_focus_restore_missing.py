@@ -1,4 +1,4 @@
-﻿"""Compatibility module for DialogFocusRestoreMissingRule."""
+"""Compatibility module for DialogFocusRestoreMissingRule."""
 
 from .wcag_apg_ast_rules import DialogFocusRestoreMissingRule
 

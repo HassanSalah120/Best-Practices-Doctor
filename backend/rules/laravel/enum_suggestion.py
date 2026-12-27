@@ -7,7 +7,7 @@ from collections import defaultdict
 
 from rules.base import Rule
 from schemas.facts import Facts, StringLiteral, StringOccurrence
-from schemas.finding import Category, Finding, Severity
+from schemas.finding import Category, Finding, FindingClassification, Severity
 from schemas.metrics import MethodMetrics
 
 
@@ -36,6 +36,7 @@ class EnumSuggestionRule(Rule):
     description = "Suggests creating PHP enums for clustered or repeated string literals"
     category = Category.DRY
     default_severity = Severity.LOW
+    default_classification = FindingClassification.ADVISORY
     applicable_project_types = [
         "laravel_blade",
         "laravel_inertia_react",
@@ -90,6 +91,29 @@ class EnumSuggestionRule(Rule):
         "route",
         "view",
         "icon",
+        "reason",
+        "reasons",
+        "access_method",
+        "reference_type",
+        "action",
+        "actions",
+        "filter",
+        "filters",
+        "scope",
+        "scopes",
+        "payer_type",
+        "record_type",
+        "application_type",
+        "document_type",
+        "review_status",
+        "kind",
+        "source_type",
+        "auditable_type",
+        "target_type",
+        "entity_type",
+        "model_type",
+        "content_type",
+        "mime_type",
     }
     _NOISE_VALUES = {
         "yes", "no", "on", "off", "true", "false", "null", "none", "default",
@@ -107,10 +131,7 @@ class EnumSuggestionRule(Rule):
         "mode",
         "provider",
         "driver",
-        "method",
         "category",
-        "reason",
-        "source",
     )
 
     # Patterns indicating enum is already being used
@@ -304,7 +325,9 @@ class EnumSuggestionRule(Rule):
 
         file_count = len({occ.file_path for occ in occurrences if occ.file_path})
         if self._is_enum_like_context(context):
-            return len(occurrences) >= len(cleaned_values)
+            if context in {"status", "state", "role", "priority"}:
+                return file_count >= 2 and len(occurrences) >= max(3, len(cleaned_values))
+            return len(cleaned_values) >= 3 and file_count >= 2 and len(occurrences) >= 4
 
         # Fallback for weaker contexts: only surface if values are repeated across files
         # and still look like canonical enum values.

@@ -22,6 +22,28 @@ _GUARDRAIL_RULES = {
 }
 
 
+def _contributing_detectors(finding: Finding) -> list[str]:
+    """Detector IDs folded into this finding (overlap losers + wrapper sources).
+
+    Sorted, deduplicated, and excluding the finding's own rule ID so the UI
+    can render them as expandable provenance on one finding.
+    """
+    metadata = getattr(finding, "metadata", {}) or {}
+    contributors: list[str] = []
+    if isinstance(metadata, dict):
+        suppressed = metadata.get("suppressed_overlap_rules") or []
+        if isinstance(suppressed, str):
+            suppressed = [suppressed]
+        contributors.extend(str(item) for item in suppressed)
+        source = metadata.get("source_rule_id")
+        if source:
+            contributors.append(str(source))
+        for extra in metadata.get("source_rule_ids") or []:
+            contributors.append(str(extra))
+    own = str(getattr(finding, "rule_id", "") or "")
+    return sorted({item.strip() for item in contributors if item and item.strip() and item.strip() != own})
+
+
 def enrich_findings_with_trust(
     findings: list[Finding],
     *,
@@ -61,6 +83,13 @@ def enrich_findings_with_trust(
         if top_signals:
             why_flagged += f" Signals: {', '.join(top_signals)}."
 
+        contributors = _contributing_detectors(finding)
+        if contributors:
+            why_flagged += (
+                f" Contributing detectors folded into this finding: "
+                f"{', '.join(contributors)}."
+            )
+
         classification = getattr(finding, "classification", FindingClassification.ADVISORY)
         try:
             # New resolvers return the exact floor used by RuleEngine,
@@ -88,6 +117,10 @@ def enrich_findings_with_trust(
             not_ignored_parts.append(f"{suppressed_count} findings were suppressed this run")
         if deduped_overlap_count > 0:
             not_ignored_parts.append(f"{deduped_overlap_count} overlapping findings were deduplicated")
+        if contributors:
+            not_ignored_parts.append(
+                f"overlap collapse folded {len(contributors)} detector(s) into this finding"
+            )
 
         why_not_ignored = "Not ignored because " + "; ".join(not_ignored_parts) + "."
 
@@ -105,6 +138,7 @@ def enrich_findings_with_trust(
             "trigger_summary": trigger_summary,
             "profile": profile_name,
             "guardrail_rule": finding.rule_id in _GUARDRAIL_RULES,
+            "contributing_detectors": contributors,
             "suppressed_count_in_run": int(suppressed_count),
             "deduped_overlap_count_in_run": int(deduped_overlap_count),
             "filtered_by_confidence_in_run": int(filtered_by_confidence),

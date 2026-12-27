@@ -239,6 +239,11 @@ pub fn run() {
                 }
             };
 
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.show();
+                let _ = window.set_focus();
+            }
+
             tauri::async_runtime::spawn(async move {
                 // Dev reliability: allow forcing the Python backend (from source) to avoid stale/broken
                 // bundled sidecar EXEs during active development.

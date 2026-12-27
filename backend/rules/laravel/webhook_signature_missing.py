@@ -4,11 +4,15 @@ Webhook Signature Missing Rule
 Detects webhook/callback routes that do not show explicit signature verification.
 """
 
+
 from __future__ import annotations
+
+import re
 
 from core.semantic_tokens import contains_concept
 from rules.base import Rule
 from rules.laravel._inertia_helpers import resolve_route_method
+from rules.laravel._route_helpers import middleware_bases
 from schemas.facts import Facts, MethodInfo, RouteInfo
 from schemas.finding import Category, Finding, FindingClassification, Severity
 from schemas.metrics import MethodMetrics
@@ -51,6 +55,22 @@ class WebhookSignatureMissingRule(Rule):
         "webhooksignature",
         "hmac",
     )
+    _INTERNAL_MANAGEMENT_ACTIONS = {
+        "retry",
+        "retryall",
+        "retry_all",
+        "replay",
+        "resend",
+        "reprocess",
+        "destroy",
+        "delete",
+        "show",
+        "index",
+    }
+    _INTERNAL_MANAGEMENT_URI_PATTERN = re.compile(
+        r"/(?:retry|retry-all|retry_all|resend|replay|reprocess)(?:/|$)",
+        re.IGNORECASE,
+    )
     severity_weight = 0
     confidence = 'high'
     fix_suggestion = 'Remove the webhook signature verification missing risk and enforce the relevant Laravel/React security control at the boundary. Add a regression test that proves unsafe input or configuration is rejected.'
@@ -90,6 +110,8 @@ class WebhookSignatureMissingRule(Rule):
                 # High-confidence-first: if we cannot resolve handler method, do not fire.
                 continue
             if self._method_has_signature_verification(method):
+                continue
+            if self._method_has_internal_authz(method):
                 continue
 
             confidence = 0.9
@@ -132,11 +154,24 @@ class WebhookSignatureMissingRule(Rule):
         method = str(route.method or "").strip().lower()
         if method not in {"post", "put", "patch", "any", "match"}:
             return False
+
+        action_name = str(route.action or "").strip().lower()
+        if action_name in self._INTERNAL_MANAGEMENT_ACTIONS:
+            return False
+
+        uri = str(route.uri or "").strip().lower()
+        if self._INTERNAL_MANAGEMENT_URI_PATTERN.search(uri):
+            return False
+
+        bases = middleware_bases(getattr(route, "middleware", []) or [])
+        if bases & {"role", "permission", "can", "admin"}:
+            return False
+
         payload = " ".join(
             [
-                str(route.uri or "").lower(),
+                uri,
                 str(route.controller or "").lower(),
-                str(route.action or "").lower(),
+                action_name,
                 str(route.name or "").lower(),
             ],
         )
@@ -158,6 +193,15 @@ class WebhookSignatureMissingRule(Rule):
             for call in call_sites
         )
 
+    def _method_has_internal_authz(self, method: MethodInfo) -> bool:
+        call_sites = [str(call or "").lower() for call in (method.call_sites or [])]
+        if not call_sites:
+            return False
+        return any(
+            "authorize(" in call or "gate::" in call or "authorizeresource(" in call
+            for call in call_sites
+        )
+
     def _capability_enabled(self, facts: Facts, key: str) -> bool:
         project_context = getattr(facts, "project_context", None)
         payload = None
@@ -167,4 +211,3 @@ class WebhookSignatureMissingRule(Rule):
             if payload is None:
                 payload = (getattr(project_context, "backend_capabilities", {}) or {}).get(key)
         return bool(isinstance(payload, dict) and payload.get("enabled"))
-

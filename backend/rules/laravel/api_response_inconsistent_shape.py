@@ -75,9 +75,15 @@ class ApiResponseInconsistentShapeRule(Rule):
     def _response_kinds(self, content: str) -> set[str]:
         kinds: set[str] = set()
         response_count = 0
-        for match in re.finditer(r"response\s*\(\s*\)\s*->\s*json\s*\((?P<body>.*?)\)\s*;?", content, re.I | re.S):
-            response_count += 1
+        for match in re.finditer(r"response\s*\(\s*\)\s*->\s*json\s*\((?P<body>.*?)\)\s*(?:;|\->)", content, re.I | re.S):
             body = match.group("body")
+            # If response is an error status code or simple error/status message, do not count as a raw domain data shape
+            is_error_status = bool(re.search(r",\s*(?:4\d{2}|5\d{2}|Response::HTTP_)\b", body))
+            is_message_only = bool(re.search(r"\[\s*['\"](?:message|error|errors)['\"]\s*=>", body))
+            if is_error_status or (is_message_only and not re.search(r"['\"]data['\"]\s*=>", body)):
+                continue
+
+            response_count += 1
             if re.search(r"\[\s*['\"]data['\"]\s*=>", body):
                 kinds.add("wrapped")
             else:
@@ -95,7 +101,7 @@ class ApiResponseInconsistentShapeRule(Rule):
         codes = []
         # Match response()->json(..., statusCode) where statusCode is a numeric literal
         for match in re.finditer(
-            r"response\s*\(\s*\)\s*->\s*json\s*\([^,;]*,\s*(\d{3})\s*\)",
+            r"response\s*\(\s*\)\s*->\s*json\s*\([^;]*?,\s*(\d{3})\s*\)",
             content,
             re.I | re.S,
         ):
@@ -105,10 +111,10 @@ class ApiResponseInconsistentShapeRule(Rule):
             has_success = any(200 <= c < 300 for c in codes)
             if has_error and has_success:
                 return True
-        # Also check for mixed 'error' key in response vs Resource usage
-        has_error_key = bool(re.search(r"['\"]error['\"]\s*=>", content))
-        has_resource = bool(re.search(r"new\s+[A-Za-z0-9_\\\\]+Resource", content))
-        return has_error_key and has_resource
+        # Also check for mixed 'error'/'message' key in response vs Resource or wrapped usage
+        has_error_or_message = bool(re.search(r"['\"](?:error|errors|message)['\"]\s*=>", content))
+        has_resource_or_wrapped = bool(re.search(r"(?:new\s+[A-Za-z0-9_\\]+Resource|['\"]data['\"]\s*=>)", content))
+        return has_error_or_message and has_resource_or_wrapped
 
     def _first_response_line(self, content: str) -> int:
         positions = [pos for pos in (content.find("response()->json"), content.find("Resource")) if pos >= 0]

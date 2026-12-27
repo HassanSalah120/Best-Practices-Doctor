@@ -355,6 +355,79 @@ def test_public_anonymous_mutation_honors_explicit_auth_middleware_removal():
     assert len(findings) == 1
 
 
+def test_public_anonymous_mutation_skips_permission_and_role_protected_routes(tmp_path: Path):
+    routes = [
+        RouteInfo(
+            method="POST",
+            uri="rooms",
+            file_path="routes/web.php",
+            line_number=10,
+            middleware=["permission:rooms.manage"],
+        ),
+        RouteInfo(
+            method="POST",
+            uri="rooms",
+            file_path="routes/web.php",
+            line_number=20,
+            middleware=["role:admin"],
+        ),
+        RouteInfo(
+            method="POST",
+            uri="rooms",
+            file_path="routes/web.php",
+            line_number=30,
+            middleware=["clinic_access"],
+        ),
+    ]
+
+    findings = PublicAnonymousMutationAbuseReadinessRule().analyze(_facts(tmp_path, routes))
+    assert findings == []
+
+
+def test_public_anonymous_mutation_skips_clinical_and_facility_rooms(tmp_path: Path):
+    routes = [
+        RouteInfo(
+            method="POST",
+            uri="patients/{patient}/visit-room/start",
+            file_path="routes/web.php",
+            line_number=10,
+            middleware=[],
+        ),
+        RouteInfo(
+            method="POST",
+            uri="front-desk/floor-plan/rooms",
+            file_path="routes/web.php",
+            line_number=20,
+            middleware=[],
+        ),
+    ]
+
+    findings = PublicAnonymousMutationAbuseReadinessRule().analyze(_facts(tmp_path, routes))
+    assert findings == []
+
+
+def test_public_anonymous_mutation_resolves_group_permission_middleware_from_source(tmp_path: Path):
+    _write(
+        tmp_path,
+        "routes/web.php",
+        """<?php
+Route::middleware(['permission:front-desk.manage-queue'])->group(function () {
+    Route::post('/rooms/layout', [RoomController::class, 'saveLayout']);
+});
+""",
+    )
+    route = RouteInfo(
+        method="POST",
+        uri="rooms/layout",
+        file_path="routes/web.php",
+        line_number=3,
+        middleware=[],
+    )
+
+    findings = PublicAnonymousMutationAbuseReadinessRule().analyze(_facts(tmp_path, [route]))
+    assert findings == []
+
+
 def test_realtime_advisory_profile_placement():
     backend_root = Path(__file__).resolve().parents[1]
     startup = Ruleset.load(backend_root / "rulesets" / "startup.yaml")

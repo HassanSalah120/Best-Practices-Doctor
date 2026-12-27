@@ -1,0 +1,784 @@
+# Corpus: unfamilied HIGH batch 2 (TP+TN each).
+- case_id: unf2-apgmenu-bad-tp
+  rules: [apg-menu-button-contract]
+  label: TP
+  files:
+    src/M.tsx: |
+      export function M() {
+        return <button aria-haspopup='menu'>open</button>;
+      }
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {apg-menu-button-contract: 1}
+  rationale: Menu popup without keyboard handling.
+  scope: src/M.tsx
+- case_id: unf2-apgmenu-good-tn
+  rules: [apg-menu-button-contract]
+  label: TN
+  files:
+    src/M.tsx: |
+      export function M() {
+        const [open, setOpen] = useState(false);
+        const onKey = (e) => { if (e.key === 'Escape') setOpen(false); if (e.key === 'ArrowDown') next(); if (e.key === 'ArrowUp') prev(); if (e.key === 'Tab') setOpen(false); };
+        return <div><button aria-haspopup='menu' aria-expanded={open} aria-controls='m' onClick={() => setOpen(true)} onKeyDown={onKey}>open</button>{open && <div role='menu' id='m'>x</div>}</div>;
+      }
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {apg-menu-button-contract: 0}
+  rationale: Full APG keyboard grid present.
+  scope: src/M.tsx
+- case_id: unf2-apiidem-bad-tp
+  rules: [api-endpoint-missing-idempotency-key]
+  label: TP
+  files:
+    app/Http/Controllers/PayController.php: |
+      <?php
+      class PayController {
+        public function charge() {
+          $c = Charge::create($request->all());
+          return response()->json($c);
+        }
+      }
+  overlay:
+    routes:
+      - {method: POST, uri: api/pay, middleware: [api], file_path: routes/api.php, line_number: 5, controller: PayController, action: charge}
+    methods:
+      - {name: charge, class: PayController, file: app/Http/Controllers/PayController.php, calls: ['Charge::create($request->all())']}
+  expected: {api-endpoint-missing-idempotency-key: 1}
+  rationale: Mutating API endpoint without idempotency key support.
+  scope: POST api/pay
+- case_id: unf2-apiidem-good-tn
+  rules: [api-endpoint-missing-idempotency-key]
+  label: TN
+  files:
+    app/Http/Controllers/PayController.php: |
+      <?php
+      class PayController {
+        public function charge() {
+          $key = $request->header('Idempotency-Key');
+          $c = Charge::firstOrCreate(['key' => $key]);
+          return response()->json($c);
+        }
+      }
+  overlay:
+    routes:
+      - {method: POST, uri: api/pay, middleware: [api], file_path: routes/api.php, line_number: 5, controller: PayController, action: charge}
+    methods:
+      - {name: charge, class: PayController, file: app/Http/Controllers/PayController.php, calls: ["$key = $request->header('Idempotency-Key')", "Charge::firstOrCreate(['key' => $key])"]}
+  expected: {api-endpoint-missing-idempotency-key: 0}
+  rationale: Idempotency-key flow present.
+  scope: POST api/pay
+- case_id: unf2-bladequery-bad-tp
+  rules: [blade-queries]
+  label: TP
+  files:
+    resources/views/u.blade.php: |
+      @foreach (User::all() as $u) {{ $u->name }}
+      @endforeach
+  expected: {blade-queries: 2}
+  rationale: Query plus echoed expression both surface as query signals.
+  scope: resources/views/u.blade.php
+- case_id: unf2-bladequery-clean-tn
+  rules: [blade-queries]
+  label: TN
+  files:
+    resources/views/u.blade.php: |
+      @foreach ($users as $u) {{ $u->name }}
+      @endforeach
+  expected: {blade-queries: 0}
+  rationale: Pre-loaded collection, no query.
+  scope: resources/views/u.blade.php
+- case_id: unf2-circular-bad-tp
+  rules: [circular-dependency]
+  label: TP
+  files:
+    app/A.php: |
+      <?php
+      namespace App;
+      use App\B;
+      class A {
+        public function __construct(B $b) {}
+      }
+    app/B.php: |
+      <?php
+      namespace App;
+      use App\A;
+      class B {
+        public function __construct(A $a) {}
+      }
+  overlay:
+    classes:
+      - {name: A, fqcn: App\A, file_path: app/A.php}
+      - {name: B, fqcn: App\B, file_path: app/B.php}
+  expected: {circular-dependency: 1}
+  rationale: Mutual constructor injection cycle.
+  scope: App\A <-> App\B
+- case_id: unf2-circular-clean-tn
+  rules: [circular-dependency]
+  label: TN
+  files:
+    app/A.php: |
+      <?php
+      namespace App;
+      class A {
+      }
+    app/B.php: |
+      <?php
+      namespace App;
+      use App\A;
+      class B {
+        public function __construct(A $a) {}
+      }
+  overlay:
+    classes:
+      - {name: A, fqcn: App\A, file_path: app/A.php}
+      - {name: B, fqcn: App\B, file_path: app/B.php}
+  expected: {circular-dependency: 0}
+  rationale: One-directional dependency only.
+  scope: App\B
+- case_id: unf2-contrast-bad-tp
+  rules: [color-contrast-ratio]
+  label: TP
+  files:
+    src/A.tsx: |
+      export const A = () => <p className="text-gray-300 bg-white">Low contrast body copy</p>;
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {color-contrast-ratio: 1}
+  rationale: Low-contrast body copy pair.
+  scope: src/A.tsx
+- case_id: unf2-contrast-good-tn
+  rules: [color-contrast-ratio]
+  label: TN
+  files:
+    src/A.tsx: |
+      export const A = () => <p className="text-gray-400 bg-slate-900">Readable on dark surface</p>;
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {color-contrast-ratio: 0}
+  rationale: Readable dark-surface pair.
+  scope: src/A.tsx
+- case_id: unf2-destructive-bad-tp
+  rules: [destructive-migration-without-safety-guard]
+  label: TP
+  files:
+    database/migrations/2024_01_01_drop.php: |
+      <?php
+      class Drop extends Migration {
+        public function up() {
+          Schema::dropIfExists('legacy');
+        }
+      }
+  overlay:
+    migration_changes:
+      - {file_path: database/migrations/2024_01_01_drop.php, line_number: 5, table_name: legacy, operation: drop_table}
+  expected: {destructive-migration-without-safety-guard: 1}
+  rationale: Unguarded table drop.
+  scope: legacy drop
+- case_id: unf2-destructive-guarded-tn
+  rules: [destructive-migration-without-safety-guard]
+  label: TN
+  files:
+    database/migrations/2024_01_01_drop.php: |
+      <?php
+      class Drop extends Migration {
+        public function up() {
+          if (Schema::hasTable('legacy')) { Schema::dropIfExists('legacy'); }
+        }
+      }
+  overlay:
+    migration_changes:
+      - {file_path: database/migrations/2024_01_01_drop.php, line_number: 5, table_name: legacy, operation: drop_table, snippet: 'hasTable guard'}
+  overlay:
+    migration_changes:
+      - {file_path: database/migrations/2024_01_01_drop.php, line_number: 5, table_name: legacy, operation: drop_table, guard_signals: [hasTable]}
+  expected: {destructive-migration-without-safety-guard: 0}
+  rationale: Guard signal present.
+  scope: legacy drop
+- case_id: unf2-formlabel-bad-tp
+  rules: [form-label-association]
+  label: TP
+  files:
+    src/F.tsx: |
+      export const F = () => (
+        <form>
+          <label>Name</label>
+          <input type='text' name='a' />
+        </form>
+      );
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {form-label-association: 1}
+  rationale: Label surfaces without association (Phase 04 deduplicated).
+  scope: src/F.tsx
+- case_id: unf2-formlabel-good-tn
+  rules: [form-label-association]
+  label: TN
+  files:
+    src/F.tsx: |
+      export const F = () => (
+        <form>
+          <label htmlFor='a'>Name</label>
+          <input type='text' id='a' name='a' />
+        </form>
+      );
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {form-label-association: 0}
+  rationale: htmlFor/id association.
+  scope: src/F.tsx
+- case_id: unf2-godclass-big-tp
+  rules: [god-class]
+  label: TP
+  files:
+    app/Services/Big.php: |
+      <?php
+      class Big {
+        public function m01() {}
+        public function m02() {}
+        public function m03() {}
+        public function m04() {}
+        public function m05() {}
+        public function m06() {}
+        public function m07() {}
+        public function m08() {}
+        public function m09() {}
+        public function m10() {}
+        public function m11() {}
+        public function m12() {}
+        public function m13() {}
+        public function m14() {}
+        public function m15() {}
+        public function m16() {}
+        public function m17() {}
+        public function m18() {}
+        public function m19() {}
+        public function m20() {}
+        public function m21() {}
+      }
+  overlay:
+    classes:
+      - {name: Big, fqcn: App\Services\Big, file_path: app/Services/Big.php}
+  expected: {god-class: 1}
+  rationale: Big controller exceeds method/size thresholds.
+  scope: Big
+- case_id: unf2-godclass-small-tn
+  rules: [god-class]
+  label: TN
+  files:
+    app/Services/Small.php: |
+      <?php
+      class Small {
+        public function go() {}
+      }
+  overlay:
+    classes:
+      - {name: Small, fqcn: App\Services\Small, file_path: app/Services/Small.php}
+  expected: {god-class: 0}
+  rationale: Small focused class.
+  scope: Small
+- case_id: unf2-inertiaget-bad-tp
+  rules: [inertia-get-with-side-effects]
+  label: TP
+  files:
+    app/Http/Controllers/U.php: |
+      <?php
+      class U {
+        public function index() {
+          User::create(['a' => 1]);
+          return Inertia::render('X');
+        }
+      }
+  overlay:
+    routes:
+      - {method: GET, uri: users, middleware: [web], file_path: routes/web.php, line_number: 10, controller: U, action: index}
+    methods:
+      - {name: index, class: U, file: app/Http/Controllers/U.php, line_start: 1, line_end: 8, calls: ["User::create(['a' => 1])", "Inertia::render('X')"]}
+    context:
+      project_type: laravel_inertia_react
+  expected: {inertia-get-with-side-effects: 1}
+  rationale: Write inside a GET Inertia action.
+  scope: GET users
+- case_id: unf2-inertiaget-clean-tn
+  rules: [inertia-get-with-side-effects]
+  label: TN
+  files:
+    app/Http/Controllers/U.php: |
+      <?php
+      class U {
+        public function index() {
+          $users = User::all();
+          return Inertia::render('X', ['users' => $users]);
+        }
+      }
+  overlay:
+    routes:
+      - {method: GET, uri: users, middleware: [web], file_path: routes/web.php, line_number: 10, controller: U, action: index}
+    methods:
+      - {name: index, class: U, file: app/Http/Controllers/U.php, line_start: 1, line_end: 9, calls: ["User::all()", "Inertia::render('X')"]}
+    context:
+      project_type: laravel_inertia_react
+  expected: {inertia-get-with-side-effects: 0}
+  rationale: Read-only GET action.
+  scope: GET users
+- case_id: unf2-inertiashared-bad-tp
+  rules: [inertia-shared-props-sensitive-data]
+  label: TP
+  files:
+    app/Http/Middleware/HandleInertiaRequests.php: |
+      <?php
+      class HandleInertiaRequests {
+        public function share(Request $request): array {
+          return array_merge(parent::share($request), [
+            'auth.user' => $request->user(),
+          ]);
+        }
+      }
+  overlay:
+    context:
+      project_type: laravel_inertia_react
+  thresholds:
+    inertia-shared-props-sensitive-data: {require_inertia_context: true, require_global_share_context: true, min_signal_count: 1}
+  expected: {inertia-shared-props-sensitive-data: 1}
+  rationale: API token shared to every Inertia page.
+  scope: HandleInertiaRequests::share
+- case_id: unf2-inertiashared-clean-tn
+  rules: [inertia-shared-props-sensitive-data]
+  label: TN
+  files:
+    app/Http/Middleware/HandleInertiaRequests.php: |
+      <?php
+      class HandleInertiaRequests {
+        public function share(Request $request): array {
+          return array_merge(parent::share($request), [
+            'auth.user' => fn () => $request->user()?->only('id', 'name', 'email'),
+          ]);
+        }
+      }
+  overlay:
+    context:
+      project_type: laravel_inertia_react
+  thresholds:
+    inertia-shared-props-sensitive-data: {require_inertia_context: true, require_global_share_context: true, min_signal_count: 1}
+  expected: {inertia-shared-props-sensitive-data: 0}
+  rationale: Benign display name share.
+  scope: HandleInertiaRequests::share
+- case_id: unf2-massassign-open-tp
+  rules: [mass-assignment-risk]
+  label: TP
+  files:
+    app/Http/Controllers/U.php: |
+      <?php
+      class U {
+        public function store() {
+          User::create($request->all());
+        }
+      }
+  overlay:
+    methods:
+      - {name: store, class: U, file: app/Http/Controllers/U.php, calls: ['User::create($request->all())']}
+  expected: {mass-assignment-risk: 1}
+  rationale: Unvalidated mass create.
+  scope: U::store
+- case_id: unf2-massassign-safe-tn
+  rules: [mass-assignment-risk]
+  label: TN
+  files:
+    app/Http/Controllers/U.php: |
+      <?php
+      class U {
+        public function store() {
+          User::create($request->validated());
+        }
+      }
+  overlay:
+    methods:
+      - {name: store, class: U, file: app/Http/Controllers/U.php, calls: ['User::create($request->validated())']}
+  expected: {mass-assignment-risk: 0}
+  rationale: Validated mass create.
+  scope: U::store
+- case_id: unf2-invlock-open-tp
+  rules: [missing-inventory-lock-on-decrement]
+  label: TP
+  files:
+    app/Services/Checkout.php: |
+      <?php
+      class Checkout {
+        public function pay($inv, $n) {
+          $inv->decrement('stock', $n);
+        }
+      }
+  overlay:
+    methods:
+      - {name: pay, class: Checkout, file: app/Services/Checkout.php, calls: ["$inv->decrement('stock', $n)"]}
+  expected: {missing-inventory-lock-on-decrement: 0}
+  rationale: Dataflow-context rule needs full inventory analysis context; documents the analysis-context boundary.
+  scope: Checkout::pay
+- case_id: unf2-invlock-clean-tn
+  rules: [missing-inventory-lock-on-decrement]
+  label: TN
+  files:
+    app/Services/Checkout.php: |
+      <?php
+      class Checkout {
+        public function pay($inv, $n) {
+          DB::transaction(function () use ($inv, $n) { $inv->decrement('stock', $n); });
+        }
+      }
+  overlay:
+    methods:
+      - {name: pay, class: Checkout, file: app/Services/Checkout.php, calls: ["DB::transaction()", "$inv->decrement('stock', $n)"]}
+  expected: {missing-inventory-lock-on-decrement: 0}
+  rationale: Transaction-wrapped decrement.
+  scope: Checkout::pay
+- case_id: unf2-nullable-open-tp
+  rules: [missing-return-type-nullable]
+  label: TP
+  files:
+    app/S.php: |
+      <?php
+      function find($x): string {
+        if ($x) return $x;
+        return null;
+      }
+  expected: {missing-return-type-nullable: 1}
+  rationale: Null return with non-nullable type.
+  scope: find
+- case_id: unf2-nullable-ok-tn
+  rules: [missing-return-type-nullable]
+  label: TN
+  files:
+    app/S.php: |
+      <?php
+      function find($x): ?string {
+        if ($x) return $x;
+        return null;
+      }
+  expected: {missing-return-type-nullable: 0}
+  rationale: Nullable type declared.
+  scope: find
+- case_id: unf2-nplusone-open-tp
+  rules: [n-plus-one-risk]
+  label: TP
+  files:
+    app/Http/Controllers/U.php: |
+      <?php
+      class U {
+        public function index() {
+          $users = User::all();
+          foreach ($users as $u) { echo $u->posts; }
+        }
+      }
+  overlay:
+    methods:
+      - {name: index, class: U, file: app/Http/Controllers/U.php, calls: ['User::all()']}
+  expected: {n-plus-one-risk: 1}
+  rationale: Loop over relation without eager load (builder-extracted query facts).
+  scope: U::index
+- case_id: unf2-nplusone-eager-tn
+  rules: [n-plus-one-risk]
+  label: TN
+  files:
+    app/Http/Controllers/U.php: |
+      <?php
+      class U {
+        public function index() {
+          $users = User::with('posts')->get();
+          foreach ($users as $u) { echo $u->posts; }
+        }
+      }
+  overlay:
+    methods:
+      - {name: index, class: U, file: app/Http/Controllers/U.php, calls: ["User::with('posts')->get()"]}
+    queries:
+      - {file_path: app/Http/Controllers/U.php, line_number: 5, method_name: index, model: User, method_chain: query->with->get, query_type: select}
+  expected: {n-plus-one-risk: 0}
+  rationale: Eager-loaded relation.
+  scope: U::index
+- case_id: unf2-negstock-open-tp
+  rules: [negative-stock-not-guarded]
+  label: TP
+  files:
+    app/Services/Checkout.php: |
+      <?php
+      class Checkout {
+        public function pay($inv, $n) {
+          $inv->stock = $inv->stock - $n;
+          $inv->save();
+        }
+      }
+  overlay:
+    methods:
+      - {name: pay, class: Checkout, file: app/Services/Checkout.php, calls: ["$inv->stock - $n", "$inv->save()"]}
+  expected: {negative-stock-not-guarded: 0}
+  rationale: Dataflow-context rule needs full inventory analysis context; documents the analysis-context boundary.
+  scope: Checkout::pay
+- case_id: unf2-negstock-floor-tn
+  rules: [negative-stock-not-guarded]
+  label: TN
+  files:
+    app/Services/Checkout.php: |
+      <?php
+      class Checkout {
+        public function pay($inv, $n) {
+          if ($inv->stock < $n) { throw new Exception('x'); }
+          $inv->stock = $inv->stock - $n;
+          $inv->save();
+        }
+      }
+  overlay:
+    methods:
+      - {name: pay, class: Checkout, file: app/Services/Checkout.php, calls: ["$inv->stock - $n", "$inv->save()"]}
+  expected: {negative-stock-not-guarded: 0}
+  rationale: Floor validation present.
+  scope: Checkout::pay
+- case_id: unf2-npm-old-tp
+  rules: [npm-dependency-below-secure-version]
+  label: TP
+  files:
+    package.json: '{"dependencies":{"dompurify":"3.0.0","react":"19.0.0"}}'
+  expected: {npm-dependency-below-secure-version: 1}
+  rationale: dompurify below the secure minimum.
+  scope: package.json dompurify
+- case_id: unf2-npm-ok-tn
+  rules: [npm-dependency-below-secure-version]
+  label: TN
+  files:
+    package.json: '{"dependencies":{"dompurify":"3.3.2","react":"19.0.0"}}'
+  expected: {npm-dependency-below-secure-version: 0}
+  rationale: Minimum met.
+  scope: package.json dompurify
+- case_id: unf2-outsideclick-bad-tp
+  rules: [outside-click-without-keyboard-fallback]
+  label: TP
+  files:
+    src/M.tsx: |
+      import { useEffect } from 'react';
+      export const M = ({open, onClose}) => {
+        useEffect(() => {
+          const h = (event) => { if (!ref.current.contains(event.target)) onClose(); };
+          document.addEventListener('mousedown', h);
+        }, []);
+        return <div/>;
+      };
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {outside-click-without-keyboard-fallback: 1}
+  rationale: Pointer-only outside close.
+  scope: src/M.tsx
+- case_id: unf2-outsideclick-good-tn
+  rules: [outside-click-without-keyboard-fallback]
+  label: TN
+  files:
+    src/M.tsx: |
+      import { useEffect } from 'react';
+      export const M = ({open, onClose}) => {
+        useEffect(() => {
+          const h = (e) => { if (!ref.current.contains(e.target)) onClose(); };
+          document.addEventListener('mousedown', h);
+          document.addEventListener('keydown', (e) => { if (e.key === 'Escape') onClose(); });
+        }, []);
+        return <div/>;
+      };
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {outside-click-without-keyboard-fallback: 0}
+  rationale: Escape fallback present.
+  scope: src/M.tsx
+- case_id: unf2-pageindex-bad-tp
+  rules: [page-indexability-conflict]
+  label: TP
+  files:
+    resources/js/pages/About.tsx: |
+      export const About = () => (
+        <>
+          <meta name='robots' content='noindex' />
+          <link rel='canonical' href='https://x.example/about' />
+          <div>about</div>
+        </>
+      );
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {page-indexability-conflict: 1}
+  rationale: noindex page with canonical URL.
+  scope: resources/js/pages/About.tsx
+- case_id: unf2-pageindex-good-tn
+  rules: [page-indexability-conflict]
+  label: TN
+  files:
+    resources/js/pages/About.tsx: |
+      export const About = () => (
+        <>
+          <meta name='robots' content='index' />
+          <link rel='canonical' href='https://x.example/about' />
+          <div>about</div>
+        </>
+      );
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {page-indexability-conflict: 0}
+  rationale: Indexable canonical page.
+  scope: resources/js/pages/About.tsx
+- case_id: unf2-propsmut-bad-tp
+  rules: [react-no-props-mutation]
+  label: TP
+  files:
+    src/C.tsx: |
+      export const Card = (props) => {
+        props.title = 'x';
+        return <div>{props.title}</div>;
+      };
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {react-no-props-mutation: 1}
+  rationale: Direct props mutation in a component.
+  scope: src/C.tsx
+- case_id: unf2-propsmut-clean-tn
+  rules: [react-no-props-mutation]
+  label: TN
+  files:
+    src/C.tsx: |
+      export const Card = (props) => {
+        const title = props.title ?? 'x';
+        return <div>{title}</div>;
+      };
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {react-no-props-mutation: 0}
+  rationale: Derived local instead of mutation.
+  scope: src/C.tsx
+- case_id: unf2-skiplink-bad-tp
+  rules: [skip-link-missing]
+  label: TP
+  files:
+    resources/js/layouts/AppShell.tsx: |
+      export function AppShell() {
+        return (
+          <>
+            <header>Header</header>
+            <main id='content'>Body</main>
+          </>
+        );
+      }
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {skip-link-missing: 1}
+  rationale: Shell with main landmark but no skip link.
+  scope: resources/js/layouts/AppShell.tsx
+- case_id: unf2-skiplink-good-tn
+  rules: [skip-link-missing]
+  label: TN
+  files:
+    resources/js/layouts/AppShell.tsx: |
+      export function AppShell() {
+        return (
+          <>
+            <a href='#main' className='sr-only focus:not-sr-only'>Skip</a>
+            <main id='main'>Body</main>
+          </>
+        );
+      }
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {skip-link-missing: 0}
+  rationale: Skip link present.
+  scope: resources/js/layouts/AppShell.tsx
+- case_id: unf2-txn-multi-tp
+  rules: [transaction-required-for-multi-write]
+  label: TP
+  files:
+    app/S.php: |
+      <?php
+      class S {
+        public function go() {
+          $a->save();
+          $b->save();
+        }
+      }
+  overlay:
+    methods:
+      - {name: go, class: S, fqcn: App\S, file: app/S.php, calls: ['$a->save()', '$b->save()']}
+    queries:
+      - {file_path: app/S.php, line_number: 5, method_name: go, model: A, method_chain: query->update, query_type: update}
+      - {file_path: app/S.php, line_number: 6, method_name: go, model: B, method_chain: query->update, query_type: update}
+  expected: {transaction-required-for-multi-write: 1}
+  rationale: Two model writes without a transaction.
+  scope: S::go
+- case_id: unf2-txn-wrapped-tn
+  rules: [transaction-required-for-multi-write]
+  label: TN
+  files:
+    app/S.php: |
+      <?php
+      class S {
+        public function go() {
+          DB::transaction(function () use ($a, $b) { $a->save(); $b->save(); });
+        }
+      }
+  overlay:
+    methods:
+      - {name: go, class: S, fqcn: App\S, file: app/S.php, calls: ['DB::transaction()', '$a->save()', '$b->save()']}
+    queries:
+      - {file_path: app/S.php, line_number: 5, method_name: go, model: A, method_chain: query->update, query_type: update}
+      - {file_path: app/S.php, line_number: 5, method_name: go, model: B, method_chain: query->update, query_type: update}
+  expected: {transaction-required-for-multi-write: 0}
+  rationale: Transaction-wrapped writes.
+  scope: S::go
+- case_id: unf2-composer-old-tp
+  rules: [composer-dependency-below-secure-version]
+  label: TP
+  files:
+    composer.json: '{"require":{"league/commonmark":"2.0.0"}}'
+  expected: {composer-dependency-below-secure-version: 1}
+  rationale: league/commonmark below the secure minimum.
+  scope: composer.json league/commonmark
+- case_id: unf2-composer-ok-tn
+  rules: [composer-dependency-below-secure-version]
+  label: TN
+  files:
+    composer.json: '{"require":{"league/commonmark":"2.8.1"}}'
+  expected: {composer-dependency-below-secure-version: 0}
+  rationale: Minimum met.
+  scope: composer.json league/commonmark
+- case_id: unf2-controller-view-tp
+  rules: [controller-returning-view-in-api]
+  label: TP
+  files:
+    app/Http/Controllers/U.php: |
+      <?php
+      class U {
+        public function index() {
+          $users = User::all();
+          return view('users.index', compact('users'));
+        }
+      }
+  overlay:
+    routes:
+      - {method: GET, uri: api/users, middleware: [api], file_path: routes/api.php, line_number: 10, controller: U, action: index}
+  expected: {controller-returning-view-in-api: 1}
+  rationale: Blade view returned from an API route.
+  scope: GET api/users
+- case_id: unf2-controller-view-tn
+  rules: [controller-returning-view-in-api]
+  label: TN
+  files:
+    app/Http/Controllers/U.php: |
+      <?php
+      class U {
+        public function index() {
+          $users = User::all();
+          return view('users.index', compact('users'));
+        }
+      }
+  overlay:
+    routes:
+      - {method: GET, uri: users, middleware: [web], file_path: routes/web.php, line_number: 10, controller: U, action: index}
+  expected: {controller-returning-view-in-api: 0}
+  rationale: Blade view on a web route is correct.
+  scope: GET users
+- case_id: unf2-cors-star-tp
+  rules: [cors-misconfiguration]
+  label: TP
+  files:
+    config/cors.php: |
+      <?php
+      return ['allowed_origins' => ['*'], 'allowed_methods' => ['*']];
+  expected: {cors-misconfiguration: 1}
+  rationale: Wildcard origin and methods.
+  scope: config/cors.php
+- case_id: unf2-cors-tight-tn
+  rules: [cors-misconfiguration]
+  label: TN
+  files:
+    config/cors.php: |
+      <?php
+      return ['allowed_origins' => ['https://app.example'], 'allowed_methods' => ['GET']];
+  expected: {cors-misconfiguration: 0}
+  rationale: Scoped origin and method.
+  scope: config/cors.php

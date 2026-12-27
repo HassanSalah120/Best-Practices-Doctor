@@ -107,6 +107,8 @@ class ApiResourceUsageRule(Rule):
         fp_lower = fp.lower()
         if any(allow in fp_lower for allow in self._ALLOWLIST_PATHS):
             return []
+        if not (fp_lower.endswith("controller.php") or "/controllers/" in fp_lower):
+            return []
 
         require_api_context = bool(self.get_threshold("require_api_context", True))
         api_context, api_evidence = self._detect_api_context(file_path, content, facts)

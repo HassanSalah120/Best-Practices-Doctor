@@ -34,6 +34,9 @@ class RuleResult:
     findings: list[Finding] = field(default_factory=list)
     skipped: bool = False
     skip_reason: str = ""
+    abstained: bool = False
+    abstention_reason: str = ""
+    required_evidence: list[str] = field(default_factory=list)
     execution_time_ms: float = 0.0
 
 
@@ -85,6 +88,10 @@ class Rule(ABC):
 
     # Project types this rule applies to (empty = all)
     applicable_project_types: list[str] = []
+
+    # Facts required to run this rule without abstaining (Q4.6)
+    required_facts: list[str] = []
+    evidence_needed: list[str] = []
 
     def __init__(self, config: RuleConfig | None = None):
         self.config = config or RuleConfig()
@@ -221,6 +228,25 @@ class Rule(ABC):
         """
         return []
 
+    def should_abstain(self, facts: Facts) -> tuple[bool, str]:
+        """
+        Check if this rule should abstain from emission due to missing, unknown,
+        unsupported, or parser-error facts (Q4.7).
+        """
+        from schemas.facts import FactStatus
+
+        for req in self.required_facts:
+            status = facts.get_fact_status(req)
+            if status in (FactStatus.UNKNOWN, FactStatus.UNSUPPORTED, FactStatus.PARSER_ERROR):
+                evidence = facts.fact_evidence.get(req)
+                err_detail = f": {evidence.parser_error}" if evidence and evidence.parser_error else ""
+                return (
+                    True,
+                    f"Abstained: Required evidence '{req}' is {status.value}{err_detail}. "
+                    f"Rule abstains rather than producing false proof.",
+                )
+        return (False, "")
+
     def run(
         self,
         facts: Facts,
@@ -243,6 +269,16 @@ class Rule(ABC):
                 result.skip_reason = "Disabled"
             else:
                 result.skip_reason = "Not applicable to this project type"
+            return result
+
+        # Check evidence abstention (Q4.7)
+        abstained, abstain_reason = self.should_abstain(facts)
+        if abstained:
+            result.skipped = True
+            result.skip_reason = abstain_reason
+            result.abstained = True
+            result.abstention_reason = abstain_reason
+            result.required_evidence = list(self.required_facts or self.evidence_needed)
             return result
 
         # Run analysis
@@ -277,6 +313,8 @@ class Rule(ABC):
         evidence_signals: list[str] | None = None,
         metadata: dict[str, object] | None = None,
         score_impact: int = 0,
+        why_flagged: str | None = None,
+        why_not_ignored: str | None = None,
     ) -> Finding:
         """Helper to create a Finding with rule context."""
         resolved_severity = severity or self.severity
@@ -315,6 +353,13 @@ class Rule(ABC):
             else:
                 metadata_payload["decision_profile"] = runtime_profile
 
+        flagged_reason = why_flagged
+        if not flagged_reason:
+            if evidence:
+                flagged_reason = f"Emitted by rule '{self.id}' with evidence: {', '.join(evidence)}"
+            else:
+                flagged_reason = f"Emitted by rule '{self.id}'"
+
         return Finding(
             rule_id=self.id,
             title=title,
@@ -327,6 +372,8 @@ class Rule(ABC):
             line_end=line_end,
             description=description,
             why_it_matters=why,
+            why_flagged=flagged_reason,
+            why_not_ignored=why_not_ignored,
             suggested_fix=fix,
             code_example=code_example,
             score_impact=max(0, int(round(score_impact))),

@@ -8,6 +8,14 @@ from schemas.finding import Category, Finding, Severity
 from schemas.metrics import MethodMetrics
 
 
+_NON_MODEL_FACADES = {
+    "File", "Storage", "Cache", "Redis", "Http", "Route", "Log", "Event",
+    "Config", "Schema", "Gate", "Auth", "Session", "Cookie", "Crypt",
+    "Hash", "Validator", "Response", "Request", "Str", "Arr", "Carbon",
+    "Artisan", "App", "URL", "Lang", "View", "Blade",
+}
+
+
 class EagerLoadingRule(Rule):
     severity_weight = 0
     confidence = 'low'
@@ -57,6 +65,17 @@ class EagerLoadingRule(Rule):
                 continue
             # Skip non-SELECT queries (INSERT, UPDATE, DELETE) - N+1 only applies to SELECT
             if q.query_type != "select":
+                continue
+            if q.model in _NON_MODEL_FACADES:
+                continue
+            chain_lower = (q.method_chain or "").lower()
+            if any(term in chain_lower for term in ("lockforupdate", "sharedlock", "wherein")):
+                continue
+            if chain_lower.endswith("exists") or chain_lower.endswith("doesntexist"):
+                continue
+            if "table->count" in chain_lower:
+                continue
+            if "limit" in chain_lower:
                 continue
 
             findings.append(self._create_finding(q))

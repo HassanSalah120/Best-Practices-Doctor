@@ -1,4 +1,4 @@
-﻿from __future__ import annotations
+from __future__ import annotations
 
 from analysis.dataflow import GlobalDataflowAnalyzer
 from analysis.facts_builder import FactsBuilder

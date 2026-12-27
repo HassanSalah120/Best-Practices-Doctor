@@ -75,6 +75,8 @@ class LongPageNoTocRule(Rule):
         re.compile(r"/portal/", re.IGNORECASE),  # Portal sections
         re.compile(r"GlobalSettings", re.IGNORECASE),  # Global settings
         re.compile(r"System", re.IGNORECASE),  # System pages
+        re.compile(r"/(?:Claims|Payments|Invoices|Appointments|Patients|Encounters|Billing|Prescriptions|Documents)/", re.IGNORECASE),
+        re.compile(r"/(?:Show|Edit|Create|Form)\.tsx?$", re.IGNORECASE),
     ]
 
     _ALLOWLIST_PATHS = (
@@ -125,6 +127,15 @@ class LongPageNoTocRule(Rule):
         # Skip dashboard/SPA pages that don't need TOC
         is_dashboard_page = any(p.search(file_path) for p in self._DASHBOARD_PATTERNS)
         if is_dashboard_page:
+            return findings
+
+        # Skip authenticated app views using layout wrappers
+        has_app_layout = re.search(
+            r"<(?:AuthenticatedLayout|ClinicLayout|PatientPortalLayout|AppLayout|AdminLayout|DashboardLayout|PortalLayout)\b",
+            content,
+            re.IGNORECASE,
+        )
+        if has_app_layout:
             return findings
 
         # Skip pages that use tabs (they have built-in section navigation)

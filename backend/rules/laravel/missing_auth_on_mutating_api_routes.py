@@ -39,6 +39,13 @@ class MissingAuthOnMutatingApiRoutesRule(Rule):
         r"(login|logout|register|forgot|reset|verify|verification|password|otp|twofactor|token|csrf|webhook|health|status|ping)",
         re.IGNORECASE,
     )
+    # Intentionally guest-accessible public surfaces (contact/newsletter-style
+    # flows) are outside the auth-middleware scope. Mirrors the rate-limiting
+    # wrapper's public-form taxonomy.
+    _public_form = re.compile(
+        r"(^|/)(contact|feedback|support|newsletter|lead|request-demo|demo-request)(/|$)",
+        re.IGNORECASE,
+    )
     _state_changing = {"post", "put", "patch", "delete", "any"}
     severity_weight = 0
     confidence = 'high'
@@ -104,7 +111,40 @@ class MissingAuthOnMutatingApiRoutesRule(Rule):
     def _has_auth_middleware(self, middleware: list[str]) -> bool:
         from rules.laravel._route_helpers import middleware_bases
 
-        return bool(middleware_bases(middleware) & {"auth", "sanctum", "passport", "jwt", "token.auth"})
+        bases = middleware_bases(middleware)
+        if bases & {"auth", "sanctum", "passport", "jwt", "token.auth", "can", "signed", "bearer", "token"}:
+            return True
+
+        # Direct token/auth middleware recognition (e.g. fhir.auth, api.auth, AuthenticateFhir)
+        for item in middleware or []:
+            low = str(item or "").strip().lower()
+            if any(k in low for k in ("auth", "sanctum", "passport", "jwt", "token")):
+                return True
+        return False
+
+    def _is_read_only_query_operation(self, uri: str, action: str, controller: str) -> bool:
+        """FHIR terminology and complex query endpoints that allow POST for payload parameters without mutating state."""
+        action_low = (action or "").strip().lower()
+        uri_low = (uri or "").strip().lower()
+        controller_low = (controller or "").strip().lower()
+
+        # FHIR RPC query operations
+        fhir_read_operations = {"$translate", "$lookup", "$subsumes", "$expand", "$validate-code", "$validate", "$everything"}
+        if any(op in uri_low for op in fhir_read_operations):
+            return True
+
+        # Read-only controller actions that accept POST for large search payloads
+        if any(tok in controller_low for tok in ("terminology", "search", "lookup")):
+            if action_low in {"translate", "lookup", "subsumes", "expand", "validate", "validatecode", "search", "read"}:
+                return True
+
+        return False
+
+    def _is_public_form(self, uri: str) -> bool:
+        u = (uri or "").strip().strip("/")
+        if not u:
+            return False
+        return bool(self._public_form.search(u))
 
     def _is_public_auth_action(self, controller: str, action: str) -> bool:
         payload = f"{controller}@{action}"
@@ -132,6 +172,10 @@ class MissingAuthOnMutatingApiRoutesRule(Rule):
             if respect_public_allowlist and self._is_public_uri(uri):
                 continue
             if respect_public_allowlist and self._is_public_auth_action(controller, action):
+                continue
+            if self._is_public_form(uri):
+                continue
+            if self._is_read_only_query_operation(uri, action, controller):
                 continue
             if self._has_auth_middleware(route.middleware or []):
                 continue

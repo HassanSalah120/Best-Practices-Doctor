@@ -1,0 +1,149 @@
+# Corpus: accessibility-focus (family T) + react-list-keys (family G) shared fixtures.
+- case_id: focus-css-outline-none
+  family: accessibility-focus
+  rules: [css-focus-outline-without-replacement]
+  label: TP
+  files:
+    src/a.css: ".btn:focus { outline: none; }\n"
+  expected: {css-focus-outline-without-replacement: 1}
+  rationale: Removed outline with no replacement.
+  scope: src/a.css .btn:focus
+- case_id: focus-css-outline-replaced
+  family: accessibility-focus
+  rules: [css-focus-outline-without-replacement]
+  label: TN
+  files:
+    src/a.css: ".btn:focus { outline: none; box-shadow: 0 0 0 2px blue; }\n"
+  expected: {css-focus-outline-without-replacement: 0}
+  rationale: Visible box-shadow replacement.
+  scope: src/a.css .btn:focus
+- case_id: focus-tw-outline-none
+  family: accessibility-focus
+  rules: [focus-indicator-missing]
+  label: TP
+  files:
+    resources/js/components/buttons/ActionButton.tsx: |
+      export function ActionButton() {
+        return <button className="focus:outline-none">Save</button>;
+      }
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {focus-indicator-missing: 1}
+  rationale: Tailwind outline removal without replacement.
+  scope: ActionButton class
+- case_id: focus-tw-ring
+  family: accessibility-focus
+  rules: [focus-indicator-missing]
+  label: TN
+  files:
+    resources/js/components/buttons/ActionButton.tsx: |
+      export function ActionButton() {
+        return <button className="focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500">Save</button>;
+      }
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {focus-indicator-missing: 0}
+  rationale: Ring replacement present.
+  scope: ActionButton class
+- case_id: focus-dialog-no-restore
+  family: accessibility-focus
+  rules: [dialog-focus-restore-missing]
+  label: TP
+  files:
+    resources/js/components/modals/DeleteModal.tsx: |
+      export function DeleteModal() {
+        return (
+          <DialogContent role="dialog" onOpenChange={setOpen}>
+            Confirm
+          </DialogContent>
+        );
+      }
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {dialog-focus-restore-missing: 1}
+  rationale: Dialog without focus restoration.
+  scope: DeleteModal DialogContent
+- case_id: focus-dialog-restore
+  family: accessibility-focus
+  rules: [dialog-focus-restore-missing]
+  label: TN
+  files:
+    resources/js/components/modals/DeleteModal.tsx: |
+      export function DeleteModal() {
+        return (
+          <DialogContent role="dialog" onOpenChange={setOpen} onCloseAutoFocus={restoreFocus}>
+            Confirm
+          </DialogContent>
+        );
+      }
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {dialog-focus-restore-missing: 0}
+  rationale: Restore handler present.
+  scope: DeleteModal DialogContent
+- case_id: focus-modal-no-trap
+  family: accessibility-focus
+  rules: [modal-trap-focus]
+  label: TP
+  files:
+    src/M.tsx: "export const M = ({open}) => open ? <div role='dialog'><p>hi</p></div> : null;\n"
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {modal-trap-focus: 1}
+  rationale: Dialog without focus trap yields one finding (Phase 04 deduplicated).
+  scope: M dialog
+- case_id: keys-no-key
+  family: react-list-keys
+  rules: [missing-key-on-list-render, react-no-array-index-key, react-no-random-key, unstable-react-key]
+  label: TP
+  files:
+    src/L.tsx: "export const L = ({items}) => <ul>{items.map(i => <li>{i.name}</li>)}</ul>;\n"
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected:
+    missing-key-on-list-render: 1
+    react-no-array-index-key: 0
+    react-no-random-key: 0
+    unstable-react-key: 0
+  rationale: Absent key fires only the missing-key rule.
+  scope: L list render
+- case_id: keys-index
+  family: react-list-keys
+  rules: [missing-key-on-list-render, react-no-array-index-key, react-no-random-key, unstable-react-key]
+  label: TP
+  files:
+    src/L.tsx: "export const L = ({items}) => <ul>{items.map((i, idx) => <li key={idx}>{i.name}</li>)}</ul>;\n"
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected:
+    missing-key-on-list-render: 0
+    react-no-array-index-key: 1
+    react-no-random-key: 0
+    unstable-react-key: 1
+  expected_public: [react-no-array-index-key]
+  engine: true
+  rationale: Index key fires specific + generic pre-dedupe; specific owns the final finding (Phase 04).
+  scope: L key usage
+- case_id: keys-random
+  family: react-list-keys
+  rules: [missing-key-on-list-render, react-no-array-index-key, react-no-random-key, unstable-react-key]
+  label: TP
+  files:
+    src/L.tsx: "export const L = ({items}) => <ul>{items.map(i => <li key={Math.random()}>{i.name}</li>)}</ul>;\n"
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected:
+    missing-key-on-list-render: 0
+    react-no-array-index-key: 0
+    react-no-random-key: 1
+    unstable-react-key: 1
+  expected_public: [react-no-random-key]
+  engine: true
+  rationale: Random key fires specific + generic pre-dedupe; specific owns the final finding (Phase 04).
+  scope: L key usage
+- case_id: keys-stable
+  family: react-list-keys
+  rules: [missing-key-on-list-render, react-no-array-index-key, react-no-random-key, unstable-react-key]
+  label: TN
+  files:
+    src/L.tsx: "export const L = ({items}) => <ul>{items.map(i => <li key={i.id}>{i.name}</li>)}</ul>;\n"
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected:
+    missing-key-on-list-render: 0
+    react-no-array-index-key: 0
+    react-no-random-key: 0
+    unstable-react-key: 0
+  rationale: Stable id key silences all.
+  scope: L key usage

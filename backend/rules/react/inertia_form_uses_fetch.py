@@ -60,6 +60,8 @@ class InertiaFormUsesFetchRule(Rule):
         submission = self._form_submission_source(text)
         if not submission or ("fetch(" not in submission and "axios." not in submission):
             return []
+        if self._is_intentional_api_flow(submission, file_path):
+            return []
 
         return [
             self.create_finding(
@@ -192,3 +194,22 @@ class InertiaFormUsesFetchRule(Rule):
                 if depth == 0:
                     return text[open_brace : index + 1]
         return ""
+
+    def _is_intentional_api_flow(self, submission: str, file_path: str) -> bool:
+        """Exempt forms that deliberately consume JSON response data or target APIs outside Inertia."""
+        text = submission.lower()
+        norm_path = file_path.replace("\\", "/").lower()
+        if any(token in norm_path for token in (
+            "interoperability", "integration", "webhook", "api/", "fhir", "oauth"
+        )):
+            return True
+        if any(token in text for token in (
+            "response.data", "res.data", ".json()", "blob()",
+            "interoperability", "rotate", "oauth", "jwks", "fhir",
+            "webhook", "token", "/api/", "api.", "download",
+        )):
+            return True
+        if re.search(r"axios\.[a-z]+<[^>]+>", submission):
+            # Typed API call returning custom JSON payload to React state
+            return True
+        return False

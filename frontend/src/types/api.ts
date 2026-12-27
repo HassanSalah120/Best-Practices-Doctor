@@ -19,9 +19,25 @@ export const Category = {
   VALIDATION: "validation",
   PERFORMANCE: "performance",
   REACT_BEST_PRACTICE: "react_best_practice",
+  DATA_INTEGRITY: "data_integrity",
+  OBSERVABILITY: "observability",
+  OPERATIONS: "operations",
+  RELIABILITY: "reliability",
+  SEO: "seo",
+  COMPATIBILITY: "compatibility",
 } as const;
 
 export type Category = (typeof Category)[keyof typeof Category];
+
+export const FindingClassification = {
+  DEFECT: "defect",
+  RISK: "risk",
+  ADVISORY: "advisory",
+} as const;
+
+export type FindingClassification =
+  (typeof FindingClassification)[keyof typeof FindingClassification];
+
 
 export interface Finding {
   id: string;
@@ -37,13 +53,15 @@ export interface Finding {
   context?: string;
   suggested_fix?: string;
   why_it_matters?: string;
+  why_flagged?: string | null;
+  why_not_ignored?: string | null;
   evidence_signals?: string[];
   related_files?: string[];
   related_methods?: string[];
   code_example?: string | null;
   score_impact?: number;
   tags?: string[];
-  classification?: "defect" | "risk" | "advisory";
+  classification?: FindingClassification;
   confidence?: number;
   metadata?: FindingMetadata;
 }
@@ -137,7 +155,26 @@ export interface ActionItem {
   suggested_fix?: string;
   priority: number;
   max_severity: Severity;
-  classification?: "defect" | "risk" | "advisory";
+  classification?: FindingClassification;
+  finding_fingerprints: string[];
+  files: string[];
+}
+
+export interface TriageItem {
+  id: string;
+  rule_id: string;
+  category: string;
+  title: string;
+  strategy: string;
+  recommendation: "fix_now" | "schedule_next" | "ignore_safely_candidate" | string;
+  impact: number;
+  risk: number;
+  effort: number;
+  context_multiplier: number;
+  triage_score: number;
+  rationale: string;
+  max_severity: Severity;
+  classification?: FindingClassification;
   finding_fingerprints: string[];
   files: string[];
 }
@@ -328,9 +365,14 @@ export interface ScanReport {
   findings_by_classification?: Record<string, number>;
   file_summaries: FileSummary[];
   action_plan?: ActionItem[];
+  triage_plan?: TriageItem[];
+  top_5_first?: string[];
+  safe_to_defer?: string[];
   summary: string;
   ruleset_path?: string | null;
   rules_executed?: string[];
+  rules_effective?: string[];
+  rules_abstained?: string[];
   category_breakdown?: Record<string, CategoryScore>;
   complexity_hotspots?: ComplexityHotspot[];
   duplication_hotspots?: DuplicationHotspot[];
@@ -360,6 +402,10 @@ export interface RuleDecisionProfile {
 
 export interface FindingMetadata {
   decision_profile?: RuleDecisionProfile;
+  suppressed_overlap_rules?: string[];
+  source_rule_id?: string;
+  source_rule_ids?: string[];
+  overlap_group?: string;
   analysis_contract?: string;
   trace_quality?: string;
   confidence_basis?: string;
@@ -440,12 +486,23 @@ export interface ProjectContextSuggestionResponse {
   pinned_context?: ScanProjectContextOverrides;
 }
 
+export interface RuleExecutionDebug {
+  id: string;
+  status: "executed" | "skipped" | "abstained" | string;
+  skip_reason?: string;
+  abstained?: boolean;
+  abstention_reason?: string;
+  finding_count?: number;
+  execution_time_ms?: number;
+}
+
 export interface AnalysisDebug {
   project_context?: ProjectContextDebug;
   requested_project_context?: ScanProjectContextOverrides;
   analysis_performance?: AnalysisPerformanceDebug;
   pipeline_stages?: PipelineStagesDebug;
   pipeline_cache?: PipelineCacheDebug;
+  rule_execution?: RuleExecutionDebug[];
   [key: string]: unknown;
 }
 
@@ -617,3 +674,44 @@ export interface ProjectExplainerResponse {
   };
   meta?: Record<string, unknown>;
 }
+
+export interface AddSuppressionRequest {
+  fingerprint?: string;
+  rule_id?: string;
+  file_pattern?: string;
+  reason: string;
+  until?: string;
+  created_by?: string;
+  file?: string;
+  line_start?: number;
+  line_end?: number;
+}
+
+export interface SuppressionResult {
+  id: string;
+  rule_id: string;
+  file_pattern: string;
+  line_start: number | null;
+  line_end: number | null;
+  reason: string;
+  until: string | null;
+  created_at: string;
+  created_by: string;
+}
+
+export interface SuppressionListResult {
+  suppressions: SuppressionResult[];
+  total: number;
+}
+
+export interface ClearExpiredSuppressionsResult {
+  status: string;
+  removed_count: number;
+}
+
+export interface ApiErrorPayload {
+  detail?: string | Array<{ msg?: string; loc?: (string | number)[] }>;
+  error?: string;
+  diagnostic_id?: string;
+}
+

@@ -1,0 +1,5740 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Best Practices Doctor",
+    "description": "Local Laravel/PHP code quality auditor",
+    "version": "1.0.0"
+  },
+  "paths": {
+    "/api/health": {
+      "get": {
+        "summary": "Health Check",
+        "description": "Health check endpoint for Tauri/Frontend.",
+        "operationId": "health_check_api_health_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/ai/status": {
+      "get": {
+        "summary": "Get Ai Provider Status",
+        "description": "Return local AI configuration and privacy requirements without exposing credentials.",
+        "operationId": "get_ai_provider_status_api_ai_status_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AiProviderStatus"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/ai/models": {
+      "get": {
+        "summary": "Get Ai Models",
+        "description": "Verify configured model availability against OpenCode's model catalogue.",
+        "operationId": "get_ai_models_api_ai_models_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/context/suggest": {
+      "post": {
+        "summary": "Suggest Project Context",
+        "description": "Build a lightweight pre-scan context suggestion from project structure.\n\nThis powers the setup UI so users can accept/edit detected context before a full scan.",
+        "operationId": "suggest_project_context_api_context_suggest_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ContextSuggestRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/project/changes": {
+      "post": {
+        "summary": "Detect Project Changes",
+        "description": "Detect changed files for a project before starting a differential scan.",
+        "operationId": "detect_project_changes_api_project_changes_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProjectChangesRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/scan": {
+      "post": {
+        "summary": "Start Scan",
+        "description": "Start a new code quality scan.",
+        "operationId": "start_scan_api_scan_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ScanRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScanResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/scan/{job_id}": {
+      "get": {
+        "summary": "Get Scan Status",
+        "description": "Get scan status or results.",
+        "operationId": "get_scan_status_api_scan__job_id__get",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/scan/{job_id}/ai-analyze": {
+      "post": {
+        "summary": "Ai Analyze Scan",
+        "description": "Run an explicit, consent-gated AI audit over a completed scan report.",
+        "operationId": "ai_analyze_scan_api_scan__job_id__ai_analyze_post",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AiAnalyzeRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AiAnalysisResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/scan/{job_id}/ai-analysis": {
+      "get": {
+        "summary": "Get Latest Ai Analysis",
+        "description": "Return the latest in-memory AI analysis for this scan without making a provider call.",
+        "operationId": "get_latest_ai_analysis_api_scan__job_id__ai_analysis_get",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AiAnalysisResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/scan/{job_id}/sarif": {
+      "get": {
+        "summary": "Get Scan Sarif",
+        "description": "Get completed scan findings as SARIF 2.1.0 JSON.",
+        "operationId": "get_scan_sarif_api_scan__job_id__sarif_get",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/scan/{job_id}/runtime-contracts": {
+      "get": {
+        "summary": "Get Runtime Contracts",
+        "description": "Get Runtime Contract Guard summary for a completed scan.",
+        "operationId": "get_runtime_contracts_api_scan__job_id__runtime_contracts_get",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeContractSummary"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/scan/{job_id}/runtime-contracts/tests": {
+      "get": {
+        "summary": "Get Runtime Contract Tests",
+        "description": "Get generated Runtime Contract Guard test artifacts.",
+        "operationId": "get_runtime_contract_tests_api_scan__job_id__runtime_contracts_tests_get",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/scan/{job_id}/agent-rules": {
+      "get": {
+        "summary": "Get Scan Agent Rules",
+        "description": "Preview generated AI-agent project rule files for a completed scan.",
+        "operationId": "get_scan_agent_rules_api_scan__job_id__agent_rules_get",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/scan/{job_id}/agent-rules/download.zip": {
+      "get": {
+        "summary": "Download Scan Agent Rules Zip",
+        "description": "Download generated AI-agent project rule files as a path-preserving ZIP archive.",
+        "operationId": "download_scan_agent_rules_zip_api_scan__job_id__agent_rules_download_zip_get",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/scan/{job_id}/agent-rules/write": {
+      "post": {
+        "summary": "Write Scan Agent Rules",
+        "description": "Write or regenerate AI-agent project rule files for a completed scan.",
+        "operationId": "write_scan_agent_rules_api_scan__job_id__agent_rules_write_post",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          },
+          {
+            "name": "dry_run",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "description": "Preview create/update/skip actions without writing files",
+              "default": false,
+              "title": "Dry Run"
+            },
+            "description": "Preview create/update/skip actions without writing files"
+          },
+          {
+            "name": "include_adapters",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "description": "Whether to write third-party adapters (opt-in; default writes canonical .bpdoctor/agent/ only)",
+              "default": false,
+              "title": "Include Adapters"
+            },
+            "description": "Whether to write third-party adapters (opt-in; default writes canonical .bpdoctor/agent/ only)"
+          },
+          {
+            "name": "adapters",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Optional list of specific adapters to include (e.g. cursor, windsurf, claude, root)",
+              "title": "Adapters"
+            },
+            "description": "Optional list of specific adapters to include (e.g. cursor, windsurf, claude, root)"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/scan/{job_id}/agent-rules/cleanup": {
+      "post": {
+        "summary": "Cleanup Scan Agent Rules",
+        "description": "Audit and clean up legacy BPD-owned files and managed sections (W2.8, W2.9).",
+        "operationId": "cleanup_scan_agent_rules_api_scan__job_id__agent_rules_cleanup_post",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          },
+          {
+            "name": "dry_run",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "description": "Preview cleanup actions without modifying files",
+              "default": true,
+              "title": "Dry Run"
+            },
+            "description": "Preview cleanup actions without modifying files"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/scan/{job_id}/agent-rules/accept-baseline": {
+      "post": {
+        "summary": "Accept Scan Agent Rules Baseline",
+        "description": "Explicitly accept this reviewed scan as the Codex guard baseline.",
+        "operationId": "accept_scan_agent_rules_baseline_api_scan__job_id__agent_rules_accept_baseline_post",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/scan/{job_id}/pr-gate": {
+      "get": {
+        "summary": "Evaluate Scan Pr Gate",
+        "description": "Evaluate PR gate policy against NEW findings (baseline diff).",
+        "operationId": "evaluate_scan_pr_gate_api_scan__job_id__pr_gate_get",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          },
+          {
+            "name": "preset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "PR gate preset (startup|balanced|strict)",
+              "title": "Preset"
+            },
+            "description": "PR gate preset (startup|balanced|strict)"
+          },
+          {
+            "name": "profile",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Baseline profile override",
+              "title": "Profile"
+            },
+            "description": "Baseline profile override"
+          },
+          {
+            "name": "include_sarif",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "description": "Include SARIF payload for blocking findings",
+              "default": false,
+              "title": "Include Sarif"
+            },
+            "description": "Include SARIF payload for blocking findings"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/scan/{job_id}/events": {
+      "get": {
+        "summary": "Scan Events",
+        "description": "SSE endpoint for real-time scan progress.",
+        "operationId": "scan_events_api_scan__job_id__events_get",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/scan/{job_id}/cancel": {
+      "post": {
+        "summary": "Cancel Scan",
+        "description": "Cancel a running scan.",
+        "operationId": "cancel_scan_api_scan__job_id__cancel_post",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/scan/{job_id}/baseline/reset": {
+      "post": {
+        "summary": "Reset Baseline",
+        "description": "Reset the baseline to the current report (clears \"new issues\" for this project).",
+        "operationId": "reset_baseline_api_scan__job_id__baseline_reset_post",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScanReport"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/scan/{job_id}/baseline": {
+      "get": {
+        "summary": "Compare Baseline",
+        "description": "Compare current report with persisted baseline snapshot without mutating baseline.",
+        "operationId": "compare_baseline_api_scan__job_id__baseline_get",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          },
+          {
+            "name": "profile",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Profile"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BaselineCompareResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/scan/{job_id}/baseline/save": {
+      "post": {
+        "summary": "Save Baseline",
+        "description": "Save baseline snapshot from current report findings and clear new-issue delta.",
+        "operationId": "save_baseline_api_scan__job_id__baseline_save_post",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          },
+          {
+            "name": "profile",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Profile"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScanReport"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/scan/{job_id}/files": {
+      "get": {
+        "summary": "Get Scan Files",
+        "description": "Get list of files with issues.",
+        "operationId": "get_scan_files_api_scan__job_id__files_get",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/scan/{job_id}/file": {
+      "get": {
+        "summary": "Get File Issues",
+        "description": "Get issues for a specific file.",
+        "operationId": "get_file_issues_api_scan__job_id__file_get",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          },
+          {
+            "name": "path",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "File path",
+              "title": "Path"
+            },
+            "description": "File path"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/scan/{job_id}/file/content": {
+      "get": {
+        "summary": "Get File Content",
+        "description": "Get file content for code view.",
+        "operationId": "get_file_content_api_scan__job_id__file_content_get",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          },
+          {
+            "name": "path",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "File path",
+              "title": "Path"
+            },
+            "description": "File path"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/scan/{job_id}/analysis-context": {
+      "get": {
+        "summary": "Get Analysis Context",
+        "description": "Get dataflow analysis context for a specific file in the scan.",
+        "operationId": "get_analysis_context_api_scan__job_id__analysis_context_get",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          },
+          {
+            "name": "file",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "File path",
+              "title": "File"
+            },
+            "description": "File path"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/scan/{job_id}/project-map": {
+      "get": {
+        "summary": "Get Project Map",
+        "description": "Return project intelligence map with lightweight explainer summary.",
+        "operationId": "get_project_map_api_scan__job_id__project_map_get",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/project-map": {
+      "get": {
+        "summary": "Get Latest Project Map",
+        "description": "Return project map for the latest completed scan.",
+        "operationId": "get_latest_project_map_api_project_map_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/scan/{job_id}/project-explainer": {
+      "get": {
+        "summary": "Get Project Explainer",
+        "description": "Return deep project explainer payload with optional filters.",
+        "operationId": "get_project_explainer_api_scan__job_id__project_explainer_get",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          },
+          {
+            "name": "entry_type",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Entry Type"
+            }
+          },
+          {
+            "name": "entry_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Entry Id"
+            }
+          },
+          {
+            "name": "framework",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Framework"
+            }
+          },
+          {
+            "name": "problems_only",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Problems Only"
+            }
+          },
+          {
+            "name": "include_reverse",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Include Reverse"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/project-explainer": {
+      "get": {
+        "summary": "Get Latest Project Explainer",
+        "description": "Return deep explainer for the latest completed scan.",
+        "operationId": "get_latest_project_explainer_api_project_explainer_get",
+        "parameters": [
+          {
+            "name": "entry_type",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Entry Type"
+            }
+          },
+          {
+            "name": "entry_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Entry Id"
+            }
+          },
+          {
+            "name": "framework",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Framework"
+            }
+          },
+          {
+            "name": "problems_only",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Problems Only"
+            }
+          },
+          {
+            "name": "include_reverse",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Include Reverse"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/scan/{job_id}/findings/{fingerprint}/explain": {
+      "get": {
+        "summary": "Explain Finding",
+        "description": "Return explainability/trust payload for a finding.",
+        "operationId": "explain_finding_api_scan__job_id__findings__fingerprint__explain_get",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          },
+          {
+            "name": "fingerprint",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Fingerprint"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/scan/{job_id}/findings/{fingerprint}/suggest-fix": {
+      "get": {
+        "summary": "Suggest Fix For Finding",
+        "description": "Return intelligent fix suggestion for one finding.",
+        "operationId": "suggest_fix_for_finding_api_scan__job_id__findings__fingerprint__suggest_fix_get",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          },
+          {
+            "name": "fingerprint",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Fingerprint"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/scan/{job_id}/triage": {
+      "get": {
+        "summary": "Get Scan Triage",
+        "description": "Return triage-plan projection from report.",
+        "operationId": "get_scan_triage_api_scan__job_id__triage_get",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/scan/{job_id}/findings/{fingerprint}/status": {
+      "post": {
+        "summary": "Update Finding Status",
+        "description": "Track finding status for project intelligence (advisory memory).",
+        "operationId": "update_finding_status_api_scan__job_id__findings__fingerprint__status_post",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          },
+          {
+            "name": "fingerprint",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Fingerprint"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FindingStatusUpdateRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/scan/{job_id}/findings/{fingerprint}/feedback": {
+      "post": {
+        "summary": "Submit Finding Feedback",
+        "description": "Record false-positive/not-actionable/correct feedback for a scan finding.",
+        "operationId": "submit_finding_feedback_api_scan__job_id__findings__fingerprint__feedback_post",
+        "parameters": [
+          {
+            "name": "fingerprint",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Fingerprint"
+            }
+          },
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Job Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FindingFeedbackRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/findings/{fingerprint}/feedback": {
+      "post": {
+        "summary": "Submit Finding Feedback",
+        "description": "Record false-positive/not-actionable/correct feedback for a scan finding.",
+        "operationId": "submit_finding_feedback_api_findings__fingerprint__feedback_post",
+        "parameters": [
+          {
+            "name": "fingerprint",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Fingerprint"
+            }
+          },
+          {
+            "name": "job_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Job Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FindingFeedbackRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/feedback/summary": {
+      "get": {
+        "summary": "Get Feedback Summary",
+        "description": "Return aggregated feedback counters grouped by rule id, optionally scoped by project_hash.",
+        "operationId": "get_feedback_summary_api_feedback_summary_get",
+        "parameters": [
+          {
+            "name": "project_hash",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Project Hash"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/ruleset": {
+      "get": {
+        "summary": "Get Ruleset",
+        "description": "Get the current ruleset configuration.",
+        "operationId": "get_ruleset_api_ruleset_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "summary": "Update Ruleset",
+        "description": "Update and save the default ruleset.",
+        "operationId": "update_ruleset_api_ruleset_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": true,
+                "type": "object",
+                "title": "Ruleset Data"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/rulesets": {
+      "get": {
+        "summary": "List Rulesets",
+        "description": "List available ruleset profiles and the active one.",
+        "operationId": "list_rulesets_api_rulesets_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/rulesets/{name}": {
+      "get": {
+        "summary": "Get Ruleset Profile Yaml",
+        "description": "Get raw YAML for a ruleset profile.",
+        "operationId": "get_ruleset_profile_yaml_api_rulesets__name__get",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Name"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/rulesets/active": {
+      "put": {
+        "summary": "Set Active Ruleset Profile",
+        "description": "Set the active ruleset profile (persisted in app data settings.json).",
+        "operationId": "set_active_ruleset_profile_api_rulesets_active_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ActiveRulesetProfileRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/rules/metadata": {
+      "get": {
+        "summary": "Get Rule Metadata",
+        "description": "Get rule metadata grouped by layer and category for advanced profile configuration.",
+        "operationId": "get_rule_metadata_api_rules_metadata_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/scan/{job_id}/suppressions": {
+      "get": {
+        "summary": "List Suppressions",
+        "description": "List all suppressions for the project.",
+        "operationId": "list_suppressions_api_scan__job_id__suppressions_get",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "summary": "Add Suppression",
+        "description": "Add a new suppression rule.",
+        "operationId": "add_suppression_api_scan__job_id__suppressions_post",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SuppressionRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SuppressionResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/scan/{job_id}/suppressions/{suppression_id}": {
+      "delete": {
+        "summary": "Remove Suppression",
+        "description": "Remove a suppression rule.",
+        "operationId": "remove_suppression_api_scan__job_id__suppressions__suppression_id__delete",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          },
+          {
+            "name": "suppression_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Suppression Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/scan/{job_id}/suppressions/clear-expired": {
+      "post": {
+        "summary": "Clear Expired Suppressions",
+        "description": "Clear all expired suppression rules.",
+        "operationId": "clear_expired_suppressions_api_scan__job_id__suppressions_clear_expired_post",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/scan/{job_id}/fixes": {
+      "get": {
+        "summary": "Get Fix Suggestions",
+        "description": "Get auto-fix suggestions for all findings.",
+        "operationId": "get_fix_suggestions_api_scan__job_id__fixes_get",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/scan/{job_id}/fixes/history": {
+      "get": {
+        "summary": "List Fix History",
+        "description": "List applied Auto-Fix history entries for this scan.",
+        "operationId": "list_fix_history_api_scan__job_id__fixes_history_get",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/scan/{job_id}/fixes/history/{entry_id}/undo": {
+      "post": {
+        "summary": "Undo Fix",
+        "description": "Undo a previously applied Auto-Fix entry if the file still matches.",
+        "operationId": "undo_fix_api_scan__job_id__fixes_history__entry_id__undo_post",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          },
+          {
+            "name": "entry_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Entry Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/scan/{job_id}/fixes/history/{entry_id}/redo": {
+      "post": {
+        "summary": "Redo Fix",
+        "description": "Redo a previously undone Auto-Fix entry if the file still matches.",
+        "operationId": "redo_fix_api_scan__job_id__fixes_history__entry_id__redo_post",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          },
+          {
+            "name": "entry_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Entry Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/scan/{job_id}/fixes/{file_path}": {
+      "get": {
+        "summary": "Get File Fix Suggestions",
+        "description": "Get auto-fix suggestions for a specific file.",
+        "operationId": "get_file_fix_suggestions_api_scan__job_id__fixes__file_path__get",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          },
+          {
+            "name": "file_path",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "File Path"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/scan/{job_id}/fixes/{file_path}/apply": {
+      "post": {
+        "summary": "Apply Fix",
+        "description": "Apply a fix to a file (dry_run=True by default for safety).",
+        "operationId": "apply_fix_api_scan__job_id__fixes__file_path__apply_post",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          },
+          {
+            "name": "file_path",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "File Path"
+            }
+          },
+          {
+            "name": "line_start",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Line Start"
+            }
+          },
+          {
+            "name": "fingerprint",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Fingerprint"
+            }
+          },
+          {
+            "name": "dry_run",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": true,
+              "title": "Dry Run"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/history/projects": {
+      "get": {
+        "summary": "List Project History",
+        "description": "List all projects with scan history.",
+        "operationId": "list_project_history_api_history_projects_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/scan/{job_id}/history": {
+      "get": {
+        "summary": "Get Scan History",
+        "description": "Get scan history for the project associated with a job.",
+        "operationId": "get_scan_history_api_scan__job_id__history_get",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 50,
+              "minimum": 1,
+              "default": 10,
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "summary": "Clear Scan History",
+        "description": "Clear scan history for the project.",
+        "operationId": "clear_scan_history_api_scan__job_id__history_delete",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/scan/{job_id}/trends": {
+      "get": {
+        "summary": "Get Scan Trends",
+        "description": "Get trend analysis for the project.",
+        "operationId": "get_scan_trends_api_scan__job_id__trends_get",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 50,
+              "minimum": 2,
+              "default": 10,
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/scan/{job_id}/trends/category/{category}": {
+      "get": {
+        "summary": "Get Category Trend",
+        "description": "Get trend for a specific category.",
+        "operationId": "get_category_trend_api_scan__job_id__trends_category__category__get",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          },
+          {
+            "name": "category",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Category"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 50,
+              "minimum": 2,
+              "default": 10,
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/scan/{job_id}/history/save": {
+      "post": {
+        "summary": "Save Scan To History",
+        "description": "Save current scan to history for trend tracking.",
+        "operationId": "save_scan_to_history_api_scan__job_id__history_save_post",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/scan/{job_id}/incremental/status": {
+      "get": {
+        "summary": "Get Incremental Status",
+        "description": "Get incremental scan status and manifest stats.",
+        "operationId": "get_incremental_status_api_scan__job_id__incremental_status_get",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/scan/{job_id}/incremental/changes": {
+      "get": {
+        "summary": "Detect File Changes",
+        "description": "Detect file changes since last scan.",
+        "operationId": "detect_file_changes_api_scan__job_id__incremental_changes_get",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          },
+          {
+            "name": "files",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "description": "Comma-separated file list",
+              "default": "",
+              "title": "Files"
+            },
+            "description": "Comma-separated file list"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/scan/{job_id}/incremental/update": {
+      "post": {
+        "summary": "Update Incremental Manifest",
+        "description": "Update manifest with scanned files.",
+        "operationId": "update_incremental_manifest_api_scan__job_id__incremental_update_post",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          },
+          {
+            "name": "files",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "description": "Comma-separated file list",
+              "default": "",
+              "title": "Files"
+            },
+            "description": "Comma-separated file list"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/scan/{job_id}/incremental/manifest": {
+      "delete": {
+        "summary": "Clear Incremental Manifest",
+        "description": "Clear the incremental scan manifest (force full rescan).",
+        "operationId": "clear_incremental_manifest_api_scan__job_id__incremental_manifest_delete",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/scan/{job_id}/ast-cache/stats": {
+      "get": {
+        "summary": "Get Ast Cache Stats",
+        "description": "Get AST cache statistics.",
+        "operationId": "get_ast_cache_stats_api_scan__job_id__ast_cache_stats_get",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/scan/{job_id}/ast-cache": {
+      "delete": {
+        "summary": "Clear Ast Cache",
+        "description": "Clear the AST cache.",
+        "operationId": "clear_ast_cache_api_scan__job_id__ast_cache_delete",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/scan/{job_id}/ast-cache/invalidate": {
+      "post": {
+        "summary": "Invalidate Ast Cache File",
+        "description": "Invalidate AST cache for a specific file.",
+        "operationId": "invalidate_ast_cache_file_api_scan__job_id__ast_cache_invalidate_post",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          },
+          {
+            "name": "file_path",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "File path to invalidate",
+              "title": "File Path"
+            },
+            "description": "File path to invalidate"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/scan/{job_id}/remediation-runs": {
+      "post": {
+        "summary": "Create Remediation Run",
+        "operationId": "create_remediation_run_api_scan__job_id__remediation_runs_post",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateRemediationRunRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "get": {
+        "summary": "List Remediation Runs",
+        "operationId": "list_remediation_runs_api_scan__job_id__remediation_runs_get",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/remediation-runs/{run_id}": {
+      "get": {
+        "summary": "Get Remediation Run",
+        "operationId": "get_remediation_run_api_remediation_runs__run_id__get",
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Run Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/remediation-runs/{run_id}/agent-package": {
+      "get": {
+        "summary": "Get Agent Package",
+        "operationId": "get_agent_package_api_remediation_runs__run_id__agent_package_get",
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Run Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/remediation-runs/{run_id}/tasks/{task_id}/evidence": {
+      "post": {
+        "summary": "Record Task Evidence",
+        "operationId": "record_task_evidence_api_remediation_runs__run_id__tasks__task_id__evidence_post",
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Run Id"
+            }
+          },
+          {
+            "name": "task_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Task Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EvidenceRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/remediation-runs/{run_id}/verify": {
+      "post": {
+        "summary": "Verify Remediation Run",
+        "operationId": "verify_remediation_run_api_remediation_runs__run_id__verify_post",
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Run Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/remediation-runs/{run_id}/rescan": {
+      "post": {
+        "summary": "Start Remediation Rescan",
+        "operationId": "start_remediation_rescan_api_remediation_runs__run_id__rescan_post",
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Run Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/remediation-runs/{run_id}/rescan/compare": {
+      "post": {
+        "summary": "Compare Remediation Rescan",
+        "operationId": "compare_remediation_rescan_api_remediation_runs__run_id__rescan_compare_post",
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Run Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RescanCompareRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/": {
+      "get": {
+        "summary": "Root",
+        "description": "Human-friendly landing endpoint (helps when opening the backend URL in a browser).",
+        "operationId": "root__get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/health": {
+      "get": {
+        "summary": "Health Check",
+        "description": "Health check endpoint for Tauri.",
+        "operationId": "health_check_health_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "ActionItem": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "rule_id": {
+            "type": "string",
+            "title": "Rule Id"
+          },
+          "category": {
+            "type": "string",
+            "title": "Category"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "why_it_matters": {
+            "type": "string",
+            "title": "Why It Matters",
+            "default": ""
+          },
+          "suggested_fix": {
+            "type": "string",
+            "title": "Suggested Fix",
+            "default": ""
+          },
+          "priority": {
+            "type": "number",
+            "title": "Priority",
+            "default": 0.0
+          },
+          "max_severity": {
+            "$ref": "#/components/schemas/Severity",
+            "default": "low"
+          },
+          "classification": {
+            "$ref": "#/components/schemas/FindingClassification",
+            "default": "advisory"
+          },
+          "finding_fingerprints": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Finding Fingerprints"
+          },
+          "files": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Files"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "rule_id",
+          "category",
+          "title"
+        ],
+        "title": "ActionItem",
+        "description": "A deterministic, actionable recommendation grouping for the user."
+      },
+      "ActiveRulesetProfileRequest": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name",
+            "description": "Active ruleset profile name (e.g., startup, balanced, strict)"
+          }
+        },
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "title": "ActiveRulesetProfileRequest"
+      },
+      "AiAnalysisCoverage": {
+        "properties": {
+          "total_findings": {
+            "type": "integer",
+            "title": "Total Findings",
+            "default": 0
+          },
+          "selected_findings": {
+            "type": "integer",
+            "title": "Selected Findings",
+            "default": 0
+          },
+          "model_assessed_findings": {
+            "type": "integer",
+            "title": "Model Assessed Findings",
+            "default": 0
+          },
+          "not_assessed_findings": {
+            "type": "integer",
+            "title": "Not Assessed Findings",
+            "default": 0
+          },
+          "omitted_findings": {
+            "type": "integer",
+            "title": "Omitted Findings",
+            "default": 0
+          },
+          "source_files_included": {
+            "type": "integer",
+            "title": "Source Files Included",
+            "default": 0
+          },
+          "source_snippets_included": {
+            "type": "integer",
+            "title": "Source Snippets Included",
+            "default": 0
+          },
+          "source_snippets_omitted": {
+            "type": "integer",
+            "title": "Source Snippets Omitted",
+            "default": 0
+          },
+          "redactions_applied": {
+            "type": "integer",
+            "title": "Redactions Applied",
+            "default": 0
+          },
+          "batches_total": {
+            "type": "integer",
+            "title": "Batches Total",
+            "default": 0
+          },
+          "batches_succeeded": {
+            "type": "integer",
+            "title": "Batches Succeeded",
+            "default": 0
+          },
+          "batches_failed": {
+            "type": "integer",
+            "title": "Batches Failed",
+            "default": 0
+          }
+        },
+        "type": "object",
+        "title": "AiAnalysisCoverage"
+      },
+      "AiAnalysisResponse": {
+        "properties": {
+          "job_id": {
+            "type": "string",
+            "title": "Job Id"
+          },
+          "provider": {
+            "type": "string",
+            "title": "Provider",
+            "default": "opencode-zen"
+          },
+          "model": {
+            "type": "string",
+            "title": "Model"
+          },
+          "generated_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Generated At"
+          },
+          "analysis_quality": {
+            "type": "string",
+            "enum": [
+              "complete",
+              "partial",
+              "not_required"
+            ],
+            "title": "Analysis Quality"
+          },
+          "cached": {
+            "type": "boolean",
+            "title": "Cached",
+            "default": false
+          },
+          "source_shared": {
+            "type": "boolean",
+            "title": "Source Shared",
+            "default": false
+          },
+          "summary": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Summary"
+          },
+          "decisions": {
+            "items": {
+              "$ref": "#/components/schemas/AiFindingDecision"
+            },
+            "type": "array",
+            "title": "Decisions"
+          },
+          "patterns": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Patterns"
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Warnings"
+          },
+          "coverage": {
+            "$ref": "#/components/schemas/AiAnalysisCoverage"
+          },
+          "usage": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object",
+            "title": "Usage"
+          },
+          "analysis": {
+            "type": "string",
+            "title": "Analysis",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "required": [
+          "job_id",
+          "model",
+          "analysis_quality"
+        ],
+        "title": "AiAnalysisResponse"
+      },
+      "AiAnalyzeRequest": {
+        "properties": {
+          "goal": {
+            "type": "string",
+            "maxLength": 4000,
+            "minLength": 1,
+            "title": "Goal",
+            "default": "Audit every included finding against the supplied evidence, prioritize confirmed work, and identify likely false positives without relying on path or naming conventions alone."
+          },
+          "detect_false_positives": {
+            "type": "boolean",
+            "title": "Detect False Positives",
+            "default": true
+          },
+          "include_source": {
+            "type": "boolean",
+            "title": "Include Source",
+            "default": true
+          },
+          "external_data_acknowledged": {
+            "type": "boolean",
+            "title": "External Data Acknowledged",
+            "default": false
+          },
+          "source_upload_acknowledged": {
+            "type": "boolean",
+            "title": "Source Upload Acknowledged",
+            "default": false
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 120
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model"
+          },
+          "max_findings": {
+            "type": "integer",
+            "maximum": 500.0,
+            "minimum": 1.0,
+            "title": "Max Findings",
+            "default": 200
+          },
+          "force": {
+            "type": "boolean",
+            "title": "Force",
+            "default": false
+          }
+        },
+        "type": "object",
+        "title": "AiAnalyzeRequest",
+        "description": "Controls an explicit, post-scan AI review."
+      },
+      "AiFindingDecision": {
+        "properties": {
+          "fingerprint": {
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Fingerprint"
+          },
+          "verdict": {
+            "type": "string",
+            "enum": [
+              "fix",
+              "verify",
+              "likely_false_positive",
+              "defer"
+            ],
+            "title": "Verdict"
+          },
+          "confidence": {
+            "type": "string",
+            "enum": [
+              "high",
+              "medium",
+              "low"
+            ],
+            "title": "Confidence"
+          },
+          "summary": {
+            "type": "string",
+            "maxLength": 600,
+            "minLength": 1,
+            "title": "Summary"
+          },
+          "evidence": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 6,
+            "title": "Evidence"
+          },
+          "rationale": {
+            "type": "string",
+            "maxLength": 1200,
+            "title": "Rationale",
+            "default": ""
+          },
+          "recommended_action": {
+            "type": "string",
+            "maxLength": 1200,
+            "title": "Recommended Action",
+            "default": ""
+          },
+          "rule_id": {
+            "type": "string",
+            "title": "Rule Id"
+          },
+          "file": {
+            "type": "string",
+            "title": "File"
+          },
+          "line": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Line"
+          },
+          "severity": {
+            "type": "string",
+            "title": "Severity"
+          },
+          "classification": {
+            "type": "string",
+            "title": "Classification"
+          },
+          "origin": {
+            "type": "string",
+            "enum": [
+              "model",
+              "not_assessed"
+            ],
+            "title": "Origin",
+            "default": "model"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "fingerprint",
+          "verdict",
+          "confidence",
+          "summary",
+          "rule_id",
+          "file",
+          "severity",
+          "classification"
+        ],
+        "title": "AiFindingDecision"
+      },
+      "AiProviderStatus": {
+        "properties": {
+          "configured": {
+            "type": "boolean",
+            "title": "Configured"
+          },
+          "provider": {
+            "type": "string",
+            "title": "Provider",
+            "default": "opencode-zen"
+          },
+          "model": {
+            "type": "string",
+            "title": "Model",
+            "default": "big-pickle"
+          },
+          "endpoint": {
+            "type": "string",
+            "title": "Endpoint",
+            "default": ""
+          },
+          "models_endpoint": {
+            "type": "string",
+            "title": "Models Endpoint",
+            "default": ""
+          },
+          "allowed_models": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Allowed Models"
+          },
+          "external_data_requires_consent": {
+            "type": "boolean",
+            "title": "External Data Requires Consent",
+            "default": true
+          },
+          "source_upload_requires_consent": {
+            "type": "boolean",
+            "title": "Source Upload Requires Consent",
+            "default": true
+          },
+          "privacy_notice": {
+            "type": "string",
+            "title": "Privacy Notice"
+          },
+          "configuration_error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Configuration Error"
+          }
+        },
+        "type": "object",
+        "required": [
+          "configured",
+          "privacy_notice"
+        ],
+        "title": "AiProviderStatus"
+      },
+      "BaselineCompareResponse": {
+        "properties": {
+          "profile": {
+            "type": "string",
+            "title": "Profile"
+          },
+          "baseline_path": {
+            "type": "string",
+            "title": "Baseline Path"
+          },
+          "has_baseline": {
+            "type": "boolean",
+            "title": "Has Baseline"
+          },
+          "new_findings_count": {
+            "type": "integer",
+            "title": "New Findings Count"
+          },
+          "resolved_findings_count": {
+            "type": "integer",
+            "title": "Resolved Findings Count"
+          },
+          "unchanged_findings_count": {
+            "type": "integer",
+            "title": "Unchanged Findings Count"
+          },
+          "new_finding_fingerprints": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "New Finding Fingerprints"
+          },
+          "resolved_finding_fingerprints": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Resolved Finding Fingerprints"
+          },
+          "unchanged_finding_fingerprints": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Unchanged Finding Fingerprints"
+          },
+          "new_counts_by_severity": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object",
+            "title": "New Counts By Severity"
+          },
+          "resolved_counts_by_severity": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object",
+            "title": "Resolved Counts By Severity"
+          },
+          "unchanged_counts_by_severity": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object",
+            "title": "Unchanged Counts By Severity"
+          }
+        },
+        "type": "object",
+        "required": [
+          "profile",
+          "baseline_path",
+          "has_baseline",
+          "new_findings_count",
+          "resolved_findings_count",
+          "unchanged_findings_count"
+        ],
+        "title": "BaselineCompareResponse"
+      },
+      "Category": {
+        "type": "string",
+        "enum": [
+          "dry",
+          "validation",
+          "architecture",
+          "performance",
+          "security",
+          "accessibility",
+          "laravel_best_practice",
+          "react_best_practice",
+          "complexity",
+          "maintainability",
+          "data_integrity",
+          "observability",
+          "operations",
+          "reliability",
+          "seo",
+          "compatibility"
+        ],
+        "title": "Category",
+        "description": "Issue categories."
+      },
+      "CategoryScore": {
+        "properties": {
+          "category": {
+            "type": "string",
+            "title": "Category"
+          },
+          "score": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Score",
+            "default": 100.0
+          },
+          "raw_score": {
+            "type": "number",
+            "title": "Raw Score",
+            "default": 100.0
+          },
+          "weight": {
+            "type": "number",
+            "title": "Weight",
+            "default": 10.0
+          },
+          "has_weight": {
+            "type": "boolean",
+            "title": "Has Weight",
+            "default": true
+          },
+          "finding_count": {
+            "type": "integer",
+            "title": "Finding Count",
+            "default": 0
+          }
+        },
+        "type": "object",
+        "required": [
+          "category"
+        ],
+        "title": "CategoryScore",
+        "description": "Score for a single category."
+      },
+      "ComplexityHotspot": {
+        "properties": {
+          "method_fqn": {
+            "type": "string",
+            "title": "Method Fqn"
+          },
+          "file": {
+            "type": "string",
+            "title": "File"
+          },
+          "line_start": {
+            "type": "integer",
+            "title": "Line Start",
+            "default": 1
+          },
+          "loc": {
+            "type": "integer",
+            "title": "Loc",
+            "default": 0
+          },
+          "cyclomatic": {
+            "type": "integer",
+            "title": "Cyclomatic",
+            "default": 1
+          },
+          "cognitive": {
+            "type": "integer",
+            "title": "Cognitive",
+            "default": 1
+          },
+          "nesting_depth": {
+            "type": "integer",
+            "title": "Nesting Depth",
+            "default": 0
+          }
+        },
+        "type": "object",
+        "required": [
+          "method_fqn",
+          "file"
+        ],
+        "title": "ComplexityHotspot",
+        "description": "Method-level complexity hotspot for UI."
+      },
+      "ContextSuggestRequest": {
+        "properties": {
+          "path": {
+            "type": "string",
+            "title": "Path"
+          },
+          "ruleset_path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ruleset Path"
+          }
+        },
+        "type": "object",
+        "required": [
+          "path"
+        ],
+        "title": "ContextSuggestRequest",
+        "description": "Request payload for pre-scan project context suggestion."
+      },
+      "CreateRemediationRunRequest": {
+        "properties": {
+          "selected_fingerprints": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Selected Fingerprints"
+          },
+          "use_top_n": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 50.0,
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Use Top N"
+          },
+          "label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Label"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "CreateRemediationRunRequest"
+      },
+      "DuplicationHotspot": {
+        "properties": {
+          "file": {
+            "type": "string",
+            "title": "File"
+          },
+          "duplication_pct": {
+            "type": "number",
+            "title": "Duplication Pct",
+            "default": 0.0
+          },
+          "duplicated_tokens": {
+            "type": "integer",
+            "title": "Duplicated Tokens",
+            "default": 0
+          },
+          "total_tokens": {
+            "type": "integer",
+            "title": "Total Tokens",
+            "default": 0
+          },
+          "duplicate_blocks": {
+            "type": "integer",
+            "title": "Duplicate Blocks",
+            "default": 0
+          }
+        },
+        "type": "object",
+        "required": [
+          "file"
+        ],
+        "title": "DuplicationHotspot",
+        "description": "File-level duplication hotspot for UI."
+      },
+      "EvidenceRequest": {
+        "properties": {
+          "agent_notes": {
+            "type": "string",
+            "title": "Agent Notes",
+            "default": ""
+          },
+          "files_changed": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Files Changed"
+          },
+          "strategy_applied": {
+            "type": "string",
+            "title": "Strategy Applied",
+            "default": ""
+          },
+          "project_hash": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Project Hash"
+          },
+          "dispositions": {
+            "items": {
+              "$ref": "#/components/schemas/FindingDispositionRequest"
+            },
+            "type": "array",
+            "title": "Dispositions"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "EvidenceRequest"
+      },
+      "FileSummary": {
+        "properties": {
+          "path": {
+            "type": "string",
+            "title": "Path"
+          },
+          "finding_count": {
+            "type": "integer",
+            "title": "Finding Count",
+            "default": 0
+          },
+          "issue_count": {
+            "type": "integer",
+            "title": "Issue Count",
+            "default": 0
+          },
+          "highest_severity": {
+            "title": "Highest Severity"
+          },
+          "critical_count": {
+            "type": "integer",
+            "title": "Critical Count",
+            "default": 0
+          },
+          "high_count": {
+            "type": "integer",
+            "title": "High Count",
+            "default": 0
+          },
+          "medium_count": {
+            "type": "integer",
+            "title": "Medium Count",
+            "default": 0
+          },
+          "low_count": {
+            "type": "integer",
+            "title": "Low Count",
+            "default": 0
+          }
+        },
+        "type": "object",
+        "required": [
+          "path"
+        ],
+        "title": "FileSummary",
+        "description": "Summary of findings for a single file."
+      },
+      "Finding": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id",
+            "default": ""
+          },
+          "rule_id": {
+            "type": "string",
+            "title": "Rule Id"
+          },
+          "fingerprint": {
+            "type": "string",
+            "title": "Fingerprint",
+            "default": ""
+          },
+          "context": {
+            "type": "string",
+            "title": "Context",
+            "default": ""
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "category": {
+            "$ref": "#/components/schemas/Category"
+          },
+          "severity": {
+            "$ref": "#/components/schemas/Severity"
+          },
+          "classification": {
+            "$ref": "#/components/schemas/FindingClassification",
+            "default": "risk"
+          },
+          "file": {
+            "type": "string",
+            "title": "File"
+          },
+          "line_start": {
+            "type": "integer",
+            "title": "Line Start"
+          },
+          "line_end": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Line End"
+          },
+          "description": {
+            "type": "string",
+            "title": "Description"
+          },
+          "why_it_matters": {
+            "type": "string",
+            "title": "Why It Matters"
+          },
+          "suggested_fix": {
+            "type": "string",
+            "title": "Suggested Fix"
+          },
+          "why_flagged": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Why Flagged"
+          },
+          "why_not_ignored": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Why Not Ignored"
+          },
+          "code_example": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Code Example"
+          },
+          "score_impact": {
+            "type": "integer",
+            "title": "Score Impact",
+            "default": 0
+          },
+          "related_files": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Related Files"
+          },
+          "related_methods": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Related Methods"
+          },
+          "tags": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Tags"
+          },
+          "evidence_signals": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Evidence Signals"
+          },
+          "metadata": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Metadata"
+          },
+          "confidence": {
+            "type": "number",
+            "title": "Confidence",
+            "default": 1.0
+          }
+        },
+        "type": "object",
+        "required": [
+          "rule_id",
+          "title",
+          "category",
+          "severity",
+          "file",
+          "line_start",
+          "description",
+          "why_it_matters",
+          "suggested_fix"
+        ],
+        "title": "Finding",
+        "description": "A detected issue in the codebase.\nAll rules output this standardized format."
+      },
+      "FindingClassification": {
+        "type": "string",
+        "enum": [
+          "defect",
+          "risk",
+          "advisory"
+        ],
+        "title": "FindingClassification",
+        "description": "High-level issue intent for UX and prioritization."
+      },
+      "FindingDisposition": {
+        "type": "string",
+        "enum": [
+          "pending",
+          "fixed",
+          "confirmed_false_positive",
+          "intentional_deviation",
+          "deferred_with_ticket",
+          "blocked",
+          "stale_or_not_reproduced"
+        ],
+        "title": "FindingDisposition"
+      },
+      "FindingDispositionRequest": {
+        "properties": {
+          "fingerprint": {
+            "type": "string",
+            "title": "Fingerprint"
+          },
+          "status": {
+            "$ref": "#/components/schemas/FindingDisposition"
+          },
+          "evidence": {
+            "type": "string",
+            "title": "Evidence",
+            "default": ""
+          },
+          "ticket": {
+            "type": "string",
+            "title": "Ticket",
+            "default": ""
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "fingerprint",
+          "status"
+        ],
+        "title": "FindingDispositionRequest"
+      },
+      "FindingFeedbackRequest": {
+        "properties": {
+          "feedback_type": {
+            "type": "string",
+            "title": "Feedback Type",
+            "description": "false_positive|not_actionable|correct"
+          }
+        },
+        "type": "object",
+        "required": [
+          "feedback_type"
+        ],
+        "title": "FindingFeedbackRequest",
+        "description": "One-click feedback payload for false-positive collection."
+      },
+      "FindingStatusUpdateRequest": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "title": "Status",
+            "description": "open|in_progress|fixed|skipped"
+          },
+          "note": {
+            "type": "string",
+            "title": "Note",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "required": [
+          "status"
+        ],
+        "title": "FindingStatusUpdateRequest",
+        "description": "Update finding work status for project intelligence tracking."
+      },
+      "GeneratedContractTest": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "framework": {
+            "type": "string",
+            "title": "Framework",
+            "default": "pest"
+          },
+          "route_method": {
+            "type": "string",
+            "title": "Route Method",
+            "default": ""
+          },
+          "route_uri": {
+            "type": "string",
+            "title": "Route Uri",
+            "default": ""
+          },
+          "route_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Route Name"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title",
+            "default": ""
+          },
+          "reason": {
+            "type": "string",
+            "title": "Reason",
+            "default": ""
+          },
+          "file_name": {
+            "type": "string",
+            "title": "File Name",
+            "default": "tests/Feature/RuntimeContractGuardTest.php"
+          },
+          "content": {
+            "type": "string",
+            "title": "Content",
+            "default": ""
+          },
+          "issue_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Issue Ids"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id"
+        ],
+        "title": "GeneratedContractTest",
+        "description": "Generated Laravel feature-test artifact for a route contract."
+      },
+      "HTTPValidationError": {
+        "properties": {
+          "detail": {
+            "items": {
+              "$ref": "#/components/schemas/ValidationError"
+            },
+            "type": "array",
+            "title": "Detail"
+          }
+        },
+        "type": "object",
+        "title": "HTTPValidationError"
+      },
+      "ProjectChangesRequest": {
+        "properties": {
+          "path": {
+            "type": "string",
+            "title": "Path"
+          },
+          "files": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Files"
+          }
+        },
+        "type": "object",
+        "required": [
+          "path"
+        ],
+        "title": "ProjectChangesRequest",
+        "description": "Request payload for changed-files scan preflight."
+      },
+      "ProjectInfo": {
+        "properties": {
+          "root_path": {
+            "type": "string",
+            "title": "Root Path",
+            "default": "."
+          },
+          "project_type": {
+            "$ref": "#/components/schemas/ProjectType",
+            "default": "unknown"
+          },
+          "framework_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Framework Version"
+          },
+          "php_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Php Version"
+          },
+          "features": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Features"
+          },
+          "packages": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "Packages"
+          },
+          "dev_packages": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "Dev Packages"
+          },
+          "npm_packages": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "Npm Packages"
+          },
+          "has_tests": {
+            "type": "boolean",
+            "title": "Has Tests",
+            "default": false
+          },
+          "has_api_routes": {
+            "type": "boolean",
+            "title": "Has Api Routes",
+            "default": false
+          },
+          "has_web_routes": {
+            "type": "boolean",
+            "title": "Has Web Routes",
+            "default": false
+          },
+          "has_blade_views": {
+            "type": "boolean",
+            "title": "Has Blade Views",
+            "default": false
+          },
+          "has_react_components": {
+            "type": "boolean",
+            "title": "Has React Components",
+            "default": false
+          },
+          "has_vue_components": {
+            "type": "boolean",
+            "title": "Has Vue Components",
+            "default": false
+          }
+        },
+        "type": "object",
+        "title": "ProjectInfo",
+        "description": "Detected project information."
+      },
+      "ProjectType": {
+        "type": "string",
+        "enum": [
+          "laravel_blade",
+          "laravel_inertia_react",
+          "laravel_inertia_vue",
+          "laravel_api",
+          "laravel_livewire",
+          "php_mvc",
+          "native_php",
+          "react",
+          "unknown"
+        ],
+        "title": "ProjectType",
+        "description": "Detected project types."
+      },
+      "QualityScores": {
+        "properties": {
+          "overall": {
+            "type": "number",
+            "title": "Overall",
+            "default": 100.0
+          },
+          "grade": {
+            "type": "string",
+            "title": "Grade",
+            "default": "A"
+          },
+          "architecture": {
+            "type": "number",
+            "title": "Architecture",
+            "default": 100.0
+          },
+          "dry": {
+            "type": "number",
+            "title": "Dry",
+            "default": 100.0
+          },
+          "laravel": {
+            "type": "number",
+            "title": "Laravel",
+            "default": 100.0
+          },
+          "react": {
+            "type": "number",
+            "title": "React",
+            "default": 100.0
+          },
+          "complexity": {
+            "type": "number",
+            "title": "Complexity",
+            "default": 100.0
+          },
+          "security": {
+            "type": "number",
+            "title": "Security",
+            "default": 100.0
+          },
+          "maintainability": {
+            "type": "number",
+            "title": "Maintainability",
+            "default": 100.0
+          },
+          "srp": {
+            "type": "number",
+            "title": "Srp",
+            "default": 100.0
+          },
+          "validation": {
+            "type": "number",
+            "title": "Validation",
+            "default": 100.0
+          },
+          "performance": {
+            "type": "number",
+            "title": "Performance",
+            "default": 100.0
+          }
+        },
+        "type": "object",
+        "title": "QualityScores",
+        "description": "Complete quality scores with grade."
+      },
+      "RescanCompareRequest": {
+        "properties": {
+          "rescan_job_id": {
+            "type": "string",
+            "title": "Rescan Job Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "rescan_job_id"
+        ],
+        "title": "RescanCompareRequest"
+      },
+      "RouteContractIssue": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "kind": {
+            "type": "string",
+            "title": "Kind"
+          },
+          "severity": {
+            "$ref": "#/components/schemas/Severity",
+            "default": "medium"
+          },
+          "category": {
+            "type": "string",
+            "title": "Category",
+            "default": "validation"
+          },
+          "route_method": {
+            "type": "string",
+            "title": "Route Method",
+            "default": ""
+          },
+          "route_uri": {
+            "type": "string",
+            "title": "Route Uri",
+            "default": ""
+          },
+          "route_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Route Name"
+          },
+          "controller": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Controller"
+          },
+          "action": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Action"
+          },
+          "file": {
+            "type": "string",
+            "title": "File",
+            "default": ""
+          },
+          "line": {
+            "type": "integer",
+            "title": "Line",
+            "default": 1
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "detail": {
+            "type": "string",
+            "title": "Detail",
+            "default": ""
+          },
+          "finding_fingerprint": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Finding Fingerprint"
+          },
+          "skipped_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Skipped Reason"
+          },
+          "metadata": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Metadata"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "kind",
+          "title"
+        ],
+        "title": "RouteContractIssue",
+        "description": "A route/request/page contract issue discovered by Runtime Contract Guard."
+      },
+      "RuntimeContractSummary": {
+        "properties": {
+          "mode": {
+            "type": "string",
+            "title": "Mode",
+            "default": "static"
+          },
+          "scope": {
+            "type": "string",
+            "title": "Scope",
+            "default": "all"
+          },
+          "routes_total": {
+            "type": "integer",
+            "title": "Routes Total",
+            "default": 0
+          },
+          "static_checked": {
+            "type": "integer",
+            "title": "Static Checked",
+            "default": 0
+          },
+          "runtime_eligible": {
+            "type": "integer",
+            "title": "Runtime Eligible",
+            "default": 0
+          },
+          "runtime_probed": {
+            "type": "integer",
+            "title": "Runtime Probed",
+            "default": 0
+          },
+          "runtime_status": {
+            "type": "string",
+            "title": "Runtime Status",
+            "default": "not_requested"
+          },
+          "generated_tests": {
+            "type": "integer",
+            "title": "Generated Tests",
+            "default": 0
+          },
+          "skipped": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object",
+            "title": "Skipped"
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Warnings"
+          },
+          "issues": {
+            "items": {
+              "$ref": "#/components/schemas/RouteContractIssue"
+            },
+            "type": "array",
+            "title": "Issues"
+          },
+          "generated_test_items": {
+            "items": {
+              "$ref": "#/components/schemas/GeneratedContractTest"
+            },
+            "type": "array",
+            "title": "Generated Test Items"
+          }
+        },
+        "type": "object",
+        "title": "RuntimeContractSummary",
+        "description": "Runtime Contract Guard report payload."
+      },
+      "ScanReport": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "project_path": {
+            "type": "string",
+            "title": "Project Path"
+          },
+          "project_info": {
+            "$ref": "#/components/schemas/ProjectInfo"
+          },
+          "scanned_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Scanned At"
+          },
+          "duration_ms": {
+            "type": "integer",
+            "title": "Duration Ms",
+            "default": 0
+          },
+          "files_scanned": {
+            "type": "integer",
+            "title": "Files Scanned",
+            "default": 0
+          },
+          "classes_found": {
+            "type": "integer",
+            "title": "Classes Found",
+            "default": 0
+          },
+          "methods_found": {
+            "type": "integer",
+            "title": "Methods Found",
+            "default": 0
+          },
+          "scores": {
+            "$ref": "#/components/schemas/QualityScores"
+          },
+          "score": {
+            "$ref": "#/components/schemas/ScanScore"
+          },
+          "findings": {
+            "items": {
+              "$ref": "#/components/schemas/Finding"
+            },
+            "type": "array",
+            "title": "Findings"
+          },
+          "new_findings_count": {
+            "type": "integer",
+            "title": "New Findings Count",
+            "default": 0
+          },
+          "new_finding_fingerprints": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "New Finding Fingerprints"
+          },
+          "resolved_findings_count": {
+            "type": "integer",
+            "title": "Resolved Findings Count",
+            "default": 0
+          },
+          "resolved_finding_fingerprints": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Resolved Finding Fingerprints"
+          },
+          "unchanged_findings_count": {
+            "type": "integer",
+            "title": "Unchanged Findings Count",
+            "default": 0
+          },
+          "unchanged_finding_fingerprints": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Unchanged Finding Fingerprints"
+          },
+          "baseline_profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Baseline Profile"
+          },
+          "baseline_path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Baseline Path"
+          },
+          "baseline_has_previous": {
+            "type": "boolean",
+            "title": "Baseline Has Previous",
+            "default": false
+          },
+          "baseline_new_counts_by_severity": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object",
+            "title": "Baseline New Counts By Severity"
+          },
+          "baseline_resolved_counts_by_severity": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object",
+            "title": "Baseline Resolved Counts By Severity"
+          },
+          "baseline_unchanged_counts_by_severity": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object",
+            "title": "Baseline Unchanged Counts By Severity"
+          },
+          "findings_by_file": {
+            "additionalProperties": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "type": "object",
+            "title": "Findings By File"
+          },
+          "findings_by_category": {
+            "additionalProperties": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "type": "object",
+            "title": "Findings By Category"
+          },
+          "findings_by_severity": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object",
+            "title": "Findings By Severity"
+          },
+          "findings_by_classification": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object",
+            "title": "Findings By Classification"
+          },
+          "file_summaries": {
+            "items": {
+              "$ref": "#/components/schemas/FileSummary"
+            },
+            "type": "array",
+            "title": "File Summaries"
+          },
+          "action_plan": {
+            "items": {
+              "$ref": "#/components/schemas/ActionItem"
+            },
+            "type": "array",
+            "title": "Action Plan"
+          },
+          "triage_plan": {
+            "items": {
+              "$ref": "#/components/schemas/TriageItem"
+            },
+            "type": "array",
+            "title": "Triage Plan"
+          },
+          "top_5_first": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Top 5 First"
+          },
+          "safe_to_defer": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Safe To Defer"
+          },
+          "pipeline_cache": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Pipeline Cache"
+          },
+          "summary": {
+            "type": "string",
+            "title": "Summary",
+            "default": ""
+          },
+          "analysis_debug": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Analysis Debug"
+          },
+          "ruleset_path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ruleset Path"
+          },
+          "rules_executed": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Rules Executed"
+          },
+          "rules_effective": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Rules Effective"
+          },
+          "category_breakdown": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/CategoryScore"
+            },
+            "type": "object",
+            "title": "Category Breakdown"
+          },
+          "complexity_hotspots": {
+            "items": {
+              "$ref": "#/components/schemas/ComplexityHotspot"
+            },
+            "type": "array",
+            "title": "Complexity Hotspots"
+          },
+          "duplication_hotspots": {
+            "items": {
+              "$ref": "#/components/schemas/DuplicationHotspot"
+            },
+            "type": "array",
+            "title": "Duplication Hotspots"
+          },
+          "pr_gate": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pr Gate"
+          },
+          "runtime_contracts": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RuntimeContractSummary"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "project_path"
+        ],
+        "title": "ScanReport",
+        "description": "Complete scan report."
+      },
+      "ScanRequest": {
+        "properties": {
+          "path": {
+            "type": "string",
+            "title": "Path"
+          },
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Profile"
+          },
+          "ruleset_path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ruleset Path"
+          },
+          "baseline_profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Baseline Profile"
+          },
+          "differential_mode": {
+            "type": "boolean",
+            "title": "Differential Mode",
+            "default": false
+          },
+          "changed_files": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Changed Files"
+          },
+          "pr_mode": {
+            "type": "boolean",
+            "title": "Pr Mode",
+            "default": false
+          },
+          "pr_gate_preset": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pr Gate Preset"
+          },
+          "selected_rules": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Selected Rules"
+          },
+          "project_context_overrides": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Project Context Overrides"
+          },
+          "runtime_contract_mode": {
+            "type": "string",
+            "enum": [
+              "off",
+              "static",
+              "hybrid"
+            ],
+            "title": "Runtime Contract Mode",
+            "default": "static"
+          },
+          "runtime_route_scope": {
+            "type": "string",
+            "enum": [
+              "all",
+              "changed_critical",
+              "manual"
+            ],
+            "title": "Runtime Route Scope",
+            "default": "all"
+          },
+          "runtime_base_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Runtime Base Url"
+          },
+          "runtime_allow_mutating_probes": {
+            "type": "boolean",
+            "title": "Runtime Allow Mutating Probes",
+            "default": false
+          },
+          "runtime_manual_routes": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Runtime Manual Routes"
+          }
+        },
+        "type": "object",
+        "required": [
+          "path"
+        ],
+        "title": "ScanRequest",
+        "description": "Request to start a scan."
+      },
+      "ScanResponse": {
+        "properties": {
+          "job_id": {
+            "type": "string",
+            "title": "Job Id"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status"
+          }
+        },
+        "type": "object",
+        "required": [
+          "job_id",
+          "status"
+        ],
+        "title": "ScanResponse",
+        "description": "Response after starting a scan."
+      },
+      "ScanScore": {
+        "properties": {
+          "overall": {
+            "type": "integer",
+            "title": "Overall",
+            "default": 100
+          },
+          "security": {
+            "type": "integer",
+            "title": "Security",
+            "default": 100
+          },
+          "performance": {
+            "type": "integer",
+            "title": "Performance",
+            "default": 100
+          },
+          "architecture": {
+            "type": "integer",
+            "title": "Architecture",
+            "default": 100
+          },
+          "quality": {
+            "type": "integer",
+            "title": "Quality",
+            "default": 100
+          },
+          "accessibility": {
+            "type": "integer",
+            "title": "Accessibility",
+            "default": 100
+          }
+        },
+        "type": "object",
+        "title": "ScanScore",
+        "description": "Rule-weighted scan score for the v2 report dashboard."
+      },
+      "Severity": {
+        "type": "string",
+        "enum": [
+          "critical",
+          "high",
+          "medium",
+          "low",
+          "info"
+        ],
+        "title": "Severity",
+        "description": "Issue severity levels."
+      },
+      "SuppressionRequest": {
+        "properties": {
+          "fingerprint": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fingerprint"
+          },
+          "rule_id": {
+            "type": "string",
+            "title": "Rule Id",
+            "default": ""
+          },
+          "file_pattern": {
+            "type": "string",
+            "title": "File Pattern",
+            "default": ""
+          },
+          "file": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "File"
+          },
+          "line_start": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Line Start"
+          },
+          "line_end": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Line End"
+          },
+          "reason": {
+            "type": "string",
+            "title": "Reason",
+            "default": ""
+          },
+          "until": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Until"
+          },
+          "created_by": {
+            "type": "string",
+            "title": "Created By",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "title": "SuppressionRequest",
+        "description": "Request to add a suppression."
+      },
+      "SuppressionResponse": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "rule_id": {
+            "type": "string",
+            "title": "Rule Id"
+          },
+          "file_pattern": {
+            "type": "string",
+            "title": "File Pattern"
+          },
+          "line_start": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Line Start"
+          },
+          "line_end": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Line End"
+          },
+          "reason": {
+            "type": "string",
+            "title": "Reason"
+          },
+          "until": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Until"
+          },
+          "created_at": {
+            "type": "string",
+            "title": "Created At"
+          },
+          "created_by": {
+            "type": "string",
+            "title": "Created By"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "rule_id",
+          "file_pattern",
+          "line_start",
+          "line_end",
+          "reason",
+          "until",
+          "created_at",
+          "created_by"
+        ],
+        "title": "SuppressionResponse",
+        "description": "Response for suppression operations."
+      },
+      "TriageItem": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "rule_id": {
+            "type": "string",
+            "title": "Rule Id"
+          },
+          "category": {
+            "type": "string",
+            "title": "Category"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "strategy": {
+            "type": "string",
+            "title": "Strategy",
+            "default": "risky"
+          },
+          "recommendation": {
+            "type": "string",
+            "title": "Recommendation",
+            "default": "schedule_next"
+          },
+          "impact": {
+            "type": "number",
+            "title": "Impact",
+            "default": 0.0
+          },
+          "risk": {
+            "type": "number",
+            "title": "Risk",
+            "default": 0.0
+          },
+          "effort": {
+            "type": "number",
+            "title": "Effort",
+            "default": 0.0
+          },
+          "context_multiplier": {
+            "type": "number",
+            "title": "Context Multiplier",
+            "default": 1.0
+          },
+          "triage_score": {
+            "type": "number",
+            "title": "Triage Score",
+            "default": 0.0
+          },
+          "rationale": {
+            "type": "string",
+            "title": "Rationale",
+            "default": ""
+          },
+          "max_severity": {
+            "$ref": "#/components/schemas/Severity",
+            "default": "low"
+          },
+          "classification": {
+            "$ref": "#/components/schemas/FindingClassification",
+            "default": "advisory"
+          },
+          "finding_fingerprints": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Finding Fingerprints"
+          },
+          "files": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Files"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "rule_id",
+          "category",
+          "title"
+        ],
+        "title": "TriageItem",
+        "description": "Multi-factor prioritization item for fix planning."
+      },
+      "ValidationError": {
+        "properties": {
+          "loc": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                }
+              ]
+            },
+            "type": "array",
+            "title": "Location"
+          },
+          "msg": {
+            "type": "string",
+            "title": "Message"
+          },
+          "type": {
+            "type": "string",
+            "title": "Error Type"
+          },
+          "input": {
+            "title": "Input"
+          },
+          "ctx": {
+            "type": "object",
+            "title": "Context"
+          }
+        },
+        "type": "object",
+        "required": [
+          "loc",
+          "msg",
+          "type"
+        ],
+        "title": "ValidationError"
+      }
+    }
+  }
+}

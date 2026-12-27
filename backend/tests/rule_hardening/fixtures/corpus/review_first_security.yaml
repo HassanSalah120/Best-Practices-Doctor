@@ -1,0 +1,582 @@
+# Corpus: review-first critical/high security rules (webhook, password-reset,
+# client-side-auth, url-validation) + A2 minimum top-ups.
+- case_id: webhook-sig-unused-tp-basic
+  rules: [webhook-signature-parameter-unused]
+  label: TP
+  files:
+    app/Http/Controllers/WebhookController.php: |
+      <?php
+      class WebhookController {
+        public function handle($signature, $payload) {
+          process($payload);
+        }
+      }
+  expected: {webhook-signature-parameter-unused: 1}
+  rationale: Signature accepted but never referenced.
+  scope: WebhookController::handle($signature)
+- case_id: webhook-sig-unused-hmac-payment
+  rules: [webhook-signature-parameter-unused]
+  label: TP
+  files:
+    app/Http/Controllers/PaymentWebhook.php: |
+      <?php
+      class PaymentWebhook {
+        public function receive($hmac, $event) {
+          dispatch($event);
+        }
+      }
+  expected: {webhook-signature-parameter-unused: 1}
+  rationale: HMAC variant in payment path.
+  scope: PaymentWebhook::receive($hmac)
+- case_id: webhook-sig-unused-sig-billing
+  rules: [webhook-signature-parameter-unused]
+  label: TP
+  files:
+    app/Http/Controllers/BillingHook.php: |
+      <?php
+      class BillingHook {
+        public function store($secret, $data) {
+          save($data);
+        }
+      }
+  expected: {webhook-signature-parameter-unused: 1}
+  rationale: Secret-param variant in billing path.
+  scope: BillingHook::store($secret)
+- case_id: webhook-sig-unused-method-scope
+  rules: [webhook-signature-parameter-unused]
+  label: TP
+  files:
+    app/Http/Controllers/StripeController.php: |
+      <?php
+      class StripeController {
+        public function handleWebhook($signature, $payload) {
+          handle($payload);
+        }
+      }
+  expected: {webhook-signature-parameter-unused: 1}
+  rationale: Scope via method name outside webhook path.
+  scope: StripeController::handleWebhook($signature)
+- case_id: webhook-sig-unused-second-param
+  rules: [webhook-signature-parameter-unused]
+  label: TP
+  files:
+    app/Http/Controllers/WebhookController.php: |
+      <?php
+      class WebhookController {
+        public function handle($request, $signature) {
+          log($request->all());
+        }
+      }
+  expected: {webhook-signature-parameter-unused: 1}
+  rationale: Second-position unused signature.
+  scope: WebhookController::handle($signature)
+- case_id: webhook-sig-used-tn
+  rules: [webhook-signature-parameter-unused]
+  label: TN
+  files:
+    app/Http/Controllers/WebhookController.php: |
+      <?php
+      class WebhookController {
+        public function handle($signature, $payload) {
+          verify($signature);
+          process($payload);
+        }
+      }
+  expected: {webhook-signature-parameter-unused: 0}
+  rationale: Signature verified before use.
+  scope: WebhookController::handle
+- case_id: webhook-sig-all-used-tn
+  rules: [webhook-signature-parameter-unused]
+  label: TN
+  files:
+    app/Http/Controllers/WebhookController.php: |
+      <?php
+      class WebhookController {
+        public function handle($request) {
+          process($request->all());
+        }
+      }
+  expected: {webhook-signature-parameter-unused: 0}
+  rationale: No signature parameter at all.
+  scope: WebhookController::handle
+- case_id: webhook-sig-test-file-tn
+  rules: [webhook-signature-parameter-unused]
+  label: TN
+  files:
+    tests/Feature/WebhookTest.php: |
+      <?php
+      class WebhookTest {
+        public function handle($signature, $payload) {
+          process($payload);
+        }
+      }
+  expected: {webhook-signature-parameter-unused: 0}
+  rationale: Test files are out of scope.
+  scope: tests/Feature/WebhookTest.php
+- case_id: webhook-sig-nonscope-tn
+  rules: [webhook-signature-parameter-unused]
+  label: TN
+  files:
+    app/Http/Controllers/UserController.php: |
+      <?php
+      class UserController {
+        public function update($user, $data) {
+          save($data);
+        }
+      }
+  expected: {webhook-signature-parameter-unused: 0}
+  rationale: Non-webhook scope with non-signature params.
+  scope: UserController::update
+- case_id: webhook-sig-delegated-tn
+  rules: [webhook-signature-parameter-unused]
+  label: TN
+  files:
+    app/Http/Controllers/WebhookController.php: |
+      <?php
+      class WebhookController {
+        public function handle($signature, $payload) {
+          $this->verifier->check($signature);
+          process($payload);
+        }
+      }
+  expected: {webhook-signature-parameter-unused: 0}
+  rationale: Delegated verification counts as use.
+  scope: WebhookController::handle
+- case_id: webhook-sig-weak-compare-near
+  rules: [webhook-signature-parameter-unused]
+  label: NEAR_MISS
+  files:
+    app/Http/Controllers/WebhookController.php: |
+      <?php
+      class WebhookController {
+        public function handle($signature, $payload) {
+          if ($signature == $this->expected) { process($payload); }
+        }
+      }
+  expected: {webhook-signature-parameter-unused: 0}
+  rationale: Loose comparison is referenced (silent) but weak verification — documents timing/compare gap for Phase 06.
+  scope: WebhookController::handle($signature)
+- case_id: webhook-sig-logged-only-near
+  rules: [webhook-signature-parameter-unused]
+  label: NEAR_MISS
+  files:
+    app/Http/Controllers/WebhookController.php: |
+      <?php
+      class WebhookController {
+        public function handle($signature, $payload) {
+          Log::info($signature);
+          process($payload);
+        }
+      }
+  expected: {webhook-signature-parameter-unused: 0}
+  rationale: Logged but never verified — referenced yet unauthenticated; boundary case.
+  scope: WebhookController::handle($signature)
+- case_id: webhook-sig-empty-body-near
+  rules: [webhook-signature-parameter-unused]
+  label: NEAR_MISS
+  files:
+    app/Http/Controllers/WebhookController.php: |
+      <?php
+      class WebhookController {
+        public function handle($signature) {
+        }
+      }
+  expected: {webhook-signature-parameter-unused: 1}
+  rationale: Empty handler still accepts an unverified signature; flagged.
+  scope: WebhookController::handle($signature)
+- case_id: pwdreset-custom-token-tp
+  rules: [password-reset-token-hardening-missing]
+  label: TP
+  files:
+    app/Http/Controllers/ResetController.php: |
+      <?php
+      class ResetController {
+        public function reset() {
+          $row = DB::table('password_resets')->where('token', $t)->first();
+          $user->forceFill(['password' => Hash::make($pw)])->save();
+        }
+      }
+  overlay:
+    routes:
+      - {method: POST, uri: password/reset, middleware: [], file_path: routes/web.php, line_number: 2, controller: ResetController, action: ResetController@reset}
+    methods:
+      - {name: reset, class: ResetController, file: app/Http/Controllers/ResetController.php, calls: ["DB::table('password_resets')->where('token', $t)->first()", "$user->forceFill(['password' => Hash::make($pw)])->save()"]}
+  expected: {password-reset-token-hardening-missing: 1}
+  rationale: Custom token lookup + write without broker flow.
+  scope: POST password/reset
+- case_id: pwdreset-hash-check-tp
+  rules: [password-reset-token-hardening-missing]
+  label: TP
+  files:
+    app/Http/Controllers/ResetController.php: |
+      <?php
+      class ResetController {
+        public function update() {
+          if (Hash::check($token, $row->token)) { $user->update(['password' => $pw]); }
+        }
+      }
+  overlay:
+    routes:
+      - {method: PUT, uri: password/reset, middleware: [], file_path: routes/web.php, line_number: 2, controller: ResetController, action: ResetController@update}
+    methods:
+      - {name: update, class: ResetController, file: app/Http/Controllers/ResetController.php, calls: ["Hash::check($token, $row->token)", "$user->update(['password' => $pw])"]}
+  expected: {password-reset-token-hardening-missing: 1}
+  rationale: Manual hash check + update without broker TTL/one-time semantics.
+  scope: PUT password/reset
+- case_id: pwdreset-forgot-password-tp
+  rules: [password-reset-token-hardening-missing]
+  label: TP
+  files:
+    app/Http/Controllers/ForgotController.php: |
+      <?php
+      class ForgotController {
+        public function send() {
+          $t = Str::random(40);
+          DB::table('password_resets')->insert(['token' => $t]);
+          $user->save();
+        }
+      }
+  overlay:
+    routes:
+      - {method: POST, uri: forgot/password, middleware: [], file_path: routes/web.php, line_number: 2, controller: ForgotController, action: ForgotController@send}
+    methods:
+      - {name: send, class: ForgotController, file: app/Http/Controllers/ForgotController.php, calls: ["DB::table('password_resets')->insert(['token' => $t])", "$user->save()"]}
+  expected: {password-reset-token-hardening-missing: 1}
+  rationale: Custom token issuance without broker lifecycle.
+  scope: POST forgot/password
+- case_id: pwdreset-broker-tn
+  rules: [password-reset-token-hardening-missing]
+  label: TN
+  files:
+    app/Http/Controllers/ResetController.php: |
+      <?php
+      class ResetController {
+        public function reset() {
+          Password::reset($credentials, function ($user, $password) {
+            $user->forceFill(['password' => Hash::make($password)])->save();
+          });
+        }
+      }
+  overlay:
+    routes:
+      - {method: POST, uri: password/reset, middleware: [], file_path: routes/web.php, line_number: 2, controller: ResetController, action: ResetController@reset}
+    methods:
+      - {name: reset, class: ResetController, file: app/Http/Controllers/ResetController.php, calls: ["Password::reset($credentials, function ($user, $password)", "$user->forceFill(['password' => Hash::make($password)])->save()"]}
+  expected: {password-reset-token-hardening-missing: 0}
+  rationale: Broker flow is the safe idiom.
+  scope: POST password/reset
+- case_id: pwdreset-no-token-tn
+  rules: [password-reset-token-hardening-missing]
+  label: TN
+  files:
+    app/Http/Controllers/ResetController.php: |
+      <?php
+      class ResetController {
+        public function show() {
+          return view('auth.reset');
+        }
+      }
+  overlay:
+    routes:
+      - {method: GET, uri: password/reset, middleware: [], file_path: routes/web.php, line_number: 2, controller: ResetController, action: ResetController@show}
+    methods:
+      - {name: show, class: ResetController, file: app/Http/Controllers/ResetController.php, calls: ["return view('auth.reset')"]}
+  expected: {password-reset-token-hardening-missing: 0}
+  rationale: Display-only endpoint handles no token.
+  scope: GET password/reset
+- case_id: pwdreset-nonreset-route-tn
+  rules: [password-reset-token-hardening-missing]
+  label: TN
+  files:
+    app/Http/Controllers/ProfileController.php: |
+      <?php
+      class ProfileController {
+        public function update() {
+          $user->forceFill(['name' => $n])->save();
+        }
+      }
+  overlay:
+    routes:
+      - {method: PUT, uri: profile, middleware: [auth], file_path: routes/web.php, line_number: 2, controller: ProfileController, action: ProfileController@update}
+    methods:
+      - {name: update, class: ProfileController, file: app/Http/Controllers/ProfileController.php, calls: ["$user->forceFill(['name' => $n])->save()"]}
+  expected: {password-reset-token-hardening-missing: 0}
+  rationale: Non-reset route outside scope even with a write.
+  scope: PUT profile
+- case_id: pwdreset-unresolved-method-tn
+  rules: [password-reset-token-hardening-missing]
+  label: TN
+  files:
+    routes/web.php: |
+      <?php
+      Route::post('password/reset', function () { return 'ok'; });
+  overlay:
+    routes:
+      - {method: POST, uri: password/reset, middleware: [], file_path: routes/web.php, line_number: 2}
+  expected: {password-reset-token-hardening-missing: 0}
+  rationale: Closure route resolves to no method — unknown, not proven absent.
+  scope: POST password/reset
+- case_id: pwdreset-remember-token-near
+  rules: [password-reset-token-hardening-missing]
+  label: NEAR_MISS
+  files:
+    app/Http/Controllers/ResetController.php: |
+      <?php
+      class ResetController {
+        public function reset() {
+          $user->setRememberToken(Str::random(60));
+          $user->save();
+        }
+      }
+  overlay:
+    routes:
+      - {method: POST, uri: password/reset, middleware: [], file_path: routes/web.php, line_number: 2, controller: ResetController, action: ResetController@reset}
+    methods:
+      - {name: reset, class: ResetController, file: app/Http/Controllers/ResetController.php, calls: ["$user->setRememberToken(Str::random(60))", "$user->save()"]}
+  expected: {password-reset-token-hardening-missing: 0}
+  rationale: Session rotation without token lookup — partial hardening, ambiguous verdict.
+  scope: POST password/reset
+- case_id: pwdreset-where-token-no-write-near
+  rules: [password-reset-token-hardening-missing]
+  label: NEAR_MISS
+  files:
+    app/Http/Controllers/ResetController.php: |
+      <?php
+      class ResetController {
+        public function check() {
+          return DB::table('password_resets')->where('token', $t)->exists();
+        }
+      }
+  overlay:
+    routes:
+      - {method: POST, uri: password/reset/check, middleware: [], file_path: routes/web.php, line_number: 2, controller: ResetController, action: ResetController@check}
+    methods:
+      - {name: check, class: ResetController, file: app/Http/Controllers/ResetController.php, calls: ["DB::table('password_resets')->where('token', $t)->exists()"]}
+  expected: {password-reset-token-hardening-missing: 0}
+  rationale: Token lookup without password write — verification-only flow, no takeover primitive.
+  scope: POST password/reset/check
+- case_id: clientauth-unguarded-tp
+  rules: [client-side-auth-only]
+  label: TP
+  files:
+    src/Admin.tsx: |
+      import axios from 'axios';
+      export const Purge = ({isAdmin}) => {
+        const go = () => axios.post('/admin/purge');
+        return isAdmin && <button onClick={go}>purge</button>;
+      };
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  overlay:
+    routes:
+      - {method: POST, uri: admin/purge, middleware: [], file_path: routes/web.php, line_number: 2}
+  expected: {client-side-auth-only: 1}
+  rationale: Client-only gate in front of an unguarded mutating endpoint.
+  scope: src/Admin.tsx purge button
+- case_id: clientauth-guarded-route-tn
+  rules: [client-side-auth-only]
+  label: TN
+  files:
+    src/Admin.tsx: |
+      import axios from 'axios';
+      export const Purge = ({isAdmin}) => {
+        const go = () => axios.post('/admin/purge');
+        return isAdmin && <button onClick={go}>purge</button>;
+      };
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  overlay:
+    routes:
+      - {method: POST, uri: admin/purge, middleware: [auth], file_path: routes/web.php, line_number: 2}
+  expected: {client-side-auth-only: 0}
+  rationale: Server guard on the matched route silences the claim.
+  scope: src/Admin.tsx purge button
+- case_id: clientauth-no-mutation-tn
+  rules: [client-side-auth-only]
+  label: TN
+  files:
+    src/Admin.tsx: |
+      import axios from 'axios';
+      export const List = ({isAdmin}) => {
+        const load = () => axios.get('/admin/users');
+        return isAdmin && <button onClick={load}>load</button>;
+      };
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  overlay:
+    routes:
+      - {method: GET, uri: admin/users, middleware: [], file_path: routes/web.php, line_number: 2}
+  expected: {client-side-auth-only: 0}
+  rationale: Read-only fetch is outside the mutation scope.
+  scope: src/Admin.tsx load button
+- case_id: clientauth-test-file-tn
+  rules: [client-side-auth-only]
+  label: TN
+  files:
+    src/__tests__/Admin.test.tsx: |
+      import axios from 'axios';
+      export const Purge = ({isAdmin}) => {
+        const go = () => axios.post('/admin/purge');
+        return isAdmin && <button onClick={go}>purge</button>;
+      };
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  overlay:
+    routes:
+      - {method: POST, uri: admin/purge, middleware: [], file_path: routes/web.php, line_number: 2}
+  expected: {client-side-auth-only: 0}
+  rationale: Test paths are excluded.
+  scope: src/__tests__/Admin.test.tsx
+- case_id: clientauth-unresolved-endpoint-tn
+  rules: [client-side-auth-only]
+  label: TN
+  files:
+    src/Admin.tsx: |
+      import axios from 'axios';
+      export const Purge = ({isAdmin}) => {
+        const go = () => axios.post('/nope/missing');
+        return isAdmin && <button onClick={go}>purge</button>;
+      };
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {client-side-auth-only: 0}
+  rationale: Unknown endpoint is insufficient evidence (fail-closed on cross-boundary claims).
+  scope: src/Admin.tsx purge button
+- case_id: clientauth-presentation-gate-near
+  rules: [client-side-auth-only]
+  label: NEAR_MISS
+  files:
+    src/Admin.tsx: |
+      import axios from 'axios';
+      export const Badge = ({isAdmin}) => {
+        const go = () => axios.post('/admin/purge');
+        return isAdmin ? <button onClick={go}>purge</button> : <span>no access</span>;
+      };
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  overlay:
+    routes:
+      - {method: POST, uri: admin/purge, middleware: [], file_path: routes/web.php, line_number: 2}
+  expected: {client-side-auth-only: 1}
+  rationale: Ternary gate with real mutation still flagged; presentation-vs-enforcement boundary documented.
+  scope: src/Admin.tsx purge button
+- case_id: urlval-redirect-url-tp
+  rules: [url-validation-protocol-bypass]
+  label: TP
+  files:
+    app/Http/Requests/LinkRequest.php: |
+      <?php
+      class LinkRequest extends FormRequest {
+        public function rules() {
+          return ['redirect' => ['required', 'url']];
+        }
+      }
+  expected: {url-validation-protocol-bypass: 1}
+  rationale: Broad url rule on a redirect field without protocol allowlist.
+  scope: LinkRequest.redirect
+- case_id: urlval-next-tp
+  rules: [url-validation-protocol-bypass]
+  label: TP
+  files:
+    app/Http/Requests/LinkRequest.php: |
+      <?php
+      class LinkRequest extends FormRequest {
+        public function rules() {
+          return ['next' => ['sometimes', 'url']];
+        }
+      }
+  expected: {url-validation-protocol-bypass: 1}
+  rationale: Sensitive field variant.
+  scope: LinkRequest.next
+- case_id: urlval-callback-tp
+  rules: [url-validation-protocol-bypass]
+  label: TP
+  files:
+    app/Http/Requests/LinkRequest.php: |
+      <?php
+      class LinkRequest extends FormRequest {
+        public function rules() {
+          return ['callback_url' => ['required', 'url', 'max:255']];
+        }
+      }
+  expected: {url-validation-protocol-bypass: 1}
+  rationale: Co-occurring length rule does not constrain protocol.
+  scope: LinkRequest.callback_url
+- case_id: urlval-starts-with-tn
+  rules: [url-validation-protocol-bypass]
+  label: TN
+  files:
+    app/Http/Requests/LinkRequest.php: |
+      <?php
+      class LinkRequest extends FormRequest {
+        public function rules() {
+          return ['redirect' => ['required', 'url', 'starts_with:https']];
+        }
+      }
+  expected: {url-validation-protocol-bypass: 0}
+  rationale: Protocol allowlist present.
+  scope: LinkRequest.redirect
+- case_id: urlval-active-url-tn
+  rules: [url-validation-protocol-bypass]
+  label: TN
+  files:
+    app/Http/Requests/LinkRequest.php: |
+      <?php
+      class LinkRequest extends FormRequest {
+        public function rules() {
+          return ['redirect' => ['required', 'active_url']];
+        }
+      }
+  expected: {url-validation-protocol-bypass: 0}
+  rationale: DNS-aware rule is an accepted safe alternative.
+  scope: LinkRequest.redirect
+- case_id: urlval-media-field-tn
+  rules: [url-validation-protocol-bypass]
+  label: TN
+  files:
+    app/Http/Requests/LinkRequest.php: |
+      <?php
+      class LinkRequest extends FormRequest {
+        public function rules() {
+          return ['avatar_url' => ['required', 'url']];
+        }
+      }
+  expected: {url-validation-protocol-bypass: 0}
+  rationale: Media fields are explicitly out of scope.
+  scope: LinkRequest.avatar_url
+- case_id: urlval-non-request-tn
+  rules: [url-validation-protocol-bypass]
+  label: TN
+  files:
+    app/Services/LinkService.php: |
+      <?php
+      class LinkService {
+        public function rules() {
+          return ['redirect' => ['required', 'url']];
+        }
+      }
+  expected: {url-validation-protocol-bypass: 0}
+  rationale: Non-FormRequest class is outside the validation scope.
+  scope: LinkService.rules
+- case_id: urlval-string-safe-tn
+  rules: [url-validation-protocol-bypass]
+  label: TN
+  files:
+    app/Http/Requests/LinkRequest7.php: |
+      <?php
+      class LinkRequest7 extends FormRequest {
+        public function rules() {
+          return ['redirect' => 'required|url|starts_with:https'];
+        }
+      }
+  expected: {url-validation-protocol-bypass: 0}
+  rationale: Pipe-string with protocol allowlist stays silent.
+  scope: LinkRequest7.redirect
+- case_id: urlval-string-rules-tp
+  rules: [url-validation-protocol-bypass]
+  label: TP
+  files:
+    app/Http/Requests/LinkRequest.php: |
+      <?php
+      class LinkRequest extends FormRequest {
+        public function rules() {
+          return ['redirect' => 'required|url'];
+        }
+      }
+  expected: {url-validation-protocol-bypass: 1}
+  rationale: Pipe-string rule syntax is parsed like array form.
+  scope: LinkRequest.redirect

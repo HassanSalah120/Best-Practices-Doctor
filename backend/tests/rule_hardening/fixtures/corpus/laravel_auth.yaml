@@ -1,0 +1,292 @@
+# Corpus: authorization-ownership (family A). Subfamilies A1/A2/A3/A4.
+- case_id: auth-route-unprotected-mutation
+  family: authorization-ownership
+  rules: [missing-auth-on-mutating-api-routes]
+  label: TP
+  files:
+    routes/api.php: |
+      <?php
+      Route::post('api/admin/purge', [AdminController::class, 'purge']);
+  overlay:
+    routes:
+      - {method: POST, uri: api/admin/purge, middleware: [], file_path: routes/api.php, line_number: 2}
+  expected: {missing-auth-on-mutating-api-routes: 1}
+  rationale: Mutating route with no auth middleware layer.
+  scope: POST api/admin/purge
+- case_id: auth-route-protected-mutation
+  family: authorization-ownership
+  rules: [missing-auth-on-mutating-api-routes]
+  label: TN
+  files:
+    routes/api.php: |
+      <?php
+      Route::post('api/admin/purge', [AdminController::class, 'purge'])->middleware('auth:sanctum');
+  overlay:
+    routes:
+      - {method: POST, uri: api/admin/purge, middleware: [auth:sanctum], file_path: routes/api.php, line_number: 2}
+  expected: {missing-auth-on-mutating-api-routes: 0}
+  rationale: Auth middleware satisfies the route layer.
+  scope: POST api/admin/purge
+- case_id: auth-route-read-only
+  family: authorization-ownership
+  rules: [missing-auth-on-mutating-api-routes]
+  label: TN
+  files:
+    routes/api.php: |
+      <?php
+      Route::get('api/status', [StatusController::class, 'show']);
+  overlay:
+    routes:
+      - {method: GET, uri: api/status, middleware: [], file_path: routes/api.php, line_number: 2}
+  expected: {missing-auth-on-mutating-api-routes: 0}
+  rationale: Read-only route is outside the mutating-route scope.
+  scope: GET api/status
+- case_id: auth-route-mutating-near-miss-guest-except
+  family: authorization-ownership
+  rules: [missing-auth-on-mutating-api-routes]
+  label: TN
+  files:
+    routes/api.php: |
+      <?php
+      Route::post('api/contact', [ContactController::class, 'store']);
+  overlay:
+    routes:
+      - {method: POST, uri: api/contact, middleware: [], file_path: routes/api.php, line_number: 2}
+  expected: {missing-auth-on-mutating-api-routes: 0}
+  rationale: Public contact form is intentionally guest-accessible; public-form surfaces are out of scope.
+  scope: POST api/contact
+- case_id: auth-forced-login-bare
+  family: authorization-ownership
+  rules: [forced-login-without-authorization]
+  label: TP
+  files:
+    app/Http/Controllers/SessionController.php: |
+      <?php
+      class SessionController {
+        public function impersonate($u) {
+          Auth::login($u);
+          return redirect('/');
+        }
+      }
+  expected: {forced-login-without-authorization: 1}
+  rationale: Forced login with no authorization check.
+  scope: SessionController::impersonate
+- case_id: auth-forced-login-guarded
+  family: authorization-ownership
+  rules: [forced-login-without-authorization]
+  label: TN
+  files:
+    app/Http/Controllers/SessionController.php: |
+      <?php
+      class SessionController {
+        public function impersonate($u) {
+          Gate::allows('impersonate', $u);
+          Auth::login($u);
+          return redirect('/');
+        }
+      }
+  expected: {forced-login-without-authorization: 0}
+  rationale: Gate check precedes the forced login.
+  scope: SessionController::impersonate
+- case_id: auth-forced-login-test-helper
+  family: authorization-ownership
+  rules: [forced-login-without-authorization]
+  label: NEAR_MISS
+  files:
+    tests/Feature/LoginTest.php: |
+      <?php
+      class LoginTest {
+        public function test_login() {
+          Auth::login($user);
+          $this->assertAuthenticated();
+        }
+      }
+  expected: {forced-login-without-authorization: 0}
+  rationale: Test helper login is not production impersonation; path-scoped silence expected.
+  scope: tests/Feature/LoginTest.php
+- case_id: auth-malformed-authorize-property
+  family: authorization-ownership
+  rules: [malformed-authorization-call]
+  label: TP
+  files:
+    app/Http/Controllers/C.php: |
+      <?php
+      class C {
+        public function u($x) {
+          $this->authorize->update($x);
+        }
+      }
+  expected: {malformed-authorization-call: 1}
+  rationale: Property-access typo silently skips policy evaluation.
+  scope: C::u
+- case_id: auth-malformed-correct-call
+  family: authorization-ownership
+  rules: [malformed-authorization-call]
+  label: TN
+  files:
+    app/Http/Controllers/C.php: |
+      <?php
+      class C {
+        public function u($x) {
+          $this->authorize('update', $x);
+        }
+      }
+  expected: {malformed-authorization-call: 0}
+  rationale: Correct authorize invocation.
+  scope: C::u
+- case_id: auth-malformed-near-miss-property-read
+  family: authorization-ownership
+  rules: [malformed-authorization-call]
+  label: NEAR_MISS
+  files:
+    app/Http/Controllers/C.php: |
+      <?php
+      class C {
+        public $authorize;
+        public function u($x) {
+          return $this->authorize->update($x);
+        }
+      }
+  expected: {malformed-authorization-call: 1}
+  rationale: Declared property named authorize is a naming collision, not a typo — same unsafe shape, ambiguous intent; still flagged.
+  scope: C::u
+- case_id: auth-high-privilege-impersonation
+  family: authorization-ownership
+  rules: [high-privilege-action-missing-authorization]
+  label: TP
+  files:
+    app/Http/Controllers/C.php: |
+      <?php
+      class C {
+        public function go($u) {
+          Auth::loginUsingId($u->id);
+        }
+      }
+  expected: {high-privilege-action-missing-authorization: 1}
+  rationale: Privilege escalation primitive without gate.
+  scope: C::go
+- case_id: auth-high-privilege-gated
+  family: authorization-ownership
+  rules: [high-privilege-action-missing-authorization]
+  label: TN
+  files:
+    app/Http/Controllers/C.php: |
+      <?php
+      class C {
+        public function go($u) {
+          $this->authorize('impersonate', $u);
+          Auth::loginUsingId($u->id);
+        }
+      }
+  expected: {high-privilege-action-missing-authorization: 0}
+  rationale: Explicit authorization precedes the privileged call.
+  scope: C::go
+- case_id: auth-high-privilege-near-miss-super-admin-check
+  family: authorization-ownership
+  rules: [high-privilege-action-missing-authorization]
+  label: NEAR_MISS
+  files:
+    app/Http/Controllers/C.php: |
+      <?php
+      class C {
+        public function go($u) {
+          abort_unless($u->is_super_admin, 403);
+          Auth::loginUsingId($u->id);
+        }
+      }
+  expected: {high-privilege-action-missing-authorization: 1}
+  rationale: abort_unless guard is an authorization signal the detector does not recognize; boundary documented, calibration in Phase 05/06.
+  scope: C::go
+- case_id: auth-policy-gap-unprotected-write
+  family: authorization-ownership
+  rules: [policy-coverage-on-mutations]
+  label: TP
+  files:
+    app/Http/Controllers/InvoicesController.php: |
+      <?php
+      class InvoicesController {
+        public function update() {
+          $invoice->update(request()->all());
+        }
+      }
+  overlay:
+    controllers:
+      - {name: InvoicesController, file_path: app/Http/Controllers/InvoicesController.php}
+    methods:
+      - {name: update, class: InvoicesController, file: app/Http/Controllers/InvoicesController.php, calls: ["$invoice->update($request->all())"]}
+    queries:
+      - {file_path: app/Http/Controllers/InvoicesController.php, line_number: 24, method_name: update, model: Invoice, method_chain: query->update, query_type: update}
+  expected: {policy-coverage-on-mutations: 1}
+  rationale: Write query with no policy signal.
+  scope: InvoicesController::update
+- case_id: auth-policy-covered-write
+  family: authorization-ownership
+  rules: [policy-coverage-on-mutations]
+  label: TN
+  files:
+    app/Http/Controllers/InvoicesController.php: |
+      <?php
+      class InvoicesController {
+        public function update() {
+          $this->authorize('update', $invoice);
+          $invoice->update(request()->validated());
+        }
+      }
+  overlay:
+    controllers:
+      - {name: InvoicesController, file_path: app/Http/Controllers/InvoicesController.php}
+    methods:
+      - {name: update, class: InvoicesController, file: app/Http/Controllers/InvoicesController.php, calls: ["$this->authorize('update', $invoice)", "$invoice->update($request->validated())"]}
+    queries:
+      - {file_path: app/Http/Controllers/InvoicesController.php, line_number: 24, method_name: update, model: Invoice, method_chain: query->update, query_type: update}
+  expected: {policy-coverage-on-mutations: 0}
+  rationale: Authorize + validated input covers the mutation.
+  scope: InvoicesController::update
+- case_id: auth-broadcast-open-channel
+  family: authorization-ownership
+  rules: [broadcast-channel-authorization-missing]
+  label: TP
+  files:
+    routes/channels.php: |
+      <?php
+      Broadcast::channel('orders.{order}', function ($user, $order) {
+        return true;
+      });
+  overlay:
+    channels:
+      - {file_path: routes/channels.php, line_number: 4, channel_name: 'orders.{order}', parameters: [$user, $order], authorization_kind: allow_all, has_user_parameter: true, has_authorization_logic: false}
+  expected: {broadcast-channel-authorization-missing: 1}
+  rationale: Allow-all channel exposes order events.
+  scope: broadcast:orders.{order}
+- case_id: auth-broadcast-guarded-channel
+  family: authorization-ownership
+  rules: [broadcast-channel-authorization-missing]
+  label: TN
+  files:
+    routes/channels.php: |
+      <?php
+      Broadcast::channel('orders.{order}', function ($user, $order) {
+        return $user->id === $order->user_id;
+      });
+  overlay:
+    channels:
+      - {file_path: routes/channels.php, line_number: 4, channel_name: 'orders.{order}', parameters: [$user, $order], authorization_kind: guarded, has_user_parameter: true, has_authorization_logic: true}
+  expected: {broadcast-channel-authorization-missing: 0}
+  rationale: Guarded channel with user-scoped logic.
+  scope: broadcast:orders.{order}
+- case_id: auth-broadcast-ownership-near-miss
+  family: authorization-ownership
+  rules: [broadcast-channel-authorization-missing]
+  label: TN
+  files:
+    routes/channels.php: |
+      <?php
+      Broadcast::channel('orders.{order}', function ($user, $order) {
+        return $user->owns($order);
+      });
+  overlay:
+    channels:
+      - {file_path: routes/channels.php, line_number: 4, channel_name: 'orders.{order}', parameters: [$user, $order], authorization_kind: ownership, has_user_parameter: true, has_authorization_logic: true}
+  expected: {broadcast-channel-authorization-missing: 0}
+  rationale: Ownership callback with authorization logic is proven user-scoped authorization.
+  scope: broadcast:orders.{order}

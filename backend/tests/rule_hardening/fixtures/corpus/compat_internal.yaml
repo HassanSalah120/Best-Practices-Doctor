@@ -1,0 +1,91 @@
+# Corpus: internal/compat detectors + process-rule boundary.
+- case_id: compat-debug-trace-internal
+  family: debug-exposure
+  rules: [api-debug-trace-leak]
+  label: TP
+  files:
+    .env: |
+      APP_ENV=production
+      APP_DEBUG=true
+  expected: {api-debug-trace-leak: 1}
+  rationale: Internal detector fires under its own ID when run directly; in production it only runs via the canonical wrapper (alias resolves).
+  scope: .env APP_DEBUG
+- case_id: compat-laravel-sql-internal
+  family: sql-raw-safety
+  rules: [laravel-sql-injection-risk]
+  label: TP
+  files:
+    app/Http/Controllers/U.php: |
+      <?php
+      class U {
+        public function show($id) {
+          $rows = DB::select("SELECT * FROM users WHERE id = $id");
+          return $rows;
+        }
+      }
+  overlay:
+    methods:
+      - {name: show, class: U, file: app/Http/Controllers/U.php, calls: ['DB::select("SELECT * FROM users WHERE id = $id")']}
+  expected: {laravel-sql-injection-risk: 1}
+  rationale: Internal detector fires directly; production output is canonicalized to sql-injection-risk.
+  scope: U::show
+- case_id: compat-throttle-internal
+  family: rate-limiting
+  rules: [missing-throttle-on-auth-api-routes]
+  label: TP
+  files:
+    routes/api.php: |
+      <?php
+      Route::post('api/login', [AuthController::class, 'login']);
+  overlay:
+    routes:
+      - {method: POST, uri: api/login, middleware: [], file_path: routes/api.php, line_number: 2}
+  expected: {missing-throttle-on-auth-api-routes: 1}
+  rationale: Internal detector fires directly; production output is canonicalized.
+  scope: POST api/login
+- case_id: compat-sensitive-internal
+  family: rate-limiting
+  rules: [sensitive-route-rate-limit-missing]
+  label: TP
+  files:
+    routes/api.php: |
+      <?php
+      Route::post('api/login', [AuthController::class, 'login']);
+  overlay:
+    routes:
+      - {method: POST, uri: api/login, middleware: [], file_path: routes/api.php, line_number: 2}
+  expected: {sensitive-route-rate-limit-missing: 1}
+  rationale: Internal detector fires directly; production output is canonicalized.
+  scope: POST api/login
+- case_id: compat-redirect-internal
+  family: redirect-safety
+  rules: [unsafe-external-redirect]
+  label: TP
+  files:
+    app/Http/Controllers/AuthController.php: |
+      <?php
+      return redirect()->to($request->input('next'));
+  expected: {unsafe-external-redirect: 1}
+  rationale: Internal detector fires directly; production output is canonicalized.
+  scope: AuthController redirect
+- case_id: compat-unvalidated-internal
+  family: redirect-safety
+  rules: [unvalidated-login-redirect]
+  label: TP
+  files:
+    app/Http/Controllers/AuthController.php: |
+      <?php
+      return redirect()->to($request->input('next'));
+  expected: {unvalidated-login-redirect: 1}
+  rationale: Internal detector fires directly; production output is canonicalized.
+  scope: AuthController redirect
+- case_id: compat-tsc-no-tsconfig
+  rules: [typescript-type-check]
+  label: TN
+  files:
+    src/A.ts: |
+      const x: any = 1;
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {typescript-type-check: 0}
+  rationale: No tsconfig.json means the process rule stays silent (no tsc execution).
+  scope: src/A.ts

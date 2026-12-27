@@ -59,9 +59,9 @@ class FeedbackStore:
 
         now = datetime.now(UTC).isoformat()
         entry = FeedbackEntry(
-            fingerprint=str(fingerprint or "").strip(),
-            rule_id=str(rule_id or "").strip(),
-            project_hash=str(project_hash or "").strip(),
+            fingerprint=fingerprint.strip(),
+            rule_id=rule_id.strip(),
+            project_hash=(project_hash or "").strip(),
             feedback_type=feedback_type,
             timestamp=now,
         )
@@ -70,10 +70,14 @@ class FeedbackStore:
 
         with self._locked_file(timeout_seconds=2.0) as handle:
             rows = self._read_entries(handle)
-            key = (entry.fingerprint, entry.rule_id)
+            key = (entry.project_hash, entry.fingerprint, entry.rule_id)
             updated = False
             for idx, row in enumerate(rows):
-                row_key = (str(row.get("fingerprint", "")), str(row.get("rule_id", "")))
+                row_key = (
+                    str(row.get("project_hash", "") or "").strip(),
+                    str(row.get("fingerprint", "") or "").strip(),
+                    str(row.get("rule_id", "") or "").strip(),
+                )
                 if row_key == key:
                     rows[idx] = entry.to_dict()
                     updated = True
@@ -82,11 +86,14 @@ class FeedbackStore:
                 rows.append(entry.to_dict())
             self._write_entries(handle, rows)
 
-    def summary(self) -> dict[str, dict[str, int]]:
+    def summary(self, project_hash: str | None = None) -> dict[str, dict[str, int]]:
         with self._locked_file(timeout_seconds=2.0) as handle:
             rows = self._read_entries(handle)
         by_rule: dict[str, dict[str, int]] = {}
+        target_hash = (project_hash or "").strip()
         for row in rows:
+            if target_hash and str(row.get("project_hash", "") or "").strip() != target_hash:
+                continue
             rule_id = str(row.get("rule_id", "") or "")
             feedback_type = str(row.get("feedback_type", "") or "")
             if not rule_id or feedback_type not in self.VALID_TYPES:
@@ -102,7 +109,7 @@ class FeedbackStore:
         handle.seek(0)
         rows: list[dict[str, object]] = []
         for raw in handle.readlines():
-            line = str(raw or "").strip()
+            line = raw.strip()
             if not line:
                 continue
             try:

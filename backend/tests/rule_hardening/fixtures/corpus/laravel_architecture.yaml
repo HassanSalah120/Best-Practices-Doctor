@@ -1,0 +1,143 @@
+# Corpus: controller-architecture (P), api-response-shape (Q),
+# inertia-api-boundary (R), suggestion-advisory (V) shared fixtures.
+# Behavioral triggers where reachable; scope pins + explicit gaps otherwise.
+- case_id: sugg-custom-exception-low-advisory
+  family: suggestion-advisory
+  rules: [custom-exception-suggestion]
+  label: TP
+  files:
+    app/Services/BillingService.php: |
+      <?php
+      class BillingService {
+        public function charge() {
+          throw new \Exception('nope');
+        }
+      }
+  overlay:
+    methods:
+      - {name: charge, class: BillingService, file: app/Services/BillingService.php, throws: [Exception]}
+  expected: {custom-exception-suggestion: 1}
+  severity: {custom-exception-suggestion: low}
+  classification: {custom-exception-suggestion: advisory}
+  rationale: 'Generic throw is advisory LOW (Phase 09 recalibration from HIGH).'
+  scope: BillingService::charge
+- case_id: ctrl-query-direct-lines
+  family: controller-architecture
+  rules: [controller-query-direct]
+  label: TP
+  files:
+    app/Http/Controllers/OrderController.php: |
+      <?php
+      class OrderController extends Controller {
+        public function index() {
+          $orders = Order::where('status', request('status'))->get();
+          return view('orders.index', compact('orders'));
+        }
+        public function show($id) {
+          $o = Order::find($id);
+          return view('orders.show', compact('o'));
+        }
+      }
+  expected: {controller-query-direct: 1}
+  rationale: Builder-query line flagged; find() is outside the direct-query pattern (single finding, not per method).
+  scope: OrderController queries
+- case_id: ctrl-query-direct-clean
+  family: controller-architecture
+  rules: [controller-query-direct]
+  label: TN
+  files:
+    app/Http/Controllers/OrderController.php: |
+      <?php
+      class OrderController extends Controller {
+        public function index(OrderRepository $repo) {
+          $orders = $repo->filtered(request('status'));
+          return view('orders.index', compact('orders'));
+        }
+      }
+  expected: {controller-query-direct: 0}
+  rationale: Repository-delegated querying is outside the direct-query scope.
+  scope: OrderController::index
+- case_id: ctrl-fat-scope-pin
+  family: controller-architecture
+  rules: [fat-controller, controller-business-logic, service-extraction]
+  label: APPLICABILITY
+  files:
+    app/Http/Controllers/OrderController.php: |
+      <?php
+      class OrderController extends Controller {
+        public function index() {
+          return view('orders.index');
+        }
+      }
+  expected:
+    fat-controller: 0
+    controller-business-logic: 0
+    service-extraction: 0
+  rationale: Thin controller is below all size/logic thresholds; per-member triggers need class/metrics facts (Phase 03 extension measures same-method multiplicity).
+  scope: OrderController::index
+- case_id: api-shape-scope-pin
+  family: api-response-shape
+  rules: [api-resource-usage, missing-api-resource, api-response-inconsistent-shape, no-json-encode-in-controllers]
+  label: APPLICABILITY
+  files:
+    app/Http/Controllers/UserController.php: |
+      <?php
+      class UserController extends Controller {
+        public function show($id) {
+          $u = User::find($id);
+          return response()->json($u);
+        }
+      }
+  overlay:
+    routes:
+      - {method: GET, uri: 'api/users/{id}', middleware: [auth:sanctum], file_path: routes/api.php, line_number: 2}
+  expected:
+    api-resource-usage: 0
+    missing-api-resource: 0
+    api-response-inconsistent-shape: 0
+    no-json-encode-in-controllers: 0
+  rationale: Response-shape triggers need route/response correlation facts; general-vs-specific duplication unproven without fixtures (Phase 03 extension).
+  scope: GET api/users/{id}
+- case_id: inertia-scope-pin
+  family: inertia-api-boundary
+  rules: [inertia-hybrid-controller, controller-returning-view-in-api, inertia-conditional-wants-json]
+  label: APPLICABILITY
+  files:
+    app/Http/Controllers/UserController.php: |
+      <?php
+      class UserController extends Controller {
+        public function show() {
+          return Inertia::render('Users/Show');
+        }
+      }
+  overlay:
+    routes:
+      - {method: GET, uri: users, middleware: [web], file_path: routes/web.php, line_number: 2}
+  expected:
+    inertia-hybrid-controller: 0
+    controller-returning-view-in-api: 0
+    inertia-conditional-wants-json: 0
+  rationale: Boundary triggers need route+controller correlation facts; route-contract corpus is Phase 03 extension work.
+  scope: GET users
+- case_id: sugg-advisory-scope-pin
+  family: suggestion-advisory
+  rules: [dto-suggestion, repository-suggestion, action-class-suggestion, enum-suggestion]
+  label: APPLICABILITY
+  files:
+    app/Http/Controllers/OrderController.php: |
+      <?php
+      class OrderController extends Controller {
+        public function store() {
+          $o = new Order();
+          $o->fill(request()->all());
+          $o->save();
+          return response()->json($o);
+        }
+      }
+  expected:
+    dto-suggestion: 0
+    repository-suggestion: 0
+    action-class-suggestion: 0
+    enum-suggestion: 0
+  rationale: Advisory triggers need domain-shape facts; advisories stay distinct low-noise policy by design (no dedupe).
+  scope: OrderController::store

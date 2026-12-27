@@ -1982,7 +1982,8 @@ rules:
     severity: medium
     category: maintainability
     version: 1
-    thresholds: {}
+    thresholds:
+      require_factory_intent: true
   test-no-database-trait:
     enabled: true
     severity: high

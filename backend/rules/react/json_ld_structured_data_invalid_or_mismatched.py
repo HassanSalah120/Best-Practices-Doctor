@@ -1,4 +1,4 @@
-﻿"""Compatibility module for JsonLdStructuredDataInvalidOrMismatchedRule."""
+"""Compatibility module for JsonLdStructuredDataInvalidOrMismatchedRule."""
 
 from .react_seo_expansion_rules import JsonLdStructuredDataInvalidOrMismatchedRule
 

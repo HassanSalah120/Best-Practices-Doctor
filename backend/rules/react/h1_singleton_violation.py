@@ -1,4 +1,4 @@
-﻿"""Compatibility module for H1SingletonViolationRule."""
+"""Compatibility module for H1SingletonViolationRule."""
 
 from .react_seo_expansion_rules import H1SingletonViolationRule
 

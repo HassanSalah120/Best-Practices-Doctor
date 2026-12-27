@@ -156,8 +156,28 @@ class ColorContrastRatioRule(Rule):
                 ratio = self._contrast_ratio(text_color, background_color)
                 source = "dynamic"
             elif text_color_token in self._LOW_CONTRAST_DEFAULT_TEXT:
-                default_bg = self._TAILWIND_PALETTE["white"]
-                ratio = self._contrast_ratio(text_color or default_bg, default_bg)
+                surrounding = content[max(0, m.start() - 400) : min(len(content), m.end() + 400)]
+                is_dark_context = (
+                    "dark" in attrs.lower()
+                    or "dark" in surrounding.lower()
+                    or any(
+                        dark_bg in surrounding
+                        for dark_bg in (
+                            "bg-gray-9", "bg-gray-8",
+                            "bg-slate-9", "bg-slate-8",
+                            "bg-zinc-9", "bg-zinc-8",
+                            "bg-neutral-9", "bg-neutral-8",
+                            "bg-stone-9", "bg-stone-8",
+                            "bg-black",
+                        )
+                    )
+                )
+                if is_dark_context:
+                    continue
+                default_bg = self._parse_css_color(self._TAILWIND_PALETTE.get("white"))
+                if not default_bg or not text_color:
+                    continue
+                ratio = self._contrast_ratio(text_color, default_bg)
                 source = "default-light"
 
             if ratio is None or ratio >= threshold:

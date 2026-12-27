@@ -91,6 +91,11 @@ class QueueJobMissingFailureHandlingRule(Rule):
                 confidence=0.84,
                 tags=["laravel", "queues", "resilience", "failure-handling"],
                 evidence_signals=["should_queue=true", "side_effects=true", "failure_handling_missing=true"],
+                metadata={
+                    "overlap_group": "queue-job-resilience",
+                    "overlap_scope": f"{file_path}:{line}:queue-job",
+                    "overlap_rank": 80,
+                },
             ),
         ]
 

@@ -18,15 +18,15 @@ def middleware_bases(middleware: list[str] | None) -> set[str]:
     }
     for item in middleware or []:
         words = set(semantic_words(str(item or "").replace("\\", " ")))
-        if words & {"authenticate", "authentication"}:
+        if words & {"auth", "authenticate", "authentication"}:
             bases.add("auth")
         if "verified" in words or ({"verify", "email"} <= words):
             bases.add("verified")
         if "throttle" in words or ({"rate", "limit"} <= words):
             bases.add("throttle")
-        if "signature" in words or "signed" in words:
+        if "signature" in words or "signed" in words or "webhook" in words:
             bases.add("signed")
-        for concept in ("sanctum", "passport", "jwt", "guest", "admin", "role", "permission", "can", "web", "api"):
+        for concept in ("sanctum", "passport", "jwt", "bearer", "token", "guest", "admin", "role", "permission", "can", "web", "api"):
             if concept in words:
                 bases.add(concept)
     return bases

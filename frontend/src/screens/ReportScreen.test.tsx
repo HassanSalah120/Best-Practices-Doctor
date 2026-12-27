@@ -315,7 +315,8 @@ describe("ReportScreen redesigned workspaces", () => {
     const prompt = textarea?.value ?? "";
     expect(prompt).toContain("## Read First");
     expect(prompt).toContain("## Operating Protocol");
-    expect(prompt).toContain("Define the verifiable goal before editing.");
+    expect(prompt).toContain("define the verifiable goal");
+    expect(prompt).toContain("PLAN (Gate before editing)");
     expect(prompt).toContain("`AGENTS.md`");
     expect(prompt).toContain("Coverage: every unique report fingerprint; no top-N truncation");
     expect(prompt).toContain("Required final dispositions: 8");
@@ -424,8 +425,15 @@ describe("ReportScreen redesigned workspaces", () => {
     expect((prompt.match(/## Read First/g) ?? []).length).toBe(1);
     expect((prompt.match(/## Operating Protocol/g) ?? []).length).toBe(1);
     expect(prompt).toContain("## Work Lanes");
-    expect(prompt).toContain("Must Fix");
-    expect(prompt).toContain("Advisory");
+    expect(prompt).toContain("High-Priority Verification");
+    expect(prompt).toContain("Advisory Review");
+    expect(prompt).toContain("Scanner confidence is prioritization metadata, not proof.");
+    expect(prompt).toContain("Resolve the complete pipeline: route -> nested route groups");
+    expect(prompt).toContain("PLAN (Gate before editing)");
+    expect(prompt).toContain("FRESH REVIEW PASS");
+    expect(prompt).toContain("Prefer an isolated worktree/sandbox when supported");
+    expect(prompt).toContain("Never discard or overwrite pre-existing user changes.");
+    expect(prompt).toContain("For each fixed finding, state what evidence confirmed the original finding before describing the patch");
     expect(prompt).toContain("fp-security");
     expect(prompt).toContain("fp-advisory");
     expect(prompt).toContain("confidence 93%");
@@ -484,10 +492,145 @@ describe("ReportScreen redesigned workspaces", () => {
 
     await waitFor(() => expect(copyTextToClipboardMock).toHaveBeenCalled());
     const prompt = String(copyTextToClipboardMock.mock.calls.at(-1)?.[0] ?? "");
-    expect(prompt).toContain("### Must Fix");
-    expect(prompt).toContain("mixed-rule [high, Must Fix]");
+    expect(prompt).toContain("### High-Priority Verification");
+    expect(prompt).toContain("mixed-rule [high, High-Priority Verification]");
     expect(prompt).toContain("mixed-fp-advisory");
     expect(prompt).toContain("mixed-fp-risk");
     expect(prompt).toContain("Required final dispositions: 2");
+  });
+
+  it("deduplicates repeated rule guidance and filters generic signals across 15 findings of the same rule", async () => {
+    const sharedWhy =
+      "Unauthenticated or publicly reachable state-changing endpoints can be susceptible to automated abuse when authorization, request validation, or rate-limiting controls are insufficient.";
+    const sharedFix =
+      "Keep CSRF and route throttling in place. For higher abuse pressure, add a pre-signed token, captcha/challenge, or stricter rate-limiting quotas.";
+
+    const fifteenFindings = Array.from({ length: 15 }, (_, i) => ({
+      ...finding,
+      id: `mutation-${i + 1}`,
+      fingerprint: `fp-mutation-${i + 1}`,
+      rule_id: "public-anonymous-mutation-abuse-readiness",
+      title: "Anonymous realtime mutation endpoint should be abuse-ready",
+      description: `Endpoint ${i + 1} lacks route throttling and signed token controls`,
+      why_it_matters: sharedWhy,
+      suggested_fix: sharedFix,
+      context: `POST /api/endpoints/${i + 1}`,
+      severity: Severity.MEDIUM,
+      classification: "advisory" as const,
+      file: `routes/api_${i + 1}.php`,
+      line_start: 10 + i,
+      evidence_signals: [
+        "framework=laravel",
+        "architecture_style=layered",
+        "throttle=0",
+        "csrf_or_token=1",
+      ],
+    }));
+
+    getReportMock.mockResolvedValueOnce({
+      ...report,
+      findings: fifteenFindings,
+      findings_by_file: Object.fromEntries(fifteenFindings.map((f) => [f.file, [f.fingerprint]])),
+      findings_by_category: { security: fifteenFindings.map((f) => f.fingerprint) },
+      findings_by_severity: { medium: 15 },
+      findings_by_classification: { advisory: 15 },
+      rules_executed: ["public-anonymous-mutation-abuse-readiness"],
+    });
+
+    render(<ReportScreen jobId="scan_1" onBack={vi.fn()} onRescan={vi.fn()} />);
+
+    await waitFor(() => expect(screen.getByText(/Failed \(1\)/i)).toBeInTheDocument());
+    fireEvent.click(screen.getByRole("button", { name: /Select all/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Copy prompt \(1\)/i }));
+
+    await waitFor(() => expect(copyTextToClipboardMock).toHaveBeenCalled());
+    const prompt = String(copyTextToClipboardMock.mock.calls.at(-1)?.[0] ?? "");
+
+    // Rule-level Potential impact appears exactly once
+    const impactMatches = prompt.match(/Potential impact if confirmed:/g) ?? [];
+    expect(impactMatches.length).toBe(1);
+
+    // Rule-level Candidate remediation appears once in Work Lanes and once in rule header, but NOT 15 times under each finding!
+    const remediationMatches = prompt.match(/Candidate remediation if confirmed:/g) ?? [];
+    expect(remediationMatches.length).toBe(2);
+
+    // All 15 fingerprints appear
+    for (let i = 1; i <= 15; i++) {
+      expect(prompt).toContain(`fp-mutation-${i}`);
+    }
+
+    // All 15 Required disposition lines appear
+    const dispositionMatches =
+      prompt.match(/Required disposition: `fixed`, `false_positive`, `already_correct`, or `blocked`/g) ?? [];
+    expect(dispositionMatches.length).toBe(15);
+
+    // Discriminating signals remain
+    expect(prompt).toContain("throttle=0");
+    expect(prompt).toContain("csrf_or_token=1");
+
+    // Generic project-context signals are filtered out from per-finding signals
+    expect(prompt).not.toContain("Signals: framework=laravel");
+    expect(prompt).not.toContain("architecture_style=layered");
+  });
+
+  it("emits finding-specific remediation override when two findings under the same rule have differing suggested fixes", async () => {
+    const finding1 = {
+      ...finding,
+      id: "f-override-1",
+      fingerprint: "fp-override-1",
+      rule_id: "override-rule",
+      title: "Base rule title",
+      description: "Standard finding 1",
+      why_it_matters: "Common rule impact",
+      suggested_fix: "Standard base remediation for rule",
+      severity: Severity.MEDIUM,
+      classification: "risk" as const,
+      file: "src/ServiceA.php",
+      line_start: 10,
+    };
+    const finding2 = {
+      ...finding,
+      id: "f-override-2",
+      fingerprint: "fp-override-2",
+      rule_id: "override-rule",
+      title: "Base rule title",
+      description: "Custom finding 2 with unique fix",
+      why_it_matters: "Common rule impact",
+      suggested_fix: "Specialized remediation specifically for endpoint B",
+      severity: Severity.MEDIUM,
+      classification: "risk" as const,
+      file: "src/ServiceB.php",
+      line_start: 25,
+    };
+
+    getReportMock.mockResolvedValueOnce({
+      ...report,
+      findings: [finding1, finding2],
+      findings_by_file: {
+        "src/ServiceA.php": ["fp-override-1"],
+        "src/ServiceB.php": ["fp-override-2"],
+      },
+      findings_by_category: { architecture: ["fp-override-1", "fp-override-2"] },
+      findings_by_severity: { medium: 2 },
+      findings_by_classification: { risk: 2 },
+      rules_executed: ["override-rule"],
+    });
+
+    render(<ReportScreen jobId="scan_1" onBack={vi.fn()} onRescan={vi.fn()} />);
+
+    await waitFor(() => expect(screen.getByText(/Failed \(1\)/i)).toBeInTheDocument());
+    fireEvent.click(screen.getByRole("button", { name: /Select all/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Copy prompt \(1\)/i }));
+
+    await waitFor(() => expect(copyTextToClipboardMock).toHaveBeenCalled());
+    const prompt = String(copyTextToClipboardMock.mock.calls.at(-1)?.[0] ?? "");
+
+    // Finding 2 emits the per-finding override
+    expect(prompt).toContain(
+      "Finding-specific remediation if confirmed: Specialized remediation specifically for endpoint B",
+    );
+
+    // Finding 1 does not emit a per-finding override since it matches the base rule suggested_fix
+    expect(prompt).not.toContain("Finding-specific remediation if confirmed: Standard base remediation");
   });
 });

@@ -1,4 +1,4 @@
-﻿"""Compatibility module for APGTabsKeyboardContractRule."""
+"""Compatibility module for APGTabsKeyboardContractRule."""
 
 from .wcag_apg_ast_rules import APGTabsKeyboardContractRule
 

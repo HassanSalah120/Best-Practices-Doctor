@@ -1,4 +1,4 @@
-﻿"""Compatibility module for AvoidPropsToStateCopyRule."""
+"""Compatibility module for AvoidPropsToStateCopyRule."""
 
 from .react_gap_expansion_rules import AvoidPropsToStateCopyRule
 

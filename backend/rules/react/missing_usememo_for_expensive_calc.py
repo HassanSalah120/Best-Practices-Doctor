@@ -241,6 +241,18 @@ class MissingUseMemoForExpensiveCalcRule(Rule):
             if is_inexpensive and line_chain_ops < 2:
                 continue
 
+            # Skip cheap dictionary reductions, fallback sums, and filtered scalar sums
+            if re.search(r"Object\.values\s*\([^)]*\)\s*(?:\?\?\s*\{[^}]*\}\s*)?\.\s*reduce", line, re.IGNORECASE):
+                continue
+            if re.search(r"\?\?\s*[^;]*\.reduce", line, re.IGNORECASE):
+                continue
+            if re.search(r"\.filter\s*\(.*?\)\s*\.\s*reduce\s*\(\s*\(\s*(?P<acc>[a-zA-Z_$][a-zA-Z0-9_$]*)\s*,\s*[^)]+\)\s*=>\s*(?:\{\s*return\s*)?(?P=acc)\s*\+", line, re.IGNORECASE):
+                continue
+            if re.search(r"\.reduce\s*\(\s*\(\s*(?P<acc>[a-zA-Z_$][a-zA-Z0-9_$]*)\s*,\s*[^)]+\)\s*=>\s*(?:\{\s*return\s*)?(?P=acc)\s*\+\s*(?:Number|Math\.abs)\s*\(", line, re.IGNORECASE):
+                continue
+            if re.search(r"\.reduce\s*\(\s*\(\s*(?P<acc>[a-zA-Z_$][a-zA-Z0-9_$]*)\s*,\s*[^)]+\)\s*=>\s*(?:\{\s*return\s*)?(?P=acc)\s*\+\s*\([^)]*\?\?\s*0\)", line, re.IGNORECASE):
+                continue
+
             # Check for expensive patterns
             detected_pattern = None
             for pattern in self._EXPENSIVE_PATTERNS:
@@ -256,6 +268,14 @@ class MissingUseMemoForExpensiveCalcRule(Rule):
             is_return_context = stripped.startswith("return ")
             if require_assignment_or_return_context and not (is_assignment or is_return_context):
                 continue
+
+            # Return of JSX list mapping (e.g. return values.map(...) or filter(...).map(...)) is UI rendering
+            if is_return_context:
+                surrounding = "".join(lines[i - 1:min(len(lines), i + 3)])
+                if "<" in surrounding or re.search(r"\.map\s*\([^)]*\)\s*=>\s*(?:\(\s*)?<", surrounding):
+                    continue
+
+
 
             # Check if in a context where memoization matters more
             is_in_critical_context = any(p.search(text[max(0, text.find(line)-100):text.find(line)+100]) for p in self._NEEDS_MEMOIZATION_CONTEXT)

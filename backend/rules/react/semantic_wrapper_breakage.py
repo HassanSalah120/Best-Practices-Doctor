@@ -1,4 +1,4 @@
-﻿"""Compatibility module for SemanticWrapperBreakageRule."""
+"""Compatibility module for SemanticWrapperBreakageRule."""
 
 from .wcag_apg_ast_rules import SemanticWrapperBreakageRule
 

@@ -48,8 +48,11 @@ class ForcedLoginWithoutAuthorizationRule(Rule):
 
     _LOGIN_RE = re.compile(r"(?:Auth::login\s*\(|auth\(\)->login\s*\(|Auth::guard\s*\([^)]*\)\s*->\s*login\s*\()")
     _AUTHZ_RE = re.compile(
-        r"(\$this->authorize(?:ForUser|Resource)?\s*\(|Gate::(?:allows|denies|authorize|check|inspect)\s*\(|"
-        r"abort_(?:if|unless)\s*\([^;\n]*(?:->can|hasRole|hasPermission|isSystemAdmin)\s*\(|"
+        r"(\$this->authorize(?:ForUser|Resource)?\s*\(|"
+        r"Gate::(?:allows|denies|authorize|check|inspect)\s*\(|"
+        r"abort_(?:if|unless)\s*\([^;\n]*(?:->can|hasRole|hasPermission|isSystemAdmin|isImpersonating|canImpersonate|isAdmin|isSuperAdmin|hasAccess)\s*\(|"
+        r"abort_(?:if|unless)\s*\([^;\n]*,\s*403\b|"
+        r"abort\s*\(\s*403\b|"
         r"policy\s*\(|->can\s*\(|->cannot\s*\()",
         re.IGNORECASE,
     )
@@ -71,18 +74,21 @@ class ForcedLoginWithoutAuthorizationRule(Rule):
         for scope in iter_function_scopes(content or "", language="php"):
             method_name = scope.name
             body = (content or "")[scope.body_start : scope.end]
-            if self._is_expected_account_entry_flow(method_name, content, body):
+            if self._is_expected_account_entry_flow(method_name, content, body, file_path):
                 continue
             lines = body.splitlines()
-            body_has_authz = bool(self._AUTHZ_RE.search(body))
             for idx, line_text in enumerate(lines):
-                if not self._LOGIN_RE.search(line_text):
+                login_match = self._LOGIN_RE.search(line_text)
+                if not login_match:
                     continue
+                # Gate must precede the primitive: previous lines plus the
+                # current line up to the login call (same-line `if` guards).
                 preceding = "\n".join(lines[max(0, idx - 10):idx])
+                preceding += "\n" + line_text[:login_match.start()]
                 if self._AUTHZ_RE.search(preceding):
                     continue
-                if method_name.lower() in {"loginas", "impersonate"} and body_has_authz:
-                    continue
+                # No post-hoc carve-out: an authorization check after the login
+                # line does not protect the already-executed login.
                 if route_has_explicit_authorization(facts, file_path, method_name):
                     continue
                 line = (content or "").count("\n", 0, scope.body_start) + idx + 1
@@ -119,7 +125,12 @@ class ForcedLoginWithoutAuthorizationRule(Rule):
         return "/tests/" in low or low.endswith("test.php")
 
     @staticmethod
-    def _is_expected_account_entry_flow(method_name: str, content: str, body: str) -> bool:
+    def _is_expected_account_entry_flow(
+        method_name: str,
+        content: str,
+        body: str,
+        file_path: str = "",
+    ) -> bool:
         normalized_method = method_name.lower()
         target_identity_input = bool(
             re.search(
@@ -129,13 +140,17 @@ class ForcedLoginWithoutAuthorizationRule(Rule):
                 re.IGNORECASE,
             ),
         )
+        if target_identity_input:
+            return False
+
+        # 1. Standard authentication & OAuth entry points
         if normalized_method in {
             "login",
             "authenticate",
             "callback",
             "handlecallback",
             "handleprovidercallback",
-        } and not target_identity_input:
+        }:
             return True
         if "Socialite::" in body or re.search(r"\b(?:oauth|openid|saml)\b", body, re.IGNORECASE):
             return True
@@ -143,4 +158,30 @@ class ForcedLoginWithoutAuthorizationRule(Rule):
             return True
         if "event(new Registered" in body:
             return True
-        return bool("Auth::check()" in body and "isDemo()" in body)
+        if "Auth::check()" in body and "isDemo()" in body:
+            return True
+
+        # 2. Account onboarding, invitation acceptance, and registration flows
+        if normalized_method in {
+            "accept",
+            "acceptinvitation",
+            "acceptinvite",
+            "onboard",
+            "register",
+            "join",
+            "verifyandlogin",
+        }:
+            return True
+
+        # Invitation acceptance / onboarding controllers (e.g. InvitationAcceptanceController@store)
+        is_onboarding_controller = bool(
+            re.search(r"class\s+[A-Za-z0-9_]*(?:Invitation|Register|Onboard|Acceptance)", content, re.IGNORECASE)
+            or any(k in file_path.lower().replace("\\", "/") for k in ("/invitation", "/register", "/onboard", "invitationacceptance"))
+        )
+        has_invitation_logic = bool(
+            re.search(r"\b(?:acceptInvitation|invitations->|TeamInvitationService|verifyToken|findValidToken|hasValidSignature)\b", body, re.IGNORECASE)
+        )
+        if is_onboarding_controller and (has_invitation_logic or normalized_method in {"store", "create", "handle"}):
+            return True
+
+        return has_invitation_logic

@@ -1,0 +1,374 @@
+# Corpus: remaining critical rules to 5/5/3 minimums.
+- case_id: crit-apikey-akia-tp
+  rules: [api-key-in-client-bundle]
+  label: TP
+  files:
+    src/cfg.ts: "export const K = 'AKIAIOSFODNN7EXAMPLE';\n"
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {api-key-in-client-bundle: 1}
+  rationale: AWS key ID in client source.
+  scope: src/cfg.ts
+- case_id: crit-apikey-sklive-tp
+  rules: [api-key-in-client-bundle]
+  label: TP
+  files:
+    src/cfg2.ts: "export const K = 'sk_live_EXAMPLE0';\n"
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {api-key-in-client-bundle: 1}
+  rationale: Stripe live key variant.
+  scope: src/cfg2.ts
+- case_id: crit-apikey-assign-tp
+  rules: [api-key-in-client-bundle]
+  label: TP
+  files:
+    src/cfg3.ts: "const API_KEY = 'abc123';\n"
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {api-key-in-client-bundle: 1}
+  rationale: API_KEY assignment variant.
+  scope: src/cfg3.ts
+- case_id: crit-apikey-pklive-tp
+  rules: [api-key-in-client-bundle]
+  label: TP
+  files:
+    src/cfg4.ts: "export const K = 'pk_live_EXAMPLE0';\n"
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {api-key-in-client-bundle: 1}
+  rationale: Publishable live key variant.
+  scope: src/cfg4.ts
+- case_id: crit-apikey-sktest-tp
+  rules: [api-key-in-client-bundle]
+  label: TP
+  files:
+    src/cfg5.ts: "export const K = 'sk_test_EXAMPLE0';\n"
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {api-key-in-client-bundle: 1}
+  rationale: Test key variant (still must not ship).
+  scope: src/cfg5.ts
+- case_id: crit-apikey-envref-tn
+  rules: [api-key-in-client-bundle]
+  label: TN
+  files:
+    src/cfg6.ts: "export const K = process.env.API_KEY;\n"
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {api-key-in-client-bundle: 0}
+  rationale: Env reference, no literal.
+  scope: src/cfg6.ts
+- case_id: crit-apikey-comment-tn
+  rules: [api-key-in-client-bundle]
+  label: TN
+  files:
+    src/cfg7.ts: "// API_KEY = 'abc123' was removed\n"
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {api-key-in-client-bundle: 0}
+  rationale: Comment-only mention stays silent.
+  scope: src/cfg7.ts
+- case_id: crit-apikey-short-tn
+  rules: [api-key-in-client-bundle]
+  label: TN
+  files:
+    src/cfg8.ts: "export const K = 'AKIA12';\n"
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {api-key-in-client-bundle: 0}
+  rationale: Truncated fragment below the length floor.
+  scope: src/cfg8.ts
+- case_id: crit-apikey-ghp-tn
+  rules: [api-key-in-client-bundle]
+  label: TN
+  files:
+    src/cfg9.ts: "export const K = 'ghp_abc123';\n"
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {api-key-in-client-bundle: 0}
+  rationale: GitHub token prefix outside the pattern set; documents pattern-scope boundary.
+  scope: src/cfg9.ts
+- case_id: crit-apikey-envfile-tn
+  rules: [api-key-in-client-bundle]
+  label: TN
+  files:
+    .env.staging: "API_KEY='abc123'\n"
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {api-key-in-client-bundle: 0}
+  rationale: Env files are out of scope for the client-bundle rule.
+  scope: .env.staging
+- case_id: crit-apikey-placeholder-near
+  rules: [api-key-in-client-bundle]
+  label: NEAR_MISS
+  files:
+    src/cfg10.ts: "export const K = 'AKIAXXXXXXXXXXXXXXXX';\n"
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {api-key-in-client-bundle: 1}
+  rationale: Placeholder-shaped key still matches; flagged.
+  scope: src/cfg10.ts
+- case_id: crit-apikey-docs-near
+  rules: [api-key-in-client-bundle]
+  label: NEAR_MISS
+  files:
+    src/cfg11.ts: "export const EXAMPLE_KEY = 'AKIAIOSFODNN7EXAMPLE'; // docs example\n"
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {api-key-in-client-bundle: 1}
+  rationale: Documentation example still matches; flagged (example keys should use obviously-fake values).
+  scope: src/cfg11.ts
+- case_id: crit-apikey-testkey-near
+  rules: [api-key-in-client-bundle]
+  label: NEAR_MISS
+  files:
+    tests/cfg.test.ts: "const K = 'AKIAIOSFODNN7EXAMPLE';\n"
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {api-key-in-client-bundle: 1}
+  rationale: Test fixture key still matches; flagged (no test exclusion on this rule).
+  scope: tests/cfg.test.ts
+- case_id: crit-pwhash-md5-tp
+  rules: [password-hash-weak-algorithm]
+  label: TP
+  files:
+    app/U.php: |
+      <?php
+      $h = md5($password);
+  expected: {password-hash-weak-algorithm: 1}
+  rationale: MD5 password hash.
+  scope: app/U.php
+- case_id: crit-pwhash-sha1-tp
+  rules: [password-hash-weak-algorithm]
+  label: TP
+  files:
+    app/U2.php: |
+      <?php
+      $h = sha1($password);
+  expected: {password-hash-weak-algorithm: 1}
+  rationale: SHA1 variant.
+  scope: app/U2.php
+- case_id: crit-pwhash-crypt-tn2
+  rules: [password-hash-weak-algorithm]
+  label: TN
+  files:
+    app/U3b.php: |
+      <?php
+      $h = crypt($password, $salt);
+  expected: {password-hash-weak-algorithm: 0}
+  rationale: crypt() with explicit salt is outside the weak-algorithm pattern.
+  scope: app/U3b.php
+- case_id: crit-pwhash-bcrypt-tn
+  rules: [password-hash-weak-algorithm]
+  label: TN
+  files:
+    app/U4.php: |
+      <?php
+      $h = password_hash($password, PASSWORD_BCRYPT);
+  expected: {password-hash-weak-algorithm: 0}
+  rationale: Bcrypt is the safe idiom.
+  scope: app/U4.php
+- case_id: crit-pwhash-facade-tn
+  rules: [password-hash-weak-algorithm]
+  label: TN
+  files:
+    app/U5.php: |
+      <?php
+      $h = Hash::make($password);
+  expected: {password-hash-weak-algorithm: 0}
+  rationale: Facade hasher is the safe idiom.
+  scope: app/U5.php
+- case_id: crit-pwhash-md5comment-tn
+  rules: [password-hash-weak-algorithm]
+  label: TN
+  files:
+    app/U6.php: |
+      <?php
+      // was md5($password); migrated to Hash::make
+      $h = Hash::make($password);
+  expected: {password-hash-weak-algorithm: 0}
+  rationale: Comment-only mention stays silent.
+  scope: app/U6.php
+- case_id: crit-pwhash-nonpw-tn
+  rules: [password-hash-weak-algorithm]
+  label: TN
+  files:
+    app/U7.php: |
+      <?php
+      $etag = md5($body);
+  expected: {password-hash-weak-algorithm: 0}
+  rationale: Non-password MD5 use is outside the password scope.
+  scope: app/U7.php
+- case_id: crit-pwhash-double-near
+  rules: [password-hash-weak-algorithm]
+  label: NEAR_MISS
+  files:
+    app/U8.php: |
+      <?php
+      $h = md5(sha1($password));
+  expected: {password-hash-weak-algorithm: 1}
+  rationale: Nested weak hashes still flagged.
+  scope: app/U8.php
+- case_id: crit-plainconfig-secret-tp
+  rules: [plain-text-sensitive-config]
+  label: TP
+  files:
+    config/svc.php: |
+      <?php
+      return ['api_secret' => 'abc123'];
+  expected: {plain-text-sensitive-config: 1}
+  rationale: Literal secret in config.
+  scope: config/svc.php
+- case_id: crit-plainconfig-token-tp
+  rules: [plain-text-sensitive-config]
+  label: TP
+  files:
+    config/svc2.php: |
+      <?php
+      return ['token' => 'xyz789'];
+  expected: {plain-text-sensitive-config: 1}
+  rationale: Token literal variant.
+  scope: config/svc2.php
+- case_id: crit-plainconfig-password-tp
+  rules: [plain-text-sensitive-config]
+  label: TP
+  files:
+    config/db.php: |
+      <?php
+      return ['password' => 'hunter2'];
+  expected: {plain-text-sensitive-config: 1}
+  rationale: Password literal variant.
+  scope: config/db.php
+- case_id: crit-plainconfig-env-tn
+  rules: [plain-text-sensitive-config]
+  label: TN
+  files:
+    config/svc3.php: |
+      <?php
+      return ['api_secret' => env('API_SECRET')];
+  expected: {plain-text-sensitive-config: 0}
+  rationale: Env indirection is the safe idiom.
+  scope: config/svc3.php
+- case_id: crit-plainconfig-nonsecret-tn
+  rules: [plain-text-sensitive-config]
+  label: TN
+  files:
+    config/app.php: |
+      <?php
+      return ['name' => 'doctor'];
+  expected: {plain-text-sensitive-config: 0}
+  rationale: Non-sensitive value outside scope.
+  scope: config/app.php
+- case_id: crit-plainconfig-empty-tn
+  rules: [plain-text-sensitive-config]
+  label: TN
+  files:
+    config/svc4.php: |
+      <?php
+      return ['api_secret' => ''];
+  expected: {plain-text-sensitive-config: 0}
+  rationale: Empty placeholder carries no secret.
+  scope: config/svc4.php
+- case_id: crit-plainconfig-test-near
+  rules: [plain-text-sensitive-config]
+  label: NEAR_MISS
+  files:
+    config/testing.php: |
+      <?php
+      return ['api_secret' => 'test123'];
+  expected: {plain-text-sensitive-config: 1}
+  rationale: Test-config literal still flagged; flagged.
+  scope: config/testing.php
+- case_id: crit-include-var-tp
+  rules: [unsafe-file-include-variable]
+  label: TP
+  files:
+    app/L.php: |
+      <?php
+      include $path;
+  expected: {unsafe-file-include-variable: 1}
+  rationale: Bare variable include.
+  scope: app/L.php
+- case_id: crit-include-require-tp
+  rules: [unsafe-file-include-variable]
+  label: TP
+  files:
+    app/L2.php: |
+      <?php
+      require($file);
+  expected: {unsafe-file-include-variable: 1}
+  rationale: Require variant.
+  scope: app/L2.php
+- case_id: crit-include-concat-tp
+  rules: [unsafe-file-include-variable]
+  label: TP
+  files:
+    app/L3.php: |
+      <?php
+      include $dir . $page;
+  expected: {unsafe-file-include-variable: 1}
+  rationale: Concatenated variable path variant.
+  scope: app/L3.php
+- case_id: crit-include-dir-tn
+  rules: [unsafe-file-include-variable]
+  label: TN
+  files:
+    app/L4.php: |
+      <?php
+      include __DIR__ . '/head.php';
+  expected: {unsafe-file-include-variable: 0}
+  rationale: Pinned base directory is safe.
+  scope: app/L4.php
+- case_id: crit-include-literal-tn
+  rules: [unsafe-file-include-variable]
+  label: TN
+  files:
+    app/L5.php: |
+      <?php
+      include 'head.php';
+  expected: {unsafe-file-include-variable: 0}
+  rationale: Static literal include.
+  scope: app/L5.php
+- case_id: crit-include-allowlist-tn
+  rules: [unsafe-file-include-variable]
+  label: TN
+  files:
+    app/L6.php: |
+      <?php
+      $allowed_files = ['a.php', 'b.php'];
+      if (in_array($k, $allowed_files)) { include $allowed_files[$k]; }
+  expected: {unsafe-file-include-variable: 0}
+  rationale: Allowlist-guarded map lookup stays silent.
+  scope: app/L6.php
+- case_id: crit-include-typed-near
+  rules: [unsafe-file-include-variable]
+  label: NEAR_MISS
+  files:
+    app/L7.php: |
+      <?php
+      /** @var string $path */
+      include $path;
+  expected: {unsafe-file-include-variable: 0}
+  rationale: Type-hinted variable stays silent; documents the hint carve-out.
+  scope: app/L7.php
+- case_id: crit-env-no-gitignore-tp
+  rules: [env-committed-to-git]
+  label: TP
+  files:
+    .gitignore: "vendor/\nnode_modules/\n"
+    composer.json: '{"name":"acme/app","require":{"laravel/framework":"^11.0"}}'
+  overlay:
+    files_list: [.gitignore, composer.json]
+  expected: {env-committed-to-git: 1}
+  rationale: Gitignore without .env entry in a Laravel project.
+  scope: .gitignore
+- case_id: crit-env-ignored-tn
+  rules: [env-committed-to-git]
+  label: TN
+  files:
+    .gitignore: "vendor/\n.env\n"
+    composer.json: '{"name":"acme/app","require":{"laravel/framework":"^11.0"}}'
+  overlay:
+    files_list: [.gitignore, composer.json]
+  expected: {env-committed-to-git: 0}
+  rationale: Explicit .env ignore entry.
+  scope: .gitignore
+- case_id: crit-env-slashed-tn
+  rules: [env-committed-to-git]
+  label: TN
+  files:
+    .gitignore: "vendor/\n/.env\n"
+    composer.json: '{"name":"acme/app","require":{"laravel/framework":"^11.0"}}'
+  overlay:
+    files_list: [.gitignore, composer.json]
+  expected: {env-committed-to-git: 0}
+  rationale: Root-anchored variant accepted.
+  scope: .gitignore

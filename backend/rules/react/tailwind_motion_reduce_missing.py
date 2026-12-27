@@ -1,4 +1,4 @@
-﻿"""Compatibility module for TailwindMotionReduceMissingRule."""
+"""Compatibility module for TailwindMotionReduceMissingRule."""
 
 from .css_tailwind_accessibility_rules import TailwindMotionReduceMissingRule
 

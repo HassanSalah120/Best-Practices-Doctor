@@ -42,17 +42,23 @@ class MissingApiRateLimitHeadersRule(Rule):
     auto_fixable = False
     tags = {"domain": "laravel", "type": "quality", "concern": "rate-limit-headers"}
 
+    _STRIP_PATTERN = re.compile(
+        r"(?:withoutHeader|removeHeader|headers->remove)\s*\(\s*['\"]"
+        r"(?:X-RateLimit(?:-[A-Za-z-]+)?|Retry-After)['\"]",
+        re.IGNORECASE,
+    )
+
     def analyze(self, facts: Facts, metrics: dict[str, MethodMetrics] | None = None) -> list[Finding]:
         throttled = [
             route
             for route in getattr(facts, "routes", []) or []
             if self._is_api_route(route) and "throttle" in middleware_bases(route.middleware or [])
         ]
-        # Laravel's ThrottleRequests middleware emits quota/retry headers.
-        # Absence of duplicated application code is not evidence that those
-        # framework headers are missing.  Only report concrete stripping.
+        if not throttled:
+            return []
+
         stripping = self._find_rate_limit_header_stripping(facts)
-        if not throttled or stripping is None:
+        if stripping is None:
             return []
 
         strip_file, strip_line = stripping
@@ -80,21 +86,19 @@ class MissingApiRateLimitHeadersRule(Rule):
 
     def _find_rate_limit_header_stripping(self, facts: Facts) -> tuple[str, int] | None:
         files = list(getattr(facts, "files", []) or [])
-        if not files:
-            files = []
         for rel in files:
             norm = str(rel).replace("\\", "/")
-            if not norm.endswith((".php", ".ts", ".tsx", ".js", ".jsx")):
+            norm_low = norm.lower()
+            if not norm_low.endswith((".php", ".ts", ".tsx", ".js", ".jsx")):
                 continue
-            if any(part in norm for part in ("vendor/", "node_modules/")):
+            if any(part in norm_low for part in ("vendor/", "node_modules/")):
+                continue
+            if not any(marker in norm_low for marker in ("middleware", "controller", "kernel", "response", "route", "http")):
                 continue
             text = read_project_file(facts, norm)
-            pattern = re.compile(
-                r"(?:withoutHeader|removeHeader|headers->remove)\s*\(\s*['\"]"
-                r"(?:X-RateLimit(?:-[A-Za-z-]+)?|Retry-After)['\"]",
-                re.IGNORECASE,
-            )
-            match = pattern.search(text)
+            if "header" not in text.lower():
+                continue
+            match = self._STRIP_PATTERN.search(text)
             if match:
                 return norm, text.count("\n", 0, match.start()) + 1
         return None

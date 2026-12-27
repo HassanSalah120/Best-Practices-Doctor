@@ -32,6 +32,8 @@ DEFAULT_SKIPPED_DIR_NAMES = frozenset(
         ".turbo",
         ".pnpm-store",
         ".yarn",
+        ".bpdoctor",
+        ".agents",
     },
 )
 

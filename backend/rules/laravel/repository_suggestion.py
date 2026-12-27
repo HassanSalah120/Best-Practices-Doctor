@@ -11,7 +11,7 @@ from core.project_recommendations import (
 )
 from rules.base import Rule
 from schemas.facts import Facts
-from schemas.finding import Category, Finding, Severity
+from schemas.finding import Category, Finding, FindingClassification, Severity
 from schemas.metrics import MethodMetrics
 
 
@@ -43,6 +43,7 @@ class RepositorySuggestionRule(Rule):
     description = "Suggests extracting database queries to Repository classes"
     category = Category.ARCHITECTURE
     default_severity = Severity.LOW
+    default_classification = FindingClassification.ADVISORY
     applicable_project_types = ["laravel_api", "laravel_blade", "laravel_inertia_react", "laravel_inertia_vue"]
     _WRITE_QUERY_TOKENS = ("create", "insert", "update", "upsert", "delete", "save", "sync", "attach", "detach")
     _RESTFUL_READ_METHODS = {"index", "show", "list", "search", "create", "edit"}

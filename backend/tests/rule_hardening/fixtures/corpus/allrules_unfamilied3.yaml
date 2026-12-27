@@ -1,0 +1,562 @@
+# Corpus: unfamilied HIGH batch 3 (TP+TN each).
+- case_id: unf3-apgcombo-bad-tp
+  rules: [apg-combobox-contract]
+  label: TP
+  files:
+    src/C.tsx: |
+      export function C() {
+        return <div role='combobox' />;
+      }
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {apg-combobox-contract: 1}
+  rationale: Combobox without APG contract.
+  scope: src/C.tsx
+- case_id: unf3-apgcombo-good-tn
+  rules: [apg-combobox-contract]
+  label: TN
+  files:
+    src/C.tsx: |
+      export function C() {
+        return <div role='combobox' aria-expanded={false} aria-controls='cities' onKeyDown={onKeyDown} />;
+      }
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {apg-combobox-contract: 0}
+  rationale: APG combobox contract present.
+  scope: src/C.tsx
+- case_id: unf3-apgtabs-bad-tp
+  rules: [apg-tabs-keyboard-contract]
+  label: TP
+  files:
+    src/T.tsx: |
+      export function T() {
+        return <div role='tablist' />;
+      }
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {apg-tabs-keyboard-contract: 1}
+  rationale: Tablist without keyboard contract.
+  scope: src/T.tsx
+- case_id: unf3-apgtabs-good-tn
+  rules: [apg-tabs-keyboard-contract]
+  label: TN
+  files:
+    src/T.tsx: |
+      export function T() {
+        const onKey = (e) => { if (e.key === 'ArrowLeft') prev(); if (e.key === 'ArrowRight') next(); };
+        return (
+          <div role='tablist' onKeyDown={onKey}>
+            <div role='tab' aria-selected='true' aria-controls='p1' tabIndex={0}>a</div>
+            <div role='tabpanel' id='p1'>x</div>
+          </div>
+        );
+      }
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {apg-tabs-keyboard-contract: 0}
+  rationale: Full tabs contract present.
+  scope: src/T.tsx
+- case_id: unf3-autoplay-bad-tp
+  rules: [autoplay-media]
+  label: TP
+  files:
+    src/V.tsx: |
+      export const V = () => <video src='x.mp4' autoPlay />;
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {autoplay-media: 1}
+  rationale: Autoplaying video.
+  scope: src/V.tsx
+- case_id: unf3-autoplay-muted-tn
+  rules: [autoplay-media]
+  label: TN
+  files:
+    src/V.tsx: |
+      export const V = () => <video src='x.mp4' muted />;
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {autoplay-media: 0}
+  rationale: Muted autoplay is the accepted pattern.
+  scope: src/V.tsx
+- case_id: unf3-controlled-bad-tp
+  rules: [controlled-uncontrolled-input-mismatch]
+  label: TP
+  files:
+    src/I.tsx: |
+      export const I = ({v}) => <input value={v} />;
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {controlled-uncontrolled-input-mismatch: 1}
+  rationale: Value without onChange reads controlled but behaves uncontrolled.
+  scope: src/I.tsx
+- case_id: unf3-controlled-good-tn
+  rules: [controlled-uncontrolled-input-mismatch]
+  label: TN
+  files:
+    src/I.tsx: |
+      export const I = ({v, onV}) => <input value={v} onChange={onV} />;
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {controlled-uncontrolled-input-mismatch: 0}
+  rationale: Paired handler.
+  scope: src/I.tsx
+- case_id: unf3-hookscond-bad-tp
+  rules: [hooks-in-conditional-or-loop]
+  label: TP
+  files:
+    src/C.tsx: |
+      export const C = ({c}) => {
+        if (c) { const [x] = useState(0); }
+        return <div/>;
+      };
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {hooks-in-conditional-or-loop: 1}
+  rationale: Conditional hook call.
+  scope: src/C.tsx
+- case_id: unf3-hookscond-good-tn
+  rules: [hooks-in-conditional-or-loop]
+  label: TN
+  files:
+    src/C.tsx: |
+      export const C = ({c}) => {
+        const [x] = useState(0);
+        return <div>{c ? x : 0}</div>;
+      };
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {hooks-in-conditional-or-loop: 0}
+  rationale: Top-level hook call.
+  scope: src/C.tsx
+- case_id: unf3-httpcall-bad-tp
+  rules: [http-call-missing-fallback]
+  label: TP
+  files:
+    app/S.php: |
+      <?php
+      $r = Http::get('https://api.example.com/x');
+  expected: {http-call-missing-fallback: 1}
+  rationale: External call without fallback handling.
+  scope: app/S.php
+- case_id: unf3-httpcall-try-tn
+  rules: [http-call-missing-fallback]
+  label: TN
+  files:
+    app/S.php: |
+      <?php
+      try {
+        $r = Http::get('https://api.example.com/x');
+      } catch (Exception $e) {
+        $r = null;
+      }
+  expected: {http-call-missing-fallback: 0}
+  rationale: Try/catch fallback present.
+  scope: app/S.php
+- case_id: unf3-imgalt-bad-tp
+  rules: [img-alt-missing]
+  label: TP
+  files:
+    src/I.tsx: |
+      export const I = () => <img src='x.png' />;
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {img-alt-missing: 1}
+  rationale: Image without alt text.
+  scope: src/I.tsx
+- case_id: unf3-imgalt-good-tn
+  rules: [img-alt-missing]
+  label: TN
+  files:
+    src/I.tsx: |
+      export const I = () => <img src='x.png' alt='logo' />;
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {img-alt-missing: 0}
+  rationale: Alt text present.
+  scope: src/I.tsx
+- case_id: unf3-insecuredeser-bad-tp
+  rules: [insecure-deserialization]
+  label: TP
+  files:
+    app/S.php: |
+      <?php
+      class S {
+        public function go($data) {
+          $o = unserialize($data);
+          return $o;
+        }
+      }
+  overlay:
+    methods:
+      - {name: go, class: S, fqcn: App\S, file: app/S.php, calls: ['unserialize($data)']}
+  expected: {insecure-deserialization: 1}
+  rationale: Unserialize of uncontrolled data.
+  scope: S::go
+- case_id: unf3-insecuredeser-json-tn
+  rules: [insecure-deserialization]
+  label: TN
+  files:
+    app/S.php: |
+      <?php
+      class S {
+        public function go($data) {
+          $o = json_decode($data, true);
+          return $o;
+        }
+      }
+  overlay:
+    methods:
+      - {name: go, class: S, fqcn: App\S, file: app/S.php, calls: ['json_decode($data, true)']}
+  expected: {insecure-deserialization: 0}
+  rationale: JSON decode instead of unserialize.
+  scope: S::go
+- case_id: unf3-postmsg-bad-tp
+  rules: [insecure-postmessage-origin-wildcard]
+  label: TP
+  files:
+    src/A.tsx: |
+      otherWindow.postMessage(data, '*');
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {insecure-postmessage-origin-wildcard: 1}
+  rationale: Wildcard postMessage target.
+  scope: src/A.tsx
+- case_id: unf3-postmsg-good-tn
+  rules: [insecure-postmessage-origin-wildcard]
+  label: TN
+  files:
+    src/A.tsx: |
+      otherWindow.postMessage(data, 'https://app.example');
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {insecure-postmessage-origin-wildcard: 0}
+  rationale: Explicit origin target.
+  scope: src/A.tsx
+- case_id: unf3-sessioncookie-bad-tp
+  rules: [insecure-session-cookie-config]
+  label: TP
+  files:
+    config/session.php: |
+      <?php
+      return ['secure' => false, 'http_only' => false];
+  expected: {insecure-session-cookie-config: 1}
+  rationale: Insecure session cookie flags.
+  scope: config/session.php
+- case_id: unf3-sessioncookie-good-tn
+  rules: [insecure-session-cookie-config]
+  label: TN
+  files:
+    config/session.php: |
+      <?php
+      return ['secure' => true, 'http_only' => true, 'same_site' => 'lax'];
+  expected: {insecure-session-cookie-config: 0}
+  rationale: Secure cookie flags.
+  scope: config/session.php
+- case_id: unf3-accname-bad-tp
+  rules: [interactive-accessible-name-required]
+  label: TP
+  files:
+    src/B.tsx: |
+      export const B = () => <button />;
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {interactive-accessible-name-required: 1}
+  rationale: Button without accessible name.
+  scope: src/B.tsx
+- case_id: unf3-accname-good-tn
+  rules: [interactive-accessible-name-required]
+  label: TN
+  files:
+    src/B.tsx: |
+      export const B = () => <button aria-label='save'>x</button>;
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {interactive-accessible-name-required: 0}
+  rationale: Aria label present.
+  scope: src/B.tsx
+- case_id: unf3-interactive-bad-tp
+  rules: [interactive-element-a11y]
+  label: TP
+  files:
+    src/D.tsx: |
+      export const D = () => <div onClick={go} />;
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {interactive-element-a11y: 1}
+  engine: true
+  expected_public: [interactive-element-a11y]
+  rationale: Interactive div without keyboard handling (Phase 04 deduplicated).
+  scope: src/D.tsx
+- case_id: unf3-interactive-good-tn
+  rules: [interactive-element-a11y]
+  label: TN
+  files:
+    src/D.tsx: |
+      export const D = () => <button onClick={go}>x</button>;
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {interactive-element-a11y: 0}
+  rationale: Native button element.
+  scope: src/D.tsx
+- case_id: unf3-lang-bad-tp
+  rules: [language-attribute-missing]
+  label: TP
+  files:
+    src/A.tsx: |
+      export const A = () => <html><body>x</body></html>;
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {language-attribute-missing: 1}
+  rationale: Root element without lang.
+  scope: src/A.tsx
+- case_id: unf3-lang-good-tn
+  rules: [language-attribute-missing]
+  label: TN
+  files:
+    resources/js/layouts/App.tsx: |
+      export const App = () => <html lang='en'><body>x</body></html>;
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {language-attribute-missing: 0}
+  rationale: Lang attribute present.
+  scope: resources/js/layouts/App.tsx
+- case_id: unf3-lazy-bad-tp
+  rules: [lazy-without-suspense]
+  label: TP
+  files:
+    src/A.tsx: |
+      const X = lazy(() => import('./X'));
+      export const A = () => <X />;
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {lazy-without-suspense: 1}
+  rationale: Lazy component without a Suspense boundary.
+  scope: src/A.tsx
+- case_id: unf3-lazy-good-tn
+  rules: [lazy-without-suspense]
+  label: TN
+  files:
+    src/A.tsx: |
+      import { Suspense } from 'react';
+      const X = lazy(() => import('./X'));
+      export const A = () => <Suspense><X /></Suspense>;
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {lazy-without-suspense: 0}
+  rationale: Suspense boundary present.
+  scope: src/A.tsx
+- case_id: unf3-livewire-bad-tp
+  rules: [livewire-public-prop-mass-assignment]
+  label: TP
+  files:
+    app/Livewire/F.php: |
+      <?php
+      class F extends Component {
+        public $name;
+        public function save() {
+          User::create(['name' => $this->name]);
+        }
+      }
+  expected: {livewire-public-prop-mass-assignment: 1}
+  rationale: Public prop flows into mass write.
+  scope: app/Livewire/F.php
+- case_id: unf3-livewire-good-tn
+  rules: [livewire-public-prop-mass-assignment]
+  label: TN
+  files:
+    app/Livewire/F.php: |
+      <?php
+      class F extends Component {
+        #[Locked]
+        public $name;
+        public function save() {
+          User::create(['name' => $this->name]);
+        }
+      }
+  expected: {livewire-public-prop-mass-assignment: 0}
+  rationale: Locked attribute protects the prop.
+  scope: app/Livewire/F.php
+- case_id: unf3-observer-bad-tp
+  rules: [missing-model-observer-registration]
+  label: TP
+  files:
+    app/Observers/UserObserver.php: |
+      <?php
+      class UserObserver {
+        public function created($u) {}
+      }
+  expected: {missing-model-observer-registration: 1}
+  rationale: Observer never registered.
+  scope: app/Observers/UserObserver.php
+- case_id: unf3-observer-good-tn
+  rules: [missing-model-observer-registration]
+  label: TN
+  files:
+    app/Observers/UserObserver.php: |
+      <?php
+      class UserObserver {
+        public function created($u) {}
+      }
+    app/Providers/AppServiceProvider.php: |
+      <?php
+      class AppServiceProvider {
+        public function boot() {
+          User::observe(UserObserver::class);
+        }
+      }
+  expected: {missing-model-observer-registration: 0}
+  rationale: Observer registered in provider boot.
+  scope: app/Observers/UserObserver.php
+- case_id: unf3-nested-bad-tp
+  rules: [no-nested-components]
+  label: TP
+  files:
+    src/A.tsx: |
+      export const A = () => {
+        const B = () => <div/>;
+        return <B/>;
+      };
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {no-nested-components: 1}
+  rationale: Component defined inside render scope.
+  scope: src/A.tsx
+- case_id: unf3-nested-good-tn
+  rules: [no-nested-components]
+  label: TN
+  files:
+    src/A.tsx: |
+      const B = () => <div/>;
+      export const A = () => {
+        return <B/>;
+      };
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {no-nested-components: 0}
+  rationale: Sibling component definition.
+  scope: src/A.tsx
+- case_id: unf3-redos-bad-tp
+  rules: [pcre-redos-risk]
+  label: TP
+  files:
+    app/S.php: |
+      <?php
+      preg_match('/(a+)+$/', $x);
+  expected: {pcre-redos-risk: 1}
+  rationale: Nested quantifier pattern.
+  scope: app/S.php
+- case_id: unf3-redos-safe-tn
+  rules: [pcre-redos-risk]
+  label: TN
+  files:
+    app/S.php: |
+      <?php
+      preg_match('/^a+$/', $x);
+  expected: {pcre-redos-risk: 0}
+  rationale: Linear pattern.
+  scope: app/S.php
+- case_id: unf3-receiver-bad-tp
+  rules: [postmessage-receiver-origin-not-verified]
+  label: TP
+  files:
+    src/A.tsx: |
+      window.addEventListener('message', (e) => use(e.data));
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {postmessage-receiver-origin-not-verified: 1}
+  rationale: Message data used without origin check.
+  scope: src/A.tsx
+- case_id: unf3-receiver-good-tn
+  rules: [postmessage-receiver-origin-not-verified]
+  label: TN
+  files:
+    src/A.tsx: |
+      window.addEventListener('message', (e) => { if (e.origin === 'https://app.example') use(e.data); });
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {postmessage-receiver-origin-not-verified: 0}
+  rationale: Origin verified before use.
+  scope: src/A.tsx
+- case_id: unf3-statemut-bad-tp
+  rules: [react-no-state-mutation]
+  label: TP
+  files:
+    src/C.tsx: |
+      export const C = () => { const [s, setS] = useState({}); s.x = 1; return <div/>; };
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {react-no-state-mutation: 1}
+  rationale: Direct state object mutation.
+  scope: src/C.tsx
+- case_id: unf3-statemut-good-tn
+  rules: [react-no-state-mutation]
+  label: TN
+  files:
+    src/C.tsx: |
+      export const C = () => { const [s, setS] = useState({}); setS({...s, x: 1}); return <div/>; };
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {react-no-state-mutation: 0}
+  rationale: Immutable setter update.
+  scope: src/C.tsx
+- case_id: unf3-sideeffect-bad-tp
+  rules: [react-side-effects-in-render]
+  label: TP
+  files:
+    src/C.tsx: |
+      export const C = () => { fetch('/x'); return <div/>; };
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {react-side-effects-in-render: 1}
+  rationale: Network call during render.
+  scope: src/C.tsx
+- case_id: unf3-sideeffect-good-tn
+  rules: [react-side-effects-in-render]
+  label: TN
+  files:
+    src/C.tsx: |
+      import { useEffect } from 'react';
+      export const C = () => { useEffect(() => { fetch('/x'); }, []); return <div/>; };
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {react-side-effects-in-render: 0}
+  rationale: Effect-scoped fetch.
+  scope: src/C.tsx
+- case_id: unf3-senslog-bad-tp
+  rules: [sensitive-data-logging]
+  label: TP
+  files:
+    app/S.php: |
+      <?php
+      Log::info($user->password);
+  expected: {sensitive-data-logging: 1}
+  rationale: Password in log line.
+  scope: app/S.php
+- case_id: unf3-senslog-clean-tn
+  rules: [sensitive-data-logging]
+  label: TN
+  files:
+    app/S.php: |
+      <?php
+      Log::info($user->id);
+  expected: {sensitive-data-logging: 0}
+  rationale: Non-sensitive identifier logged.
+  scope: app/S.php
+- case_id: unf3-signedroute-bad-tp
+  rules: [signed-routes-missing-signature-middleware]
+  label: TP
+  files:
+    routes/web.php: |
+      <?php
+      Route::get('/dl/{f}', [D::class, 'g'])->name('dl');
+  overlay:
+    routes:
+      - {method: GET, uri: 'dl/{f}', middleware: [], file_path: routes/web.php, line_number: 2}
+  expected: {signed-routes-missing-signature-middleware: 0}
+  rationale: Signed-URL route shape needs fuller URL-generation facts; documents the evidence boundary.
+  scope: GET dl/{f}
+- case_id: unf3-signedroute-plain-tn
+  rules: [signed-routes-missing-signature-middleware]
+  label: TN
+  files:
+    routes/web.php: |
+      <?php
+      Route::get('/about', [D::class, 'g']);
+  overlay:
+    routes:
+      - {method: GET, uri: about, middleware: [], file_path: routes/web.php, line_number: 2}
+  expected: {signed-routes-missing-signature-middleware: 0}
+  rationale: Plain page route outside signed-URL scope.
+  scope: GET about
+- case_id: unf3-stateupdate-bad-tp
+  rules: [state-update-in-render]
+  label: TP
+  files:
+    src/C.tsx: |
+      export const C = ({u}) => { const [f, setF] = useState([]); setF(u); return <div/>; };
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {state-update-in-render: 1}
+  rationale: Setter called during render.
+  scope: src/C.tsx
+- case_id: unf3-stateupdate-good-tn
+  rules: [state-update-in-render]
+  label: TN
+  files:
+    src/C.tsx: |
+      import { useEffect } from 'react';
+      export const C = ({u}) => { const [f, setF] = useState([]); useEffect(() => { setF(u); }, [u]); return <div/>; };
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {state-update-in-render: 0}
+  rationale: Effect-scoped update.
+  scope: src/C.tsx

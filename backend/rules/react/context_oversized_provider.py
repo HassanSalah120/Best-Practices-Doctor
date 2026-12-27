@@ -1,4 +1,4 @@
-﻿"""Compatibility module for ContextOversizedProviderRule."""
+"""Compatibility module for ContextOversizedProviderRule."""
 
 from .react_gap_expansion_rules import ContextOversizedProviderRule
 

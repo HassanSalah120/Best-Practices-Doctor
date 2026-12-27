@@ -11,7 +11,18 @@ from schemas.facts import Facts
 
 
 def project_root(facts: Facts) -> Path:
-    return Path(getattr(facts, "project_path", "") or ".").resolve()
+    cached = getattr(facts, "_cached_project_root_path", None)
+    if cached is not None:
+        return cached
+    p = Path(getattr(facts, "project_path", "") or ".").resolve()
+    try:
+        object.__setattr__(facts, "_cached_project_root_path", p)
+    except Exception:
+        try:
+            facts._cached_project_root_path = p
+        except Exception:
+            pass
+    return p
 
 
 def read_project_file(facts: Facts, relative_path: str) -> str:
@@ -76,53 +87,86 @@ def read_path(path: Path) -> str:
 
 def repository_paths(facts: Facts) -> list[Path]:
     """Return scanner-known repository paths without rediscovering the tree."""
+    cached = getattr(facts, "_cached_repo_paths", None)
+    if cached is not None:
+        return cached
     root = project_root(facts)
     paths: list[Path] = []
+    seen: set[str] = set()
     for raw in [*(getattr(facts, "files", []) or []), *(getattr(facts, "test_files", []) or [])]:
         rel = str(raw or "").replace("\\", "/").strip("/")
         if not rel or any(part in {"vendor", "node_modules", ".git"} for part in rel.split("/")):
             continue
-        candidate = (root / rel).resolve()
-        try:
-            candidate.relative_to(root)
-        except ValueError:
+        if rel in seen or rel.startswith("../") or "/../" in rel:
             continue
-        paths.append(candidate)
-    return list(dict.fromkeys(paths))
+        seen.add(rel)
+        paths.append(root / rel)
+    try:
+        object.__setattr__(facts, "_cached_repo_paths", paths)
+    except Exception:
+        try:
+            facts._cached_repo_paths = paths
+        except Exception:
+            pass
+    return paths
 
 
 def production_config_files(facts: Facts) -> list[Path]:
     """Find files that explicitly describe production/deployment runtime state."""
+    cached = getattr(facts, "_cached_prod_config_files", None)
+    if cached is not None:
+        return cached
     root = project_root(facts)
     explicit = (
         ".env.production", ".env.prod", "docker-compose.prod.yml", "docker-compose.production.yml",
         "Procfile", "app.yaml", "render.yaml", "railway.json", "fly.toml",
     )
     candidates: list[Path] = [root / relative for relative in explicit if (root / relative).is_file()]
-    for path in repository_paths(facts):
-        rel = rel_path(facts, path).lower()
-        name = path.name.lower()
-        if rel in {".env.production", ".env.prod", "docker-compose.prod.yml", "docker-compose.production.yml"}:
-            candidates.append(path)
+    for raw in [*(getattr(facts, "files", []) or []), *(getattr(facts, "test_files", []) or [])]:
+        rel = str(raw or "").replace("\\", "/").strip("/")
+        if not rel or any(part in {"vendor", "node_modules", ".git"} for part in rel.split("/")):
+            continue
+        rel_low = rel.lower()
+        name = Path(rel).name.lower()
+        if rel_low in {".env.production", ".env.prod", "docker-compose.prod.yml", "docker-compose.production.yml"}:
+            candidates.append(root / rel)
             continue
         if name in {"procfile", "app.yaml", "render.yaml", "railway.json", "fly.toml"}:
-            candidates.append(path)
+            candidates.append(root / rel)
             continue
-        if any(part in rel for part in ("deploy/", "deployment/", "k8s/", "kubernetes/", ".platform/")):
-            candidates.append(path)
+        if any(part in rel_low for part in ("deploy/", "deployment/", "k8s/", "kubernetes/", ".platform/")):
+            candidates.append(root / rel)
             continue
-        if ".github/workflows/" in rel:
-            text = read_path(path)
+        if ".github/workflows/" in rel_low:
+            text = read_path(root / rel)
             if re.search(r"\b(?:deploy|deployment|production|environment\s*:\s*prod)\b", text, re.IGNORECASE):
-                candidates.append(path)
-    return list(dict.fromkeys(candidates))
+                candidates.append(root / rel)
+    res = list(dict.fromkeys(candidates))
+    try:
+        object.__setattr__(facts, "_cached_prod_config_files", res)
+    except Exception:
+        try:
+            facts._cached_prod_config_files = res
+        except Exception:
+            pass
+    return res
 
 
 def production_deployment_signals(facts: Facts) -> set[str]:
+    cached = getattr(facts, "_cached_prod_deploy_signals", None)
+    if cached is not None:
+        return cached
     signals: set[str] = set()
     for path in production_config_files(facts):
         rel = rel_path(facts, path)
         signals.add(f"production_config={rel}")
+    try:
+        object.__setattr__(facts, "_cached_prod_deploy_signals", signals)
+    except Exception:
+        try:
+            facts._cached_prod_deploy_signals = signals
+        except Exception:
+            pass
     return signals
 
 
@@ -271,12 +315,18 @@ def _php_env_call_is_required(
 
 def required_env_keys(facts: Facts) -> set[str]:
     """Infer repository-required env keys from code, not a developer's private .env."""
+    cached = getattr(facts, "_cached_required_env_keys", None)
+    if cached is not None:
+        return cached
     required: set[str] = set()
     paths = repository_paths(facts)
     php_sources: dict[Path, str] = {}
     for path in paths:
         if path.suffix.lower() == ".php":
-            php_sources[path] = mask_comments(read_path(path))
+            raw = read_path(path)
+            rel = rel_path(facts, path).lower().strip("/")
+            if "env(" in raw.lower() or "/config/" in f"/{rel}/":
+                php_sources[path] = mask_comments(raw)
     config_texts = [
         text
         for path, text in php_sources.items()
@@ -285,9 +335,18 @@ def required_env_keys(facts: Facts) -> set[str]:
     inactive_sections = _inactive_config_sections(config_texts, _active_example_values(facts))
 
     for path in paths:
-        if path.suffix.lower() not in {".php", ".js", ".jsx", ".ts", ".tsx"}:
+        suffix = path.suffix.lower()
+        if suffix not in {".php", ".js", ".jsx", ".ts", ".tsx"}:
             continue
-        text = php_sources.get(path, read_path(path))
+        if suffix == ".php":
+            text = php_sources.get(path)
+            if not text:
+                continue
+        else:
+            text = read_path(path)
+            if "env." not in text.lower():
+                continue
+
         relative = rel_path(facts, path).lower().strip("/")
         is_config_file = "/config/" in f"/{relative}/"
         array_ranges = _named_array_ranges(text) if is_config_file else []
@@ -306,14 +365,26 @@ def required_env_keys(facts: Facts) -> set[str]:
             # the application's .env.example contract.
             if key not in {"NODE_ENV", "BASE_URL", "MODE", "DEV", "PROD", "SSR"}:
                 required.add(key)
+
+    try:
+        object.__setattr__(facts, "_cached_required_env_keys", required)
+    except Exception:
+        try:
+            facts._cached_required_env_keys = required
+        except Exception:
+            pass
     return required
 
 
 def rel_path(facts: Facts, path: Path) -> str:
+    root = project_root(facts)
     try:
-        return path.resolve().relative_to(project_root(facts)).as_posix()
+        return path.relative_to(root).as_posix()
     except Exception:
-        return path.as_posix()
+        try:
+            return path.resolve().relative_to(root).as_posix()
+        except Exception:
+            return path.as_posix()
 
 
 def is_laravel_project(facts: Facts) -> bool:

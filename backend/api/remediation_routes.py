@@ -12,7 +12,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
 from core.job_manager import job_manager
-from core.remediation.agent_package import build_agent_package, write_project_mirror
+from core.remediation.agent_package import build_agent_package
 from core.remediation.ledger import LedgerCorruptionError, RemediationLedger
 from core.remediation.models import (
     FindingDisposition,
@@ -107,7 +107,6 @@ async def create_remediation_run(job_id: str, request: CreateRemediationRunReque
         created_at=now,
         updated_at=now,
     )
-    run.warnings.extend(write_project_mirror(run))
     _write_agent_package_files(run)
 
     ledger = RemediationLedger(ledger_path(project_hash, run_id))

@@ -38,7 +38,8 @@ def _split_tailwind_tokens(class_value: str) -> list[str]:
 
 
 def _token_has_arbitrary(token: str) -> bool:
-    return bool(_TAILWIND_ARBITRARY_RE.search(token))
+    base = tailwind_base_utility(token)
+    return bool(_TAILWIND_ARBITRARY_RE.search(base))
 
 
 def _extract_px_from_token(token: str) -> float | None:
@@ -53,7 +54,12 @@ def _extract_px_from_token(token: str) -> float | None:
 
 def _is_structural_arbitrary_exception(token: str) -> bool:
     """Identify arbitrary syntax with no behavior-preserving scale equivalent."""
-    low = str(token or "").lower().replace("_", " ")
+    base = tailwind_base_utility(str(token or "")).lower()
+    if re.match(r"^grid-(?:cols|rows)-\[", base):
+        return True
+    if base.startswith("content-["):
+        return True
+    low = base.replace("_", " ")
     return any(
         marker in low
         for marker in (
@@ -331,7 +337,7 @@ class TailwindArbitraryValueOveruseRule(Rule):
     name = "Tailwind Arbitrary Value Overuse"
     description = "Detects class strings with excessive arbitrary Tailwind values"
     category = Category.REACT_BEST_PRACTICE
-    default_severity = Severity.MEDIUM
+    default_severity = Severity.LOW
     default_classification = FindingClassification.ADVISORY
     type = "regex"
     regex_file_extensions = [".js", ".jsx", ".ts", ".tsx"]
@@ -420,7 +426,7 @@ class TailwindArbitraryTextSizeRule(Rule):
     name = "Tailwind Arbitrary Text Size"
     description = "Detects text-[..px] arbitrary sizing instead of Tailwind text scale"
     category = Category.REACT_BEST_PRACTICE
-    default_severity = Severity.MEDIUM
+    default_severity = Severity.LOW
     default_classification = FindingClassification.ADVISORY
     type = "regex"
     regex_file_extensions = [".js", ".jsx", ".ts", ".tsx"]
@@ -511,7 +517,7 @@ class TailwindArbitrarySpacingRule(Rule):
     name = "Tailwind Arbitrary Spacing"
     description = "Detects p/m/gap/space arbitrary spacing values"
     category = Category.REACT_BEST_PRACTICE
-    default_severity = Severity.MEDIUM
+    default_severity = Severity.LOW
     default_classification = FindingClassification.ADVISORY
     type = "regex"
     regex_file_extensions = [".js", ".jsx", ".ts", ".tsx"]

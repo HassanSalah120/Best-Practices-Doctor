@@ -25,7 +25,7 @@ class ChunkMissingForLargeDatasetsRule(Rule):
     group = "Performance"
     applies_to = ["controller", "service", "job", "php-function"]
     references = []
-    related_rules = ["missing-pagination", "missing-lazy-collection"]
+    related_rules = ["missing-pagination", "no-pagination-on-relationship"]
     false_positive_notes = "Small lookup tables may be fine, but direct iteration of all model rows is risky in growing apps."
     detection_type = "regex"
     analysis_cost = "low"

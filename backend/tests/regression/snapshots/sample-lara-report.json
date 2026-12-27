@@ -21,11 +21,11 @@
   },
   "scanned_at": "2024-01-01T00:00:00Z",
   "duration_ms": 0,
-  "files_scanned": 7,
+  "files_scanned": 3,
   "classes_found": 1,
   "methods_found": 1,
   "score": {
-    "overall": 97,
+    "overall": 88,
     "security": 91,
     "performance": 100,
     "architecture": 100,

@@ -116,11 +116,15 @@ class ScoringStage:
                 key=lambda item: str(item[0]),
             ):
                 skipped = bool(getattr(result, "skipped", False))
+                abstained = bool(getattr(result, "abstained", False))
+                status = "abstained" if abstained else ("skipped" if skipped else "executed")
                 rule_execution.append(
                     {
                         "id": str(rule_id),
-                        "status": "skipped" if skipped else "executed",
+                        "status": status,
                         "skip_reason": str(getattr(result, "skip_reason", "") or ""),
+                        "abstained": abstained,
+                        "abstention_reason": str(getattr(result, "abstention_reason", "") or ""),
                         "finding_count": len(getattr(result, "findings", []) or []),
                         "execution_time_ms": round(float(getattr(result, "execution_time_ms", 0.0) or 0.0), 3),
                     },
@@ -128,6 +132,9 @@ class ScoringStage:
             state.report.analysis_debug["rule_execution"] = rule_execution
             state.report.rules_effective = [
                 item["id"] for item in rule_execution if item["status"] == "executed"
+            ]
+            state.report.rules_abstained = [
+                item["id"] for item in rule_execution if item["status"] == "abstained"
             ]
             logger.info(
                 "[Pipeline] scoring complete",

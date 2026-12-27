@@ -119,20 +119,23 @@ function App() {
     return () => window.clearTimeout(retryTimer);
   }, [backendStatus, refreshBackend]);
 
+
   const startScan = async (options: StartScanOptions) => {
     if (startScanInFlightRef.current) {
       return;
     }
     startScanInFlightRef.current = true;
     try {
-      const selectedProfile = options.baseline_profile ?? activeProfile;
-      // Only set active profile on backend for real YAML profiles (not 'advanced')
+      const selectedProfile = options.profile ?? options.baseline_profile ?? activeProfile;
+      const scanOptions: StartScanOptions = {
+        ...options,
+        profile: selectedProfile && selectedProfile !== "advanced" ? selectedProfile : undefined,
+      };
       if (selectedProfile && selectedProfile !== "advanced") {
-        await ApiClient.setActiveRulesetProfile(selectedProfile);
         setActiveProfile(selectedProfile);
       }
 
-      const { job_id } = await ApiClient.startScan(options);
+      const { job_id } = await ApiClient.startScan(scanOptions);
       setBackendStatus("ready");
       setProjectContextOverrides(options.project_context_overrides);
       setJobId(job_id);

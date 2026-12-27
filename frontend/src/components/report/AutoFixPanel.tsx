@@ -129,7 +129,7 @@ export function AutoFixPanel({ jobId, projectPath, selectedFile }: AutoFixPanelP
     setError(null);
     setSuccess(null);
     try {
-      const result = await ApiClient.applyFix(jobId, filePath, fix.line_start, true);
+      const result = await ApiClient.applyFix(jobId, filePath, fix.line_start, true, fix.fingerprint);
       setPreview(result);
       setPreviewFixSuggestion(fix);
     } catch (err) {
@@ -150,7 +150,7 @@ export function AutoFixPanel({ jobId, projectPath, selectedFile }: AutoFixPanelP
     setError(null);
     setSuccess(null);
     try {
-      const result = await ApiClient.applyFix(jobId, filePath, fix.line_start, false);
+      const result = await ApiClient.applyFix(jobId, filePath, fix.line_start, false, fix.fingerprint);
       if (result.status === "applied") {
         setPreview(null);
         setPreviewFixSuggestion(null);

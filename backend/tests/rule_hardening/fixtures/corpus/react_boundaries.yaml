@@ -1,0 +1,122 @@
+# Corpus: error-boundaries (H) + react-list-keys engine proof + keys/boundaries shared fixtures.
+- case_id: boundary-page-unprotected
+  family: error-boundaries
+  rules: [inertia-page-missing-error-boundary]
+  label: TP
+  files:
+    client/pages/Orders.tsx: |
+      import { usePage } from '@inertiajs/react';
+      export default function Orders() {
+        const { orders } = usePage().props;
+        return (<main><table><tbody>{String(orders)}</tbody></table></main>);
+      }
+    package.json: '{"dependencies":{"react":"19.0.0","@inertiajs/react":"2.0.0"}}'
+  overlay:
+    files_list: [client/pages/Orders.tsx]
+  expected: {inertia-page-missing-error-boundary: 1}
+  rationale: Inertia page with data signal and no boundary.
+  scope: client/pages/Orders.tsx
+- case_id: boundary-page-protected
+  family: error-boundaries
+  rules: [inertia-page-missing-error-boundary, missing-error-boundary-general]
+  label: TN
+  files:
+    client/pages/Orders.tsx: |
+      import { usePage } from '@inertiajs/react';
+      import { ErrorBoundary } from '../components/ErrorBoundary';
+      export default function Orders() {
+        const { orders } = usePage().props;
+        return (<ErrorBoundary><Widget /></ErrorBoundary>);
+      }
+    package.json: '{"dependencies":{"react":"19.0.0","@inertiajs/react":"2.0.0"}}'
+  overlay:
+    files_list: [client/pages/Orders.tsx]
+  expected:
+    inertia-page-missing-error-boundary: 0
+    missing-error-boundary-general: 0
+  rationale: Own boundary silences both levels.
+  scope: client/pages/Orders.tsx
+- case_id: boundary-shell-collapse
+  family: error-boundaries
+  rules: [missing-error-boundary-general, route-shell-missing-error-boundary, inertia-page-missing-error-boundary]
+  label: TP
+  files:
+    resources/js/pages/Admin/Dashboard.tsx: |
+      import { useQuery } from '@tanstack/react-query';
+      import axios from 'axios';
+      export default function Dashboard() {
+        const users = useQuery(['users'], fetchUsers);
+        const invoices = axios.get('/api/invoices');
+        const f0 = 0;
+        const f1 = 1;
+        const f2 = 2;
+        const f3 = 3;
+        const f4 = 4;
+        const f5 = 5;
+        const f6 = 6;
+        const f7 = 7;
+        const f8 = 8;
+        const f9 = 9;
+        const f10 = 10;
+        const f11 = 11;
+        const f12 = 12;
+        const f13 = 13;
+        const f14 = 14;
+        const f15 = 15;
+        const f16 = 16;
+        const f17 = 17;
+        const f18 = 18;
+        const f19 = 19;
+        const f20 = 20;
+        const f21 = 21;
+        const f22 = 22;
+        const f23 = 23;
+        const f24 = 24;
+        const f25 = 25;
+        const f26 = 26;
+        const f27 = 27;
+        const f28 = 28;
+        const f29 = 29;
+        const f30 = 30;
+        const f31 = 31;
+        const f32 = 32;
+        const f33 = 33;
+        const f34 = 34;
+        const f35 = 35;
+        const f36 = 36;
+        const f37 = 37;
+        const f38 = 38;
+        const f39 = 39;
+        const f40 = 40;
+        const f41 = 41;
+        const f42 = 42;
+        const f43 = 43;
+        const f44 = 44;
+        const f45 = 45;
+        const f46 = 46;
+        const f47 = 47;
+        const f48 = 48;
+        const f49 = 49;
+        const f50 = 50;
+        const f51 = 51;
+        const f52 = 52;
+        const f53 = 53;
+        const f54 = 54;
+        const f55 = 55;
+        const f56 = 56;
+        const f57 = 57;
+        const f58 = 58;
+        const f59 = 59;
+        return (<main><table><tbody><tr><td>x</td></tr></tbody></table></main>);
+      }
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  overlay:
+    files_list: [resources/js/pages/Admin/Dashboard.tsx]
+  expected:
+    missing-error-boundary-general: 1
+    route-shell-missing-error-boundary: 1
+    inertia-page-missing-error-boundary: 0
+  expected_public: [route-shell-missing-error-boundary]
+  engine: true
+  rationale: Shell + general fire pre-dedupe; shared react-error-boundary identity collapses to one final finding (reference behavior).
+  scope: resources/js/pages/Admin/Dashboard.tsx

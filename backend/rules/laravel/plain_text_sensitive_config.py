@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import re
 
+from core.source_masking import mask_comments
 from rules.base import Rule
 from schemas.facts import Facts
 from schemas.finding import Category, Finding, Severity
@@ -75,7 +76,8 @@ class PlainTextSensitiveConfigRule(Rule):
             return []
 
         findings: list[Finding] = []
-        for i, line in enumerate((content or "").splitlines(), start=1):
+        # Mask comments so rotated-out secrets in comments cannot trigger.
+        for i, line in enumerate(mask_comments(content or "").splitlines(), start=1):
             if "env(" in line.lower():
                 continue
             match = self._ASSIGNMENT.search(line)

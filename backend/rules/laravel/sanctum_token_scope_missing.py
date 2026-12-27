@@ -29,6 +29,17 @@ class SanctumTokenScopeMissingRule(Rule):
         r"createToken\s*\((?P<args>[^)]*)\)",
         re.IGNORECASE | re.DOTALL,
     )
+    _PASSWORD_BROKER_CALLER = re.compile(
+        r"""(?:
+            (?:\\?[A-Za-z0-9_\\]*Password(?:::broker\s*\([^)]*\))?\s*(?:->|::))
+            | (?:->\s*broker\s*\([^)]*\)\s*->)
+            | (?:->\s*broker\b\s*->)
+            | (?:\$this->broker\s*\([^)]*\)\s*->)
+            | (?:\$[A-Za-z0-9_]*(?:broker|password)[A-Za-z0-9_]*\s*->)
+            | (?:(?:app|resolve)\s*\(\s*['"]auth\.password(?:\.broker)?['"]\s*\)\s*->)
+        )\s*$""",
+        re.IGNORECASE | re.VERBOSE,
+    )
     _EMPTY_ABILITIES = re.compile(r"^\s*\[\s*\]\s*$")
     _SANCTUM_SIGNALS = ("sanctum", "personalaccesstoken", "auth:sanctum", "tokenscan")
     severity_weight = 0
@@ -78,6 +89,10 @@ class SanctumTokenScopeMissingRule(Rule):
         min_confidence = float(self.get_threshold("min_confidence", 0.0) or 0.0)
         findings: list[Finding] = []
         for match in self._CREATE_TOKEN_CALL.finditer(text):
+            prefix = text[max(0, match.start() - 120) : match.start()]
+            if self._PASSWORD_BROKER_CALLER.search(prefix):
+                continue
+
             args_text = str(match.group("args") or "").strip()
             args = [part.strip() for part in args_text.split(",")]
             if len(args) >= 2:
@@ -135,4 +150,3 @@ class SanctumTokenScopeMissingRule(Rule):
             if payload is None:
                 payload = (getattr(project_context, "backend_capabilities", {}) or {}).get(key)
         return bool(isinstance(payload, dict) and payload.get("enabled"))
-

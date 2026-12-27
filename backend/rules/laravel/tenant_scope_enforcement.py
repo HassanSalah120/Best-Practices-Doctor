@@ -80,6 +80,8 @@ class TenantScopeEnforcementRule(Rule):
         "/demos/",
         "/resources/lang/",
         "/lang/",
+        "/routeregistrars/",
+        "/routes/",
     )
     _GLOBAL_MODEL_ALLOWLIST = {
         "setting",
@@ -106,6 +108,56 @@ class TenantScopeEnforcementRule(Rule):
         "countrycallingcodes",
         "callingcode",
         "callingcodes",
+        # Medical reference standards & clinical taxonomies (global datasets, no tenant/clinic column)
+        "allergysubstance",
+        "allergysubstances",
+        "icd10code",
+        "icd10codes",
+        "icd10",
+        "icd10chapter",
+        "icd10category",
+        "snomed",
+        "snomedcode",
+        "snomedconcept",
+        "loinc",
+        "loinccode",
+        "cpt",
+        "cptcode",
+        "rxnorm",
+        "rxnormcode",
+        "ndc",
+        # Global SaaS metadata & subscription catalog
+        "plan",
+        "plans",
+        "subscriptionplan",
+        "subscriptionplans",
+        # User-scoped identity history (isolated by user_id, not clinic_id)
+        "loginhistory",
+        "loginhistories",
+        "session",
+        "sessions",
+        # Framework facades and non-model classes
+        "route",
+        "routes",
+        "router",
+        "db",
+        "schema",
+        "cache",
+        "log",
+        "event",
+        "bus",
+        "queue",
+        "storage",
+        "http",
+        "gate",
+        "auth",
+        "url",
+        "validator",
+        "response",
+        "redirect",
+        "view",
+        "config",
+        "artisan",
     }
     _STATIC_DATA_SERVICE_MARKERS = (
         "countrycallingcode",
@@ -525,7 +577,11 @@ class TenantScopeEnforcementRule(Rule):
 
     def _is_allowlisted_path(self, file_path: str) -> bool:
         low = (file_path or "").lower().replace("\\", "/")
-        return any(marker in low for marker in self._ALLOWLIST_PATH_MARKERS)
+        if any(marker in low for marker in self._ALLOWLIST_PATH_MARKERS):
+            return True
+        if "registrar" in low:
+            return True
+        return False
 
     def _is_public_context_path(self, file_path: str) -> bool:
         low = (file_path or "").lower().replace("\\", "/")
@@ -589,6 +645,12 @@ class TenantScopeEnforcementRule(Rule):
         joined_calls = " ".join(method.call_sites or []).lower()
         if any(m in joined_calls for m in self._TENANT_MARKERS):
             return True
+
+        # User identity isolation (e.g. where('user_id', $user->id) or session isolation)
+        user_isolation_markers = ("user_id", "auth()->id()", "auth::id()", "request->user()", "$user->id")
+        if any(u in chain_low for u in user_isolation_markers) or any(u in joined_calls for u in user_isolation_markers):
+            return True
+
         return bool(any(k in joined_calls for k in ("currenttenant", "currentclinic", "forclinic", "fortenant", "scopebytenant")))
 
     def _tenant_marker_score(self, text: str) -> tuple[int, int]:

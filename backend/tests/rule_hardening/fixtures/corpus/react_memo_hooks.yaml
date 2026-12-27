@@ -1,0 +1,126 @@
+# Corpus: memoization-hooks (family I) shared fixtures.
+- case_id: memo-inline-in-memo-list
+  family: memoization-hooks
+  rules: [missing-usecallback-for-event-handlers, usecallback-overuse]
+  label: TP
+  files:
+    src/List.tsx: |
+      import { memo } from 'react';
+      const AppointmentCard = memo(function AppointmentCard({ onSelect }) {
+          return <button onClick={onSelect}>Open</button>;
+      });
+      function AppointmentList({ items, onSelect }) {
+          return (
+              <div>
+                  {items.map((item) => (
+                      <AppointmentCard key={item.id} onSelect={() => onSelect(item.id)} />
+                  ))}
+              </div>
+          );
+      }
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected:
+    missing-usecallback-for-event-handlers: 1
+    usecallback-overuse: 0
+  rationale: Inline handler in memo list fires missing; no hook exists for overuse.
+  scope: AppointmentList inline onSelect
+- case_id: memo-fix-reconciled
+  family: memoization-hooks
+  rules: [missing-usecallback-for-event-handlers, usecallback-overuse]
+  label: TP
+  files:
+    src/List.tsx: |
+      import { memo, useCallback } from 'react';
+      const AppointmentCard = memo(function AppointmentCard({ onSelect }) {
+          return <button onClick={onSelect}>Open</button>;
+      });
+      function AppointmentList({ items, onSelect }) {
+          const handleSelect = useCallback((id) => onSelect(id), [onSelect]);
+          return (
+              <div>
+                  {items.map((item) => (
+                      <AppointmentCard key={item.id} onSelect={() => handleSelect(item.id)} />
+                  ))}
+              </div>
+          );
+      }
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected:
+    missing-usecallback-for-event-handlers: 1
+    usecallback-overuse: 0
+  rationale: Phase 06 reconciliation — parameterized forwarders are exempt from overuse (the missing rule recommends this memoization); the remaining inline arrow still fires missing.
+  scope: AppointmentList handleSelect
+- case_id: memo-trivial-callback-overuse
+  family: memoization-hooks
+  rules: [usecallback-overuse]
+  label: TP
+  files:
+    src/B.tsx: |
+      import { useCallback } from 'react';
+      export const B = ({onSave}) => {
+        const h = useCallback(() => { onSave(); }, [onSave]);
+        return <button onClick={h}>s</button>;
+      };
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {usecallback-overuse: 1}
+  rationale: Trivial passthrough hook is overuse.
+  scope: B h
+- case_id: memo-expensive-no-memo
+  family: memoization-hooks
+  rules: [missing-usememo-for-expensive-calc]
+  label: TP
+  files:
+    src/L.tsx: |
+      export const L = ({items}) => {
+        const rows = items.filter(i => i.ok).map(i => heavy(i));
+        return <ul>{rows}</ul>;
+      };
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {missing-usememo-for-expensive-calc: 1}
+  rationale: Expensive derived calc without memo.
+  scope: L rows
+- case_id: memo-trivial-usememo-overuse
+  family: memoization-hooks
+  rules: [usememo-overuse]
+  label: TP
+  files:
+    src/L.tsx: |
+      import { useMemo } from 'react';
+      export const L = ({items}) => {
+        const n = useMemo(() => items.length, [items]);
+        return <div>{n}</div>;
+      };
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {usememo-overuse: 1}
+  rationale: Memoized cheap property access is overuse.
+  scope: L n
+- case_id: memo-effect-no-deps
+  family: memoization-hooks
+  rules: [react-useeffect-deps]
+  label: TP
+  files:
+    src/L.tsx: |
+      import { useEffect } from 'react';
+      export const L = ({id}) => {
+        useEffect(() => { load(id); });
+        return <div/>;
+      };
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {react-useeffect-deps: 1}
+  rationale: Effect without dep array reruns every render.
+  scope: L effect
+- case_id: memo-effect-with-deps
+  family: memoization-hooks
+  rules: [react-useeffect-deps]
+  label: TN
+  files:
+    src/L.tsx: |
+      import { useEffect } from 'react';
+      export const L = ({id}) => {
+        useEffect(() => { load(id); }, [id]);
+        return <div/>;
+      };
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {react-useeffect-deps: 0}
+  rationale: Correct dep array.
+  scope: L effect

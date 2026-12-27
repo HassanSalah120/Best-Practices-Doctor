@@ -438,14 +438,14 @@ class RealtimeConfigOutsideLaravelConfigRule(_RealtimeAdvisoryRule):
 class PublicAnonymousMutationAbuseReadinessRule(_RealtimeAdvisoryRule):
     id = "public-anonymous-mutation-abuse-readiness"
     name = "Public Anonymous Mutation Abuse Readiness"
-    description = "Reviews anonymous public game/room mutation endpoints for abuse controls"
+    description = "Reviews unauthenticated or publicly reachable mutation endpoints for abuse controls"
     category = Category.SECURITY
     default_severity = Severity.MEDIUM
     severity_weight = 5
     confidence = "high"
     fix_suggestion = (
-        "Keep CSRF and route throttling in place. For higher abuse pressure, add a pre-signed join token, "
-        "captcha/challenge, or stronger room creation quota."
+        "Keep CSRF and route throttling in place. For higher abuse pressure, add a pre-signed token, "
+        "captcha/challenge, or stricter rate-limiting quotas."
     )
     examples = {
         "bad": "Route::post('/rooms', [RoomController::class, 'store']);",
@@ -457,7 +457,7 @@ class PublicAnonymousMutationAbuseReadinessRule(_RealtimeAdvisoryRule):
     references = ["OWASP A04:2021 - Insecure Design"]
     related_rules = ["missing-rate-limiting", "missing-csrf-token-verification"]
     false_positive_notes = (
-        "Anonymous play/demo flows can intentionally expose public mutating endpoints. Existing CSRF, throttling, "
+        "Public or demo flows can intentionally expose mutating endpoints. Existing CSRF, throttling, "
         "signed tokens, captcha, or upstream bot controls may be sufficient."
     )
     detection_type = "cross-file"
@@ -470,7 +470,7 @@ class PublicAnonymousMutationAbuseReadinessRule(_RealtimeAdvisoryRule):
         candidates = [
             route
             for route in getattr(facts, "routes", []) or []
-            if self._is_public_realtime_mutation(route, realtime_project=realtime_project)
+            if self._is_public_realtime_mutation(facts, route, realtime_project=realtime_project)
         ]
         if not candidates:
             return []
@@ -531,8 +531,9 @@ class PublicAnonymousMutationAbuseReadinessRule(_RealtimeAdvisoryRule):
                     line_start=int(getattr(route, "line_number", 1) or 1),
                     description=desc,
                     why_it_matters=(
-                        "Anonymous room/game creation and join flows are useful product choices, but they are "
-                        "easy targets for automated abuse if baseline controls are missing or traffic grows."
+                        "Unauthenticated or publicly reachable state-changing endpoints can be "
+                        "susceptible to automated abuse when authorization, request validation, "
+                        "or rate-limiting controls are insufficient."
                     ),
                     suggested_fix=self.fix_suggestion,
                     context=f"{str(route.method or '').upper()} {route.uri}",
@@ -546,17 +547,64 @@ class PublicAnonymousMutationAbuseReadinessRule(_RealtimeAdvisoryRule):
             )
         return findings
 
-    def _is_public_realtime_mutation(self, route: RouteInfo, *, realtime_project: bool = False) -> bool:
-        if not self._is_mutating(route):
+    def _is_public_realtime_mutation(
+        self,
+        route_or_facts: Facts | RouteInfo,
+        route: RouteInfo | None = None,
+        *,
+        realtime_project: bool = False,
+    ) -> bool:
+        if isinstance(route_or_facts, Facts):
+            facts = route_or_facts
+            actual_route = route
+        else:
+            facts = None
+            actual_route = route_or_facts
+
+        if actual_route is None or not self._is_mutating(actual_route):
             return False
-        if self._has_middleware(route, ("auth", "sanctum", "verified", "can:", "policy")):
+        if self._has_auth_or_permission(facts, actual_route):
             return False
-        uri = str(route.uri or "").strip("/").lower()
-        controller = str(route.controller or "").lower()
+        uri = str(actual_route.uri or "").strip("/").lower()
+        if any(token in uri for token in ("visit-room", "visit_room", "floor-plan", "floor_plan", "exam-room", "consultation")):
+            return False
+        controller = str(actual_route.controller or "").lower()
         domain_words = set(re.findall(r"[a-z]+", f"{uri} {controller}"))
         if domain_words & {"room", "rooms", "game", "games", "socket", "realtime"}:
             return True
         return realtime_project and bool(domain_words & {"join", "restore", "session", "sessions"})
+
+    def _has_auth_or_permission(self, facts: Facts | None, route: RouteInfo) -> bool:
+        auth_tokens = (
+            "auth",
+            "sanctum",
+            "verified",
+            "can",
+            "policy",
+            "permission",
+            "role",
+            "clinic_access",
+            "tenant",
+            "subscribed",
+            "subscription",
+            "admin",
+        )
+        if self._has_middleware(route, auth_tokens):
+            return True
+
+        if facts is not None:
+            source = self._read(facts, str(route.file_path or ""))
+            if source:
+                lines = source.splitlines()
+                line = max(1, int(getattr(route, "line_number", 1) or 1))
+                window = "\n".join(lines[max(0, line - 30) : min(len(lines), line + 5)])
+                if re.search(
+                    r"middleware\s*\(\s*(?:\[[^\]]*|['\"])(?:auth|sanctum|verified|permission|role|can|policy|clinic_access|tenant)",
+                    window,
+                    re.IGNORECASE,
+                ):
+                    return True
+        return False
 
     def _is_mutating(self, route: RouteInfo) -> bool:
         method = str(route.method or "").strip().lower()

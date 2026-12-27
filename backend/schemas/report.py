@@ -285,6 +285,8 @@ class ScanReport(BaseModel):
     # Rules that were actually applicable and executed successfully. This is
     # separate from `rules_executed`, which historically meant "loaded".
     rules_effective: list[str] = Field(default_factory=list)
+    # Rules that safely abstained due to missing evidence or unfulfilled preconditions.
+    rules_abstained: list[str] = Field(default_factory=list)
 
     # Category breakdown
     category_breakdown: dict[str, CategoryScore] = Field(default_factory=dict)

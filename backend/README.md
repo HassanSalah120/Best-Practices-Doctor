@@ -9,19 +9,20 @@ Best Practices Doctor (BPD) combines:
 - Tauri desktop shell (`tauri/`)
 - MCP bridge for agent workflows (`bpdoctor-mcp/`)
 
-## Current Snapshot (May 10, 2026)
+## Current Snapshot
 
-- Runtime rules (manual registry): `325`
+- Runtime rules (manual registry): `332`
+- Discovered rules: `339`
 - Rule families:
-  - Laravel: `145`
-  - React: `143`
+  - Laravel: `155`
+  - React: `139`
   - PHP: `30`
   - DevOps: `8`
-- API routes in `backend/api/routes.py`: `59`
+- API routes: modular routers under `backend/api/routers/`
 - Ruleset profiles in `backend/rulesets/`:
-  - `startup`: 239 total / 127 enabled
-  - `balanced`: 269 total / 244 enabled
-  - `strict`: 333 total / 333 enabled
+  - `startup`: 239 total / 114 enabled
+  - `balanced`: 271 total / 232 enabled
+  - `strict`: 319 total / 310 enabled
 
 ## Key Capabilities
 
@@ -43,10 +44,14 @@ Best Practices Doctor (BPD) combines:
 ```text
 Best-Practices-Doctor/
 |-- backend/
-|   |-- api/routes.py
+|   |-- api/
+|   |   |-- routers/
+|   |   `-- common.py
 |   |-- analysis/
+|   |   `-- collectors/
 |   |-- core/
 |   |   |-- pipeline/
+|   |   |-- rule_registry.py
 |   |   `-- rule_engine.py
 |   |-- rules/
 |   |   |-- laravel/

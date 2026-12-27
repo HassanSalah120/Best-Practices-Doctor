@@ -1,0 +1,878 @@
+# Corpus: top-up batch 2b (frontend/auth rules to 5/5/3).
+- case_id: clientauth-hasrole-tp
+  rules: [client-side-auth-only]
+  label: TP
+  files:
+    src/Team.tsx: |
+      import axios from 'axios';
+      export const Invite = ({hasRole}) => {
+        const go = () => axios.post('/team/invite');
+        return hasRole && <button onClick={go}>invite</button>;
+      };
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  overlay:
+    routes:
+      - {method: POST, uri: team/invite, middleware: [], file_path: routes/web.php, line_number: 2}
+  expected: {client-side-auth-only: 1}
+  rationale: hasRole gate variant.
+  scope: src/Team.tsx invite button
+- case_id: clientauth-canaccess-tp
+  rules: [client-side-auth-only]
+  label: TP
+  files:
+    src/Doc.tsx: |
+      import axios from 'axios';
+      export const Erase = ({canAccess}) => {
+        const go = () => axios.post('/doc/erase');
+        return canAccess ? <button onClick={go}>erase</button> : null;
+      };
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  overlay:
+    routes:
+      - {method: POST, uri: doc/erase, middleware: [], file_path: routes/web.php, line_number: 2}
+  expected: {client-side-auth-only: 1}
+  rationale: Ternary canAccess gate variant.
+  scope: src/Doc.tsx erase button
+- case_id: clientauth-router-tp
+  rules: [client-side-auth-only]
+  label: TP
+  files:
+    src/Doc.tsx: |
+      import { router } from '@inertiajs/react';
+      export const Erase = ({isAdmin}) => {
+        const go = () => router.post('/doc/erase');
+        return isAdmin && <button onClick={go}>erase</button>;
+      };
+    package.json: '{"dependencies":{"react":"19.0.0","@inertiajs/react":"2.0.0"}}'
+  overlay:
+    routes:
+      - {method: POST, uri: doc/erase, middleware: [], file_path: routes/web.php, line_number: 2}
+  expected: {client-side-auth-only: 1}
+  rationale: Inertia router mutation variant.
+  scope: src/Doc.tsx erase button
+- case_id: clientauth-string-ternary-tn
+  rules: [client-side-auth-only]
+  label: TN
+  files:
+    src/Badge.tsx: |
+      import axios from 'axios';
+      export const Badge = ({isAdmin}) => {
+        return isAdmin ? 'staff' : 'guest';
+      };
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  overlay:
+    routes:
+      - {method: POST, uri: doc/erase, middleware: [], file_path: routes/web.php, line_number: 2}
+  expected: {client-side-auth-only: 0}
+  rationale: Presentation-only string ternary with no mutation.
+  scope: src/Badge.tsx
+- case_id: clientauth-fetch-post-near
+  rules: [client-side-auth-only]
+  label: NEAR_MISS
+  files:
+    src/Doc.tsx: |
+      export const Erase = ({isAdmin}) => {
+        const go = () => fetch('/doc/erase', { method: 'post', body: '{}' });
+        return isAdmin && <button onClick={go}>erase</button>;
+      };
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  overlay:
+    routes:
+      - {method: POST, uri: doc/erase, middleware: [], file_path: routes/web.php, line_number: 2}
+  expected: {client-side-auth-only: 1}
+  rationale: Fetch-with-method mutation variant; flagged.
+  scope: src/Doc.tsx erase button
+- case_id: formdouble-class-tp
+  family: async-react-handlers
+  rules: [form-double-submit]
+  label: TP
+  files:
+    src/G.tsx: |
+      import React from 'react';
+      export class G extends React.Component {
+        submit = async (e) => { e.preventDefault(); await api.post('/g', this.state); };
+        render() {
+          return <form onSubmit={this.submit}><button type='submit'>go</button></form>;
+        }
+      }
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {form-double-submit: 1}
+  confidence: {form-double-submit: {min: 0.8}}
+  rationale: Class-component submit variant.
+  scope: G submit
+- case_id: formdouble-noprevent-tp
+  family: async-react-handlers
+  rules: [form-double-submit]
+  label: TP
+  files:
+    src/H.tsx: |
+      export const H = () => {
+        const submit = async () => { await api.post('/h', data); };
+        return <form onSubmit={submit}><button type='submit'>go</button></form>;
+      };
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {form-double-submit: 1}
+  confidence: {form-double-submit: {min: 0.8}}
+  rationale: Missing preventDefault variant.
+  scope: H submit
+- case_id: formdouble-disabled-tn
+  family: async-react-handlers
+  rules: [form-double-submit]
+  label: TN
+  files:
+    src/J.tsx: |
+      export const J = () => {
+        const [busy, setBusy] = useState(false);
+        const submit = async (e) => { e.preventDefault(); if (busy) return; setBusy(true); await api.post('/j', data); setBusy(false); };
+        return <form onSubmit={submit}><button type='submit' disabled={busy}>go</button></form>;
+      };
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {form-double-submit: 0}
+  rationale: Disabled-while-busy submit.
+  scope: J submit
+- case_id: formdouble-sync-near
+  family: async-react-handlers
+  rules: [form-double-submit]
+  label: NEAR_MISS
+  files:
+    src/K.tsx: |
+      export const K = () => {
+        const submit = (e) => { e.preventDefault(); saveLocal(data); };
+        return <form onSubmit={submit}><button type='submit'>go</button></form>;
+      };
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {form-double-submit: 1}
+  confidence: {form-double-submit: {max: 0.54}}
+  rationale: Synchronous submit cannot be proven async locally — weak heuristic, filtered in balanced.
+  scope: K submit
+- case_id: formdouble-debounce-tn
+  family: async-react-handlers
+  rules: [form-double-submit]
+  label: TN
+  files:
+    src/L2.tsx: |
+      export const L2 = () => {
+        const submit = debounce(async (e) => { e.preventDefault(); await api.post('/l', data); }, 300);
+        return <form onSubmit={submit}><button type='submit'>go</button></form>;
+      };
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {form-double-submit: 0}
+  rationale: Debounced submit is rate-limited by construction.
+  scope: L2 submit
+- case_id: formdouble-confirm-near
+  family: async-react-handlers
+  rules: [form-double-submit]
+  label: NEAR_MISS
+  files:
+    src/M2.tsx: |
+      export const M2 = () => {
+        const submit = async (e) => { e.preventDefault(); if (!confirm('Sure?')) return; await api.post('/m', data); };
+        return <form onSubmit={submit}><button type='submit'>go</button></form>;
+      };
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {form-double-submit: 1}
+  confidence: {form-double-submit: {min: 0.8}}
+  rationale: Confirm dialog slows but does not prevent double-flight; strong async evidence.
+  scope: M2 submit
+- case_id: malformed-delete-tp
+  family: authorization-ownership
+  rules: [malformed-authorization-call]
+  label: TP
+  files:
+    app/Http/Controllers/D.php: |
+      <?php
+      class D {
+        public function d($x) {
+          $this->authorize->delete($x);
+        }
+      }
+  expected: {malformed-authorization-call: 1}
+  rationale: Delete-method variant in a second controller.
+  scope: D::d
+- case_id: malformed-authorize-user-tn
+  family: authorization-ownership
+  rules: [malformed-authorization-call]
+  label: TN
+  files:
+    app/Http/Controllers/D.php: |
+      <?php
+      class D {
+        public function d($x) {
+          $this->authorizeForUser($user, 'delete', $x);
+        }
+      }
+  expected: {malformed-authorization-call: 0}
+  rationale: authorizeForUser is a legitimate distinct API.
+  scope: D::d
+- case_id: malformed-comment-near
+  family: authorization-ownership
+  rules: [malformed-authorization-call]
+  label: NEAR_MISS
+  files:
+    app/Http/Controllers/D.php: |
+      <?php
+      // was: $this->authorize->delete($x); fixed below
+      class D {
+        public function d($x) {
+          $this->authorize('delete', $x);
+        }
+      }
+  expected: {malformed-authorization-call: 1}
+  rationale: Commented-out typo still matches the textual pattern; documents comment-blindness boundary.
+  scope: D::d
+- case_id: gen-axios-admin-tp
+  family: error-boundaries
+  rules: [missing-error-boundary-general]
+  label: TP
+  files:
+    resources/js/pages/Admin/Panel.tsx: |
+      import axios from 'axios';
+      export default function Panel() {
+        const g01 = 1;
+        const g02 = 2;
+        const g03 = 3;
+        const g04 = 4;
+        const g05 = 5;
+        const g06 = 6;
+        const g07 = 7;
+        const g08 = 8;
+        const g09 = 9;
+        const g10 = 10;
+        const g11 = 11;
+        const g12 = 12;
+        const g13 = 13;
+        const g14 = 14;
+        const g15 = 15;
+        const g16 = 16;
+        const g17 = 17;
+        const g18 = 18;
+        const g19 = 19;
+        const g20 = 20;
+        const g21 = 21;
+        const g22 = 22;
+        const g23 = 23;
+        const g24 = 24;
+        const g25 = 25;
+        const g26 = 26;
+        const g27 = 27;
+        const g28 = 28;
+        const g29 = 29;
+        const g30 = 30;
+        const g31 = 31;
+        const g32 = 32;
+        const g33 = 33;
+        const g34 = 34;
+        const g35 = 35;
+        const g36 = 36;
+        const g37 = 37;
+        const g38 = 38;
+        const g39 = 39;
+        const g40 = 40;
+        const g41 = 41;
+        const g42 = 42;
+        const g43 = 43;
+        const g44 = 44;
+        const g45 = 45;
+        const load = () => { axios.get('/api/panel').then(r => show(r.data)); };
+        return (<main><Panel /></main>);
+      }
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  overlay:
+    files_list: [resources/js/pages/Admin/Panel.tsx]
+  expected: {missing-error-boundary-general: 1}
+  rationale: Admin-path axios tree variant.
+  scope: resources/js/pages/Admin/Panel.tsx
+- case_id: gen-test-path-tn
+  family: error-boundaries
+  rules: [missing-error-boundary-general]
+  label: TN
+  files:
+    resources/js/pages/Admin/Panel.test.tsx: |
+      import axios from 'axios';
+      export default function Panel() {
+        const load = () => { axios.get('/api/panel').then(r => show(r.data)); };
+        return (<main><Panel /></main>);
+      }
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  overlay:
+    files_list: [resources/js/pages/Admin/Panel.test.tsx]
+  expected: {missing-error-boundary-general: 0}
+  rationale: Test paths are excluded.
+  scope: resources/js/pages/Admin/Panel.test.tsx
+- case_id: gen-exact-fifty-near
+  family: error-boundaries
+  rules: [missing-error-boundary-general]
+  label: NEAR_MISS
+  files:
+    client/pages/Fifty.tsx: |
+      import axios from 'axios';
+      export default function Fifty() {
+        const h01 = 1;
+        const h02 = 2;
+        const h03 = 3;
+        const h04 = 4;
+        const h05 = 5;
+        const h06 = 6;
+        const h07 = 7;
+        const h08 = 8;
+        const h09 = 9;
+        const h10 = 10;
+        const h11 = 11;
+        const h12 = 12;
+        const h13 = 13;
+        const h14 = 14;
+        const h15 = 15;
+        const h16 = 16;
+        const h17 = 17;
+        const h18 = 18;
+        const h19 = 19;
+        const h20 = 20;
+        const h21 = 21;
+        const h22 = 22;
+        const h23 = 23;
+        const h24 = 24;
+        const h25 = 25;
+        const h26 = 26;
+        const h27 = 27;
+        const h28 = 28;
+        const h29 = 29;
+        const h30 = 30;
+        const h31 = 31;
+        const h32 = 32;
+        const h33 = 33;
+        const h34 = 34;
+        const h35 = 35;
+        const h36 = 36;
+        const h37 = 37;
+        const h38 = 38;
+        const h39 = 39;
+        const h40 = 40;
+        const h41 = 41;
+        const h42 = 42;
+        const h43 = 43;
+        const h44 = 44;
+        const h45 = 45;
+        const load = () => { axios.get('/api/fifty').then(r => show(r.data)); };
+        return (<main><Panel /></main>);
+      }
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  overlay:
+    files_list: [client/pages/Fifty.tsx]
+  expected: {missing-error-boundary-general: 1}
+  rationale: Exactly-50-line tree fires (threshold is <50 to skip); documents the cliff edge.
+  scope: client/pages/Fifty.tsx
+- case_id: table-caption-tp
+  rules: [table-missing-headers]
+  label: TP
+  files:
+    src/T6.tsx: |
+      export const T6 = () => (
+        <table>
+          <caption>Users</caption>
+          <tbody>
+            <tr><td>Name</td><td>Age</td></tr>
+            <tr><td>Ana</td><td>3</td></tr>
+          </tbody>
+        </table>
+      );
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {table-missing-headers: 1}
+  rationale: Caption does not replace header cells.
+  scope: T6 table
+- case_id: table-th-only-row-tn
+  rules: [table-missing-headers]
+  label: TN
+  files:
+    src/T7.tsx: |
+      export const T7 = () => (
+        <table>
+          <tbody>
+            <tr><th>Name</th><th>Age</th></tr>
+            <tr><td>Ana</td><td>3</td></tr>
+          </tbody>
+        </table>
+      );
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {table-missing-headers: 0}
+  rationale: th row inside tbody still counts as headers.
+  scope: T7 table
+- case_id: unhandled-submit-tp
+  family: async-react-handlers
+  rules: [unhandled-promise-in-handler]
+  label: TP
+  files:
+    resources/js/pages/UploadForm.tsx: |
+      function UploadForm() {
+        const handleUpload = async () => {
+          await api.post('/upload', payload);
+        };
+        return <button onClick={handleUpload}>Upload</button>;
+      }
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {unhandled-promise-in-handler: 1}
+  rationale: Upload-handler variant.
+  scope: UploadForm handleUpload
+- case_id: unhandled-trycatch-tn
+  family: async-react-handlers
+  rules: [unhandled-promise-in-handler]
+  label: TN
+  files:
+    resources/js/pages/UploadForm.tsx: |
+      function UploadForm() {
+        const handleUpload = async () => {
+          try {
+            await api.post('/upload', payload);
+          } catch (e) {
+            toast('failed');
+          }
+        };
+        return <button onClick={handleUpload}>Upload</button>;
+      }
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {unhandled-promise-in-handler: 0}
+  rationale: Try/catch handles the rejection.
+  scope: UploadForm handleUpload
+- case_id: unhandled-catch-chain-tn
+  family: async-react-handlers
+  rules: [unhandled-promise-in-handler]
+  label: TN
+  files:
+    resources/js/pages/UploadForm.tsx: |
+      function UploadForm() {
+        const handleUpload = () => {
+          api.post('/upload', payload).catch(() => toast('failed'));
+        };
+        return <button onClick={handleUpload}>Upload</button>;
+      }
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {unhandled-promise-in-handler: 0}
+  rationale: Catch-chained promise is handled.
+  scope: UploadForm handleUpload
+- case_id: unhandled-iife-tp
+  family: async-react-handlers
+  rules: [unhandled-promise-in-handler]
+  label: TP
+  files:
+    resources/js/pages/UploadForm.tsx: |
+      function UploadForm() {
+        const handleUpload = () => {
+          (async () => { await api.post('/upload', payload); })();
+        };
+        return <button onClick={handleUpload}>Upload</button>;
+      }
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {unhandled-promise-in-handler: 1}
+  rationale: Async IIFE without handling is covered by the handler pattern.
+  scope: UploadForm handleUpload
+- case_id: scroll-wheel-tp
+  rules: [unthrottled-scroll-resize-handler]
+  label: TP
+  files:
+    src/W2.tsx: |
+      import { useEffect } from 'react';
+      export const W2 = () => {
+        useEffect(() => { window.addEventListener('wheel', () => zoom(), { passive: true }); }, []);
+        return <div />;
+      };
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {unthrottled-scroll-resize-handler: 1}
+  rationale: Wheel events fire at scroll-like rates; passive does not throttle.
+  scope: W2 wheel listener
+- case_id: scroll-debounce-tn
+  rules: [unthrottled-scroll-resize-handler]
+  label: TN
+  files:
+    src/W3.tsx: |
+      import { useEffect } from 'react';
+      export const W3 = () => {
+        useEffect(() => { const h = debounce(() => load(), 200); window.addEventListener('scroll', h); }, []);
+        return <div />;
+      };
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {unthrottled-scroll-resize-handler: 0}
+  rationale: Debounced handler variant.
+  scope: W3 scroll listener
+- case_id: scroll-touchmove-tp
+  rules: [unthrottled-scroll-resize-handler]
+  label: TP
+  files:
+    src/W4.tsx: |
+      import { useEffect } from 'react';
+      export const W4 = () => {
+        useEffect(() => { window.addEventListener('touchmove', () => drag()); }, []);
+        return <div />;
+      };
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {unthrottled-scroll-resize-handler: 1}
+  rationale: Touchmove fires at scroll-like rates on mobile.
+  scope: W4 touchmove listener
+- case_id: formdouble-busy-tn
+  family: async-react-handlers
+  rules: [form-double-submit]
+  label: TN
+  files:
+    src/N2.tsx: |
+      export const N2 = () => {
+        const [busy, setBusy] = useState(false);
+        const submit = async (e) => { e.preventDefault(); if (busy) return; setBusy(true); try { await api.post('/n', data); } finally { setBusy(false); } };
+        return <form onSubmit={submit}><button type='submit'>go</button></form>;
+      };
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {form-double-submit: 0}
+  rationale: Busy-flag early return guards re-entry even without disabled.
+  scope: N2 submit
+- case_id: formdouble-await-then-tp
+  family: async-react-handlers
+  rules: [form-double-submit]
+  label: TP
+  files:
+    src/O2.tsx: |
+      export const O2 = () => {
+        const submit = (e) => { e.preventDefault(); api.post('/o', data).then(() => done()); };
+        return <form onSubmit={submit}><button type='submit'>go</button></form>;
+      };
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {form-double-submit: 1}
+  confidence: {form-double-submit: {min: 0.8}}
+  rationale: Promise-chain submit variant.
+  scope: O2 submit
+- case_id: formdouble-half-guard-near
+  family: async-react-handlers
+  rules: [form-double-submit]
+  label: NEAR_MISS
+  files:
+    src/P2.tsx: |
+      export const P2 = () => {
+        const [busy, setBusy] = useState(false);
+        const submit = async (e) => { e.preventDefault(); await api.post('/p', data); };
+        return <form onSubmit={submit}><button type='submit' disabled={busy}>go</button></form>;
+      };
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {form-double-submit: 0}
+  rationale: Disabled attribute alone silences regardless of live guard; documents attribute-level matching.
+  scope: P2 submit
+- case_id: unhandled-fetch-tp
+  family: async-react-handlers
+  rules: [unhandled-promise-in-handler]
+  label: TP
+  files:
+    resources/js/pages/SyncForm.tsx: |
+      function SyncForm() {
+        const handleSync = async () => {
+          await fetch('/sync', { method: 'post' });
+        };
+        return <button onClick={handleSync}>Sync</button>;
+      }
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {unhandled-promise-in-handler: 1}
+  rationale: Fetch-await handler variant.
+  scope: SyncForm handleSync
+- case_id: unhandled-named-near
+  family: async-react-handlers
+  rules: [unhandled-promise-in-handler]
+  label: NEAR_MISS
+  files:
+    resources/js/pages/SyncForm2.tsx: |
+      async function handleDelete() {
+        await api.delete('/item');
+      }
+      export const Del = () => <button onClick={handleDelete}>del</button>;
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {unhandled-promise-in-handler: 0}
+  rationale: Top-level async function referenced by the button is outside the inline-handler pattern; documents shape boundary.
+  scope: handleDelete
+- case_id: unhandled-empty-catch-near
+  family: async-react-handlers
+  rules: [unhandled-promise-in-handler]
+  label: NEAR_MISS
+  files:
+    resources/js/pages/SyncForm3.tsx: |
+      function SyncForm3() {
+        const handleSync = async () => {
+          try {
+            await api.post('/sync');
+          } catch (e) {
+          }
+        };
+        return <button onClick={handleSync}>Sync</button>;
+      }
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {unhandled-promise-in-handler: 0}
+  rationale: Empty catch swallows the rejection — caught (so not unhandled) but mishandled; that is exception-swallowing scope, correctly out of this rule. Documents the concern split.
+  scope: SyncForm3 handleSync
+- case_id: scroll-onscroll-tp
+  rules: [unthrottled-scroll-resize-handler]
+  label: TP
+  files:
+    src/W5.tsx: |
+      import { useEffect } from 'react';
+      export const W5 = () => {
+        useEffect(() => { window.onscroll = () => load(); }, []);
+        return <div />;
+      };
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {unthrottled-scroll-resize-handler: 1}
+  rationale: Property-assigned scroll handler without pacing.
+  scope: W5 scroll handler
+- case_id: scroll-doc-tp
+  rules: [unthrottled-scroll-resize-handler]
+  label: TP
+  files:
+    src/W6.tsx: |
+      import { useEffect } from 'react';
+      export const W6 = () => {
+        useEffect(() => { document.addEventListener('scroll', () => load()); }, []);
+        return <div />;
+      };
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {unthrottled-scroll-resize-handler: 1}
+  rationale: Document-level scroll variant.
+  scope: W6 scroll listener
+- case_id: scroll-named-tp
+  rules: [unthrottled-scroll-resize-handler]
+  label: TP
+  files:
+    src/W7.tsx: |
+      import { useEffect } from 'react';
+      export const W7 = () => {
+        useEffect(() => { window.addEventListener('resize', function onR() { layout(); }); }, []);
+        return <div />;
+      };
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {unthrottled-scroll-resize-handler: 1}
+  rationale: Named-function resize variant.
+  scope: W7 resize listener
+- case_id: urlval-link-tp
+  rules: [url-validation-protocol-bypass]
+  label: TP
+  files:
+    app/Http/Requests/LinkRequest2.php: |
+      <?php
+      class LinkRequest2 extends FormRequest {
+        public function rules() {
+          return ['link' => ['required', 'url']];
+        }
+      }
+  expected: {url-validation-protocol-bypass: 1}
+  rationale: link-field variant.
+  scope: LinkRequest2.link
+- case_id: urlval-href-tp
+  rules: [url-validation-protocol-bypass]
+  label: TP
+  files:
+    app/Http/Requests/LinkRequest3.php: |
+      <?php
+      class LinkRequest3 extends FormRequest {
+        public function rules() {
+          return ['href' => ['nullable', 'url']];
+        }
+      }
+  expected: {url-validation-protocol-bypass: 1}
+  rationale: href-field variant.
+  scope: LinkRequest3.href
+- case_id: urlval-rulein-tn
+  rules: [url-validation-protocol-bypass]
+  label: TN
+  files:
+    app/Http/Requests/LinkRequest4.php: |
+      <?php
+      class LinkRequest4 extends FormRequest {
+        public function rules() {
+          return ['redirect' => ['required', Rule::in(['https://a.example', 'https://b.example'])]];
+        }
+      }
+  expected: {url-validation-protocol-bypass: 0}
+  rationale: Allowlist rule variant.
+  scope: LinkRequest4.redirect
+- case_id: urlval-name-field-near
+  rules: [url-validation-protocol-bypass]
+  label: NEAR_MISS
+  files:
+    app/Http/Requests/LinkRequest5.php: |
+      <?php
+      class LinkRequest5 extends FormRequest {
+        public function rules() {
+          return ['name' => ['required', 'url']];
+        }
+      }
+  expected: {url-validation-protocol-bypass: 0}
+  rationale: Non-sensitive field with url rule stays silent; documents the sensitive-field list boundary.
+  scope: LinkRequest5.name
+- case_id: formdouble-no-onsubmit-near
+  family: async-react-handlers
+  rules: [form-double-submit]
+  label: NEAR_MISS
+  files:
+    src/Q2.tsx: |
+      export const Q2 = () => {
+        return <form action='/go' method='post'><button type='submit'>go</button></form>;
+      };
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {form-double-submit: 1}
+  confidence: {form-double-submit: {max: 0.54}}
+  rationale: Native-action form — double submit possible but the JS fix does not apply; weak, filtered in balanced.
+  scope: Q2 form
+- case_id: formdouble-button-type-tn
+  family: async-react-handlers
+  rules: [form-double-submit]
+  label: TN
+  files:
+    src/R2.tsx: |
+      export const R2 = () => {
+        const save = async () => { await api.post('/r', data); };
+        return <form><button type='button' onClick={save}>go</button></form>;
+      };
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {form-double-submit: 0}
+  rationale: type=button never submits the form.
+  scope: R2 form
+- case_id: formdouble-get-form-tn
+  family: async-react-handlers
+  rules: [form-double-submit]
+  label: TN
+  files:
+    src/S2.tsx: |
+      export const S2 = () => {
+        return <form action='/search' method='get'><input name='q' /><button type='submit'>go</button></form>;
+      };
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {form-double-submit: 0}
+  rationale: GET search form is idempotent by method.
+  scope: S2 form
+- case_id: formdouble-test-path-tn
+  family: async-react-handlers
+  rules: [form-double-submit]
+  label: TN
+  files:
+    src/__tests__/Q.test.tsx: |
+      export const Q = () => {
+        const submit = async (e) => { e.preventDefault(); await api.post('/q', data); };
+        return <form onSubmit={submit}><button type='submit'>go</button></form>;
+      };
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {form-double-submit: 0}
+  rationale: Test paths are excluded.
+  scope: src/__tests__/Q.test.tsx
+- case_id: formdouble-prevent-only-near
+  family: async-react-handlers
+  rules: [form-double-submit]
+  label: NEAR_MISS
+  files:
+    src/U2.tsx: |
+      export const U2 = () => {
+        const submit = (e) => { e.preventDefault(); };
+        return <form onSubmit={submit}><button type='submit'>go</button></form>;
+      };
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {form-double-submit: 1}
+  confidence: {form-double-submit: {max: 0.54}}
+  rationale: Prevent-only handler performs no observable async work — weak heuristic, filtered in balanced.
+  scope: U2 submit
+- case_id: formdouble-onreset-tn
+  family: async-react-handlers
+  rules: [form-double-submit]
+  label: TN
+  files:
+    src/V2.tsx: |
+      export const V2 = () => {
+        const reset = () => { setData({}); };
+        return <form onReset={reset}><input name='q' /><button type='reset'>clear</button></form>;
+      };
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {form-double-submit: 0}
+  rationale: Reset handler is not a submit path.
+  scope: V2 form
+- case_id: formdouble-outside-form-tn
+  family: async-react-handlers
+  rules: [form-double-submit]
+  label: TN
+  files:
+    src/T2.tsx: |
+      export const T2 = () => {
+        const save = async () => { await api.post('/t', data); };
+        return <div><button onClick={save}>go</button></div>;
+      };
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {form-double-submit: 0}
+  rationale: Async button outside any form is not a submit.
+  scope: T2 button
+- case_id: unhandled-inline-async-near
+  family: async-react-handlers
+  rules: [unhandled-promise-in-handler]
+  label: NEAR_MISS
+  files:
+    resources/js/pages/InlineForm.tsx: |
+      export const InlineForm = () => <button onClick={async () => { await api.post('/i'); }}>go</button>;
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {unhandled-promise-in-handler: 0}
+  rationale: Inline async arrow in JSX prop is outside the named-handler pattern; documents shape boundary.
+  scope: InlineForm button
+- case_id: unhandled-sync-inline-tn
+  family: async-react-handlers
+  rules: [unhandled-promise-in-handler]
+  label: TN
+  files:
+    resources/js/pages/InlineForm2.tsx: |
+      export const InlineForm2 = () => <button onClick={() => setX(1)}>go</button>;
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {unhandled-promise-in-handler: 0}
+  rationale: Inline sync handler.
+  scope: InlineForm2 button
+- case_id: scroll-keydown-tn
+  rules: [unthrottled-scroll-resize-handler]
+  label: TN
+  files:
+    src/W8.tsx: |
+      import { useEffect } from 'react';
+      export const W8 = () => {
+        useEffect(() => { window.addEventListener('keydown', (e) => nav(e)); }, []);
+        return <div />;
+      };
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {unthrottled-scroll-resize-handler: 0}
+  rationale: Keydown listener is outside the scroll/resize scope.
+  scope: W8 keydown listener
+- case_id: scroll-raf-tn
+  rules: [unthrottled-scroll-resize-handler]
+  label: TN
+  files:
+    src/W9.tsx: |
+      import { useEffect, useRef } from 'react';
+      export const W9 = () => {
+        const ticking = useRef(false);
+        useEffect(() => {
+          const onScroll = () => { if (ticking.current) return; ticking.current = true; requestAnimationFrame(() => { load(); ticking.current = false; }); };
+          window.addEventListener('scroll', onScroll);
+        }, []);
+        return <div />;
+      };
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {unthrottled-scroll-resize-handler: 0}
+  rationale: rAF-ticking pattern paces scroll work.
+  scope: W9 scroll listener
+- case_id: scroll-test-path-tn
+  rules: [unthrottled-scroll-resize-handler]
+  label: TN
+  files:
+    src/__tests__/W.test.tsx: |
+      import { useEffect } from 'react';
+      export const W = () => {
+        useEffect(() => { window.addEventListener('scroll', () => load()); }, []);
+        return <div />;
+      };
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {unthrottled-scroll-resize-handler: 0}
+  rationale: Test paths are excluded.
+  scope: src/__tests__/W.test.tsx
+- case_id: scroll-no-effect-tn
+  rules: [unthrottled-scroll-resize-handler]
+  label: TN
+  files:
+    src/W10.tsx: |
+      export const W10 = () => {
+        return <div>static</div>;
+      };
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {unthrottled-scroll-resize-handler: 0}
+  rationale: Component without effects has no listeners.
+  scope: W10

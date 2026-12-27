@@ -24,11 +24,12 @@ class CsrfExceptionWildcardRiskRule(Rule):
     type = "regex"
     regex_file_extensions = [".php"]
 
-    _TARGET_CALL = re.compile(r"validateCsrfTokens\s*\(", re.IGNORECASE)
-    _WILDCARD_EXCEPT = re.compile(
-        r"except\s*:\s*\[[^\]]*(['\"]\*['\"]|['\"][^'\"]*/\*['\"])",
+    _TARGET_CALL = re.compile(r"validateCsrfTokens\s*\(|\$except\s*=", re.IGNORECASE)
+    _EXCEPT_BLOCK = re.compile(
+        r"(?:except\s*:\s*\[|\$except\s*=\s*\[)(?P<body>[^\]]*)\]",
         re.IGNORECASE | re.DOTALL,
     )
+    _STRING_LITERAL = re.compile(r"['\"](?P<val>[^'\"]+)['\"]")
     _SAFE_HINTS = ("exact webhook", "exact path", "intentional narrow")
     severity_weight = 0
     confidence = 'high'
@@ -70,31 +71,65 @@ class CsrfExceptionWildcardRiskRule(Rule):
         if any(hint in text.lower() for hint in self._SAFE_HINTS):
             return []
 
-        match = self._WILDCARD_EXCEPT.search(text)
-        if not match:
-            return []
-
-        line = text.count("\n", 0, match.start()) + 1
-        confidence = 0.9
         min_confidence = float(self.get_threshold("min_confidence", 0.0) or 0.0)
+        confidence = 0.9
         if confidence + 1e-9 < min_confidence:
             return []
 
-        return [
-            self.create_finding(
-                title="CSRF exception uses wildcard path",
-                context=f"{file_path}:{line}:csrf-except",
-                file=file_path,
-                line_start=line,
-                description="Detected wildcard CSRF exception pattern that can disable CSRF checks for broad routes.",
-                why_it_matters="Over-broad CSRF exceptions can expose authenticated browser flows to cross-site request forgery.",
-                suggested_fix=(
-                    "Replace wildcard CSRF exceptions with explicit, narrow endpoints only "
-                    "(for example exact webhook callback paths)."
-                ),
-                confidence=confidence,
-                tags=["laravel", "security", "csrf"],
-                evidence_signals=["csrf_except_wildcard=true"],
-            ),
-        ]
+        findings: list[Finding] = []
+        for block_match in self._EXCEPT_BLOCK.finditer(text):
+            body = block_match.group("body") or ""
+            body_offset = block_match.start("body")
+            for lit_match in self._STRING_LITERAL.finditer(body):
+                val = lit_match.group("val") or ""
+                if not self._is_broad_wildcard(val):
+                    continue
+
+                abs_pos = body_offset + lit_match.start()
+                line = text.count("\n", 0, abs_pos) + 1
+                findings.append(
+                    self.create_finding(
+                        title="CSRF exception uses wildcard path",
+                        context=f"{file_path}:{line}:csrf-except",
+                        file=file_path,
+                        line_start=line,
+                        description=(
+                            f"Detected broad wildcard CSRF exception pattern `{val}` that can "
+                            "disable CSRF checks for unintended routes."
+                        ),
+                        why_it_matters=(
+                            "Over-broad CSRF exceptions can expose authenticated browser flows to "
+                            "cross-site request forgery."
+                        ),
+                        suggested_fix=(
+                            "Replace wildcard CSRF exceptions with explicit, narrow endpoints only "
+                            "(for example exact webhook callback paths or deeply-scoped parameterized routes)."
+                        ),
+                        confidence=confidence,
+                        tags=["laravel", "security", "csrf"],
+                        evidence_signals=[f"csrf_except_wildcard={val}"],
+                    )
+                )
+
+        return findings
+
+    def _is_broad_wildcard(self, pattern: str) -> bool:
+        if "*" not in pattern:
+            return False
+        clean = pattern.strip("/ ")
+        if clean in {"*", "/*"}:
+            return True
+        segments = [s for s in clean.split("/") if s]
+        if not segments:
+            return True
+        if len(segments) <= 2:
+            # e.g., ['*'] or ['webhooks', '*'] or ['api', '*'] or ['admin', '*']
+            return True
+        # For paths with 3 or more segments, only webhook or callback endpoints are allowed to have wildcard parameter tails
+        if segments[0] not in {"webhook", "webhooks", "callback", "callbacks"}:
+            return True
+        # If the wildcard is NOT at the leaf (e.g. `webhooks/*/status`), that is broad
+        if segments[-1] != "*":
+            return True
+        return False
 

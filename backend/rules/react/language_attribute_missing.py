@@ -26,13 +26,13 @@ class LanguageAttributeMissingRule(Rule):
 
     # HTML lang attribute
     _HTML_LANG_PATTERN = re.compile(
-        r"<html[^>]*\blang=[\"'](?P<lang>[^\"']+)[\"'][^>]*>",
+        r"<html\b[^>]*\blang=[\"'](?P<lang>[^\"']+)[\"'][^>]*>",
         re.IGNORECASE | re.DOTALL,
     )
 
     # HTML without lang
     _HTML_NO_LANG_PATTERN = re.compile(
-        r"<html(?![^>]*\blang=)[^>]*>",
+        r"<html\b(?![^>]*\blang=)[^>]*>",
         re.IGNORECASE,
     )
 
@@ -45,7 +45,7 @@ class LanguageAttributeMissingRule(Rule):
 
     # Next.js _document or layout with lang
     _NEXT_LANG_PATTERN = re.compile(
-        r"<html[^>]*lang=\{[^}]+\}",
+        r"<html\b[^>]*lang=\{[^}]+\}",
         re.IGNORECASE,
     )
 
@@ -59,7 +59,9 @@ class LanguageAttributeMissingRule(Rule):
         re.compile(r"/use[A-Z]", re.IGNORECASE),  # useXxx files
         re.compile(r"/utils?\.tsx?$", re.IGNORECASE),  # Standalone utils.ts files
         re.compile(r"\.utils?\.tsx?$", re.IGNORECASE),  # Utility files (e.g., Show.utils.ts)
-        re.compile(r"/helpers?\.tsx?$", re.IGNORECASE),
+        re.compile(r"/util(?:s|ities)?/", re.IGNORECASE),
+        re.compile(r"/helpers?/", re.IGNORECASE),
+        re.compile(r"/services?/", re.IGNORECASE),
         re.compile(r"/constants?\.tsx?$", re.IGNORECASE),
         re.compile(r"/config\.tsx?$", re.IGNORECASE),
         re.compile(r"/api\.tsx?$", re.IGNORECASE),
@@ -93,6 +95,13 @@ class LanguageAttributeMissingRule(Rule):
         "/stories/",
         "/storybook/",
         "/node_modules/",
+        "/playwright-report/",
+        "/.playwright/",
+        "/coverage/",
+        "/.nyc_output/",
+        "/dist/",
+        "/build/",
+        "/.vite/",
     )
     severity_weight = 0
     confidence = 'high'
@@ -128,16 +137,19 @@ class LanguageAttributeMissingRule(Rule):
 
         norm_path = (file_path or "").replace("\\", "/").lower()
 
+        # Skip pure TypeScript files without JSX support
+        if norm_path.endswith(".ts") and not norm_path.endswith(".tsx"):
+            return []
+
         # Skip non-HTML files (types, hooks, utils, components, etc.)
         if any(p.search(norm_path) for p in self._NON_HTML_FILES):
             return []
 
         findings: list[Finding] = []
 
-        # The semantic boundary is the document element itself. Its filename or
-        # directory is irrelevant in custom routers and framework layouts.
-        has_html = "<html" in content.lower()
-        if not has_html:
+        # The semantic boundary is the document element itself. Must be an actual <html tag,
+        # not a TypeScript generic type like <HTMLDivElement> or <HTMLElement>.
+        if not re.search(r"<html\b", content, re.IGNORECASE):
             return findings
 
         # Check for lang attribute

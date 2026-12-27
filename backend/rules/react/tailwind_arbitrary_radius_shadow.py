@@ -1,4 +1,4 @@
-﻿"""Compatibility module for TailwindArbitraryRadiusShadowRule."""
+"""Compatibility module for TailwindArbitraryRadiusShadowRule."""
 
 from .css_tailwind_best_practice_rules import TailwindArbitraryRadiusShadowRule
 

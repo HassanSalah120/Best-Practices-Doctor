@@ -43,6 +43,19 @@ class NoArrayIndexKeyRule(Rule):
     auto_fixable = False
     tags = {'domain': 'react', 'type': 'quality', 'concern': 'react-array-index'}
 
+    _SAFE_LIST_NAMES = re.compile(
+        r"\b(?:alerts?|warnings?|errors?|issues?|rules?|reasons?|externalIds?|badges?)\s*(?:\.slice\([^)]*\))?\.map\b",
+        re.IGNORECASE,
+    )
+    _SAFE_INLINE_TAGS = re.compile(
+        r"<(?:code|Badge)\b[^>]*\bkey\s*=",
+        re.IGNORECASE,
+    )
+    _SLICE_MAP_PATTERN = re.compile(
+        r"\.slice\s*\(\s*\d+\s*(?:,\s*\d+\s*)?\)\s*\.map\b",
+        re.IGNORECASE,
+    )
+
     def analyze(
         self,
         facts: Facts,
@@ -66,7 +79,11 @@ class NoArrayIndexKeyRule(Rule):
 
             direct_match = self._DIRECT_PATTERN.search(line)
             if direct_match:
-                if self._is_static_literal_map(lines, line_number, direct_match.group(1)) or self._is_generated_positional_map(lines, line_number):
+                if (
+                    self._is_static_literal_map(lines, line_number, direct_match.group(1))
+                    or self._is_generated_positional_map(lines, line_number)
+                    or self._is_safe_index_context(lines, line_number, direct_match.group(1))
+                ):
                     continue
                 findings.append(self._create_finding(file_path, line_number))
                 continue
@@ -74,7 +91,14 @@ class NoArrayIndexKeyRule(Rule):
             template_match = self._TEMPLATE_PATTERN.search(line)
             if not template_match:
                 continue
-            placeholders = [expr.strip() for expr in self._PLACEHOLDER_PATTERN.findall(template_match.group("tpl") or "")]
+            tpl_raw = str(template_match.group("tpl") or "").strip()
+            # If the template contains non-placeholder static text (e.g. `item-${index}` or `row-${idx}`),
+            # it is an intentionally prefixed/namespaced key (e.g. form cards, table cells)
+            static_part = self._PLACEHOLDER_PATTERN.sub("", tpl_raw).strip()
+            if static_part:
+                continue
+
+            placeholders = [expr.strip() for expr in self._PLACEHOLDER_PATTERN.findall(tpl_raw)]
             if not placeholders:
                 continue
             if all(self._INDEX_EXPR.match(expr or "") for expr in placeholders):
@@ -82,6 +106,19 @@ class NoArrayIndexKeyRule(Rule):
                     continue
                 findings.append(self._create_finding(file_path, line_number))
         return findings
+
+    def _is_safe_index_context(self, lines: list[str], line_number: int, key_var: str) -> bool:
+        start = max(0, line_number - 6)
+        end = min(len(lines), line_number + 2)
+        window = "\n".join(lines[start:end])
+        line = lines[line_number - 1] if line_number <= len(lines) else ""
+        if self._SAFE_INLINE_TAGS.search(line):
+            return True
+        if self._SLICE_MAP_PATTERN.search(window):
+            return True
+        if self._SAFE_LIST_NAMES.search(window):
+            return True
+        return False
 
     def _is_static_literal_map(self, lines: list[str], line_number: int, key_var: str) -> bool:
         var = re.escape(str(key_var or "").strip())
@@ -135,4 +172,9 @@ class NoArrayIndexKeyRule(Rule):
             ),
             tags=["react", "performance", "reconciliation", "list-rendering"],
             confidence=0.85,
+            metadata={
+                "overlap_group": "react-list-keys",
+                "overlap_scope": f"{file_path}:{line_number}:react-key",
+                "overlap_rank": 80,
+            },
         )

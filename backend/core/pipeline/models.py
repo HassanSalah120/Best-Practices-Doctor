@@ -22,6 +22,7 @@ class ScanPipelineRequest:
     pr_gate_preset: str | None
     selected_rules: list[str] | None
     project_context_overrides: dict[str, object] | None
+    profile: str | None = None
     runtime_contract_mode: str = "static"
     runtime_route_scope: str = "all"
     runtime_base_url: str | None = None

@@ -48,7 +48,7 @@ class MassAssignmentRiskRule(Rule):
     ) -> list[Finding]:
         findings: list[Finding] = []
 
-        risky_methods = ("create(", "update(", "fill(", "insert(")
+        import re
 
         for m in facts.methods:
             hits: list[str] = []
@@ -56,10 +56,21 @@ class MassAssignmentRiskRule(Rule):
                 lc = c.lower()
                 if "->all(" not in lc:
                     continue
-                if "$request" not in lc and "request(" not in lc:
+                if not re.search(r"\$request\b|request\s*\(", lc):
                     continue
-                if not any(rm in lc for rm in risky_methods):
+
+                # Service delegation on $this->service->create(...) is layered architecture, not model mass-assignment
+                if re.search(r"\$this->[a-zA-Z_]\w*->\s*(?:create|update|fill|insert)\s*\(", c):
                     continue
+
+                # Must actually pass $request->all() to Eloquent create/update/fill/insert
+                if not re.search(
+                    r"(?:[A-Z][A-Za-z0-9_]*::|\$(?!this\b)[a-zA-Z_]\w*->)\s*(?:create|update|fill|insert)\s*\([^)]*(?:\$request|request\s*\()\s*->\s*(?:(?:json\s*\(\s*\)\s*->\s*)?all|input|post)\s*\(",
+                    c,
+                    re.IGNORECASE,
+                ):
+                    continue
+
                 hits.append(c.strip())
 
             if not hits:

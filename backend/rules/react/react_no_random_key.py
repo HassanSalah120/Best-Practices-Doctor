@@ -122,7 +122,12 @@ class ReactNoRandomKeyRule(Rule):
                         confidence=0.96,
                         tags=["react", "rendering", "keys", "stability"],
                         evidence_signals=[f"pattern={pattern_name}"],
-                        metadata={"decision_profile": {"pattern": pattern_name}},
+                        metadata={
+                            "decision_profile": {"pattern": pattern_name},
+                            "overlap_group": "react-list-keys",
+                            "overlap_scope": f"{file_path}:{line_number}:react-key",
+                            "overlap_rank": 80,
+                        },
                     ),
                 )
                 if len(findings) >= max_findings_per_file:

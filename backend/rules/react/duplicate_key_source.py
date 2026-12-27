@@ -1,4 +1,4 @@
-﻿"""Compatibility module for DuplicateKeySourceRule."""
+"""Compatibility module for DuplicateKeySourceRule."""
 
 from .react_gap_expansion_rules import DuplicateKeySourceRule
 

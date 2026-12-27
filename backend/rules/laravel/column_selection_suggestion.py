@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from rules.base import Rule
 from schemas.facts import Facts
-from schemas.finding import Category, Finding, Severity
+from schemas.finding import Category, Finding, FindingClassification, Severity
 from schemas.metrics import MethodMetrics
 
 
@@ -18,6 +18,7 @@ class ColumnSelectionSuggestionRule(Rule):
     description = "Enforces explicit column selection only when enabled as a project data-access convention"
     category = Category.PERFORMANCE
     default_severity = Severity.LOW
+    default_classification = FindingClassification.ADVISORY
     applicable_project_types = [
         "laravel_blade",
         "laravel_inertia_react",

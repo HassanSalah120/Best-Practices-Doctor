@@ -112,6 +112,11 @@ class NoDangerouslySetInnerHtmlRule(Rule):
                     ),
                     tags=["react", "security", "xss"],
                     confidence=0.9,
+                    metadata={
+                        "overlap_group": "react-dangerous-html",
+                        "overlap_scope": f"{file_path}:{line_no}:dangerouslySetInnerHTML",
+                        "overlap_rank": 70,
+                    },
                 ),
             )
 

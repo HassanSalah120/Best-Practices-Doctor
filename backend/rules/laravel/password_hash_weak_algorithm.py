@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import re
 
+from core.source_masking import mask_comments
 from rules.base import Rule
 from schemas.facts import Facts
 from schemas.finding import Category, Finding, Severity
@@ -56,7 +57,8 @@ class PasswordHashWeakAlgorithmRule(Rule):
         metrics: dict[str, MethodMetrics] | None = None,
     ) -> list[Finding]:
         findings: list[Finding] = []
-        for i, line in enumerate((content or "").splitlines(), start=1):
+        # Mask comments so commented-out code cannot trigger (comment blindness).
+        for i, line in enumerate(mask_comments(content or "").splitlines(), start=1):
             match = self._WEAK_HASH.search(line)
             if not match:
                 continue

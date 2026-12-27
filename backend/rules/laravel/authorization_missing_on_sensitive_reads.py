@@ -25,6 +25,11 @@ from schemas.finding import Category, Finding, Severity
 from schemas.metrics import MethodMetrics
 
 
+from schemas.facts import Facts, MethodInfo
+from schemas.finding import Category, Finding, Severity
+from schemas.metrics import MethodMetrics
+
+
 class AuthorizationMissingOnSensitiveReadsRule(Rule):
     id = "authorization-missing-on-sensitive-reads"
     name = "Authorization Missing On Sensitive Reads"
@@ -105,6 +110,55 @@ class AuthorizationMissingOnSensitiveReadsRule(Rule):
         "user",
         "profile",
     )
+    _GLOBAL_MODEL_ALLOWLIST = {
+        "setting",
+        "settings",
+        "country",
+        "countries",
+        "currency",
+        "currencies",
+        "language",
+        "languages",
+        "timezone",
+        "timezones",
+        "locale",
+        "locales",
+        "countrycallingcode",
+        "countrycallingcodes",
+        "callingcode",
+        "callingcodes",
+        "featureflag",
+        "featureflags",
+        "legalpage",
+        "legalpages",
+        "faq",
+        "faqs",
+        # Medical reference standards & clinical taxonomies (global datasets, no tenant/clinic column)
+        "allergysubstance",
+        "allergysubstances",
+        "icd10code",
+        "icd10codes",
+        "icd10",
+        "icd10chapter",
+        "icd10category",
+        "snomed",
+        "snomedcode",
+        "snomedconcept",
+        "loinc",
+        "loinccode",
+        "cpt",
+        "cptcode",
+        "rxnorm",
+        "rxnormcode",
+        "ndc",
+        # Global SaaS metadata & subscription catalog
+        "plan",
+        "plans",
+        "subscriptionplan",
+        "subscriptionplans",
+        "pricingtier",
+        "pricingtiers",
+    }
     _AUTH_PATTERNS = [
         re.compile(r"\bauthorize\s*\(", re.IGNORECASE),
         re.compile(r"\bauthorizeResource\s*\(", re.IGNORECASE),
@@ -112,12 +166,13 @@ class AuthorizationMissingOnSensitiveReadsRule(Rule):
         re.compile(r"->\s*(can|cannot)\s*\(", re.IGNORECASE),
         re.compile(r"\babort\s*\(\s*(401|403)\b", re.IGNORECASE),
         re.compile(r"\babort_(if|unless)\s*\(", re.IGNORECASE),
-        re.compile(r"->\s*whereBelongsTo\s*\(", re.IGNORECASE),
-        re.compile(r"->\s*(?:ownedBy|forUser|visibleTo|accessibleBy|authorizedFor)\s*\(", re.IGNORECASE),
+        re.compile(r"(?:->|::)\s*whereBelongsTo\s*\(", re.IGNORECASE),
+        re.compile(r"->\s*(?:ownedBy|forUser|visibleTo|accessibleBy|authorizedFor|forClinic|forTenant)\s*\(", re.IGNORECASE),
         re.compile(
-            r"->\s*where\s*\(\s*['\"](?:user|owner|account|tenant|clinic)_id['\"]\s*,[^;\n]*(?:auth\s*\(|user\s*\(|Auth::id)",
+            r"(?:->|::)\s*where\s*\(\s*['\"](?:user|owner|account|tenant|clinic)_id['\"]\s*,[^;\n]*(?:auth\s*\(|user\s*\(|Auth::id|\$(?:user|currentUser|authUser|userId|tenant|clinic|tenantId|account)\b|\$request->user)",
             re.IGNORECASE,
         ),
+        re.compile(r"(?:\$request->user\(\)|auth\(\)->user\(\)|Auth::user\(\))\s*->", re.IGNORECASE),
     ]
     severity_weight = 0
     confidence = 'high'
@@ -183,13 +238,20 @@ class AuthorizationMissingOnSensitiveReadsRule(Rule):
             read_qs = [q for q in qs if self._is_read_query(q.method_chain or "")]
             if not read_qs:
                 continue
-            if len(read_qs) < min_read_queries:
+
+            sensitive_read_qs = [
+                q for q in read_qs
+                if str(getattr(q, "model", "") or "").lower() not in self._GLOBAL_MODEL_ALLOWLIST
+            ]
+            if not sensitive_read_qs:
+                continue
+            if len(sensitive_read_qs) < min_read_queries:
                 continue
 
             route_ctx = routes_by_target.get((method_path, method.name.lower()), [])
             if not route_ctx or not self._routes_are_read_only(route_ctx):
                 continue
-            explicit_sensitive = self._has_explicit_sensitive_context(method, route_ctx, read_qs)
+            explicit_sensitive = self._has_explicit_sensitive_context(method, route_ctx, sensitive_read_qs)
             contextual_capability = bool(
                 capabilities
                 & {
@@ -202,7 +264,7 @@ class AuthorizationMissingOnSensitiveReadsRule(Rule):
             )
             if not explicit_sensitive and not contextual_capability:
                 continue
-            sensitivity_score = self._sensitivity_score(method, route_ctx, read_qs)
+            sensitivity_score = self._sensitivity_score(method, route_ctx, sensitive_read_qs)
             if sensitivity_score < min_sensitive_score:
                 continue
 
@@ -213,7 +275,7 @@ class AuthorizationMissingOnSensitiveReadsRule(Rule):
             if self._routes_have_ability_guard(route_ctx):
                 continue
 
-            models = sorted({q.model for q in read_qs if q.model})[:4]
+            models = sorted({q.model for q in sensitive_read_qs if q.model})[:4]
             model_text = ", ".join(models) if models else "sensitive models"
             confidence = 0.67
             if any(self._route_has_auth_middleware(r) for r in route_ctx):
@@ -227,7 +289,7 @@ class AuthorizationMissingOnSensitiveReadsRule(Rule):
 
             evidence = [
                 f"method={method.method_fqn}",
-                f"read_queries={len(read_qs)}",
+                f"read_queries={len(sensitive_read_qs)}",
                 f"sensitivity_score={sensitivity_score}",
                 f"min_sensitive_score={min_sensitive_score}",
                 f"explicit_sensitive_context={'true' if explicit_sensitive else 'false'}",
@@ -273,7 +335,7 @@ class AuthorizationMissingOnSensitiveReadsRule(Rule):
                             "decision_summary": "Sensitive read route matched authorization-risk signals without policy/ability guard.",
                             "decision_reasons": [
                                 f"route_bindings={len(route_ctx)}",
-                                f"read_queries={len(read_qs)}",
+                                f"read_queries={len(sensitive_read_qs)}",
                                 f"sensitivity_score={sensitivity_score}",
                             ],
                         },

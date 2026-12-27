@@ -32,13 +32,24 @@ class UnhandledPromiseInHandlerRule(Rule):
     auto_fixable = False
     tags = {"domain": "react", "type": "quality", "concern": "async-handlers"}
     _HANDLER = re.compile(r"(?:const|function)\s+(handle\w+)\s*=?.*?async\s*(?:\([^)]*\)|[^=]*)\s*=>?\s*\{(?P<body>.*?)\n\s*\}", re.DOTALL)
+    _THEN_HANDLER = re.compile(r"(?:const|function)\s+(handle\w+)\s*=\s*\(\)\s*=>\s*\{(?P<body>.*?)\n\s*\}", re.DOTALL)
     def analyze(self, facts: Facts, metrics: dict[str, MethodMetrics] | None = None) -> list[Finding]: return []
     def analyze_regex(self, file_path: str, content: str, facts: Facts, metrics: dict[str, MethodMetrics] | None = None) -> list[Finding]:
         if 'useMutation' in content or 'mutateAsync' in content: return []
         findings=[]
+        seen: set[str] = set()
         for m in self._HANDLER.finditer(content):
             body=m.group('body')
             if 'await ' not in body or 'try {' in body or '.catch(' in body: continue
             line=content.count('\n',0,m.start())+1
-            findings.append(self.create_finding("Async handler lacks error handling", file_path, line, "This async event handler awaits work without try/catch or .catch().", "Unhandled rejections are easy to miss in production and leave users without a clear error state.", self.fix_suggestion, context=m.group(1), confidence=0.86, tags=["react", "stability", "async"] ))
+            seen.add(m.group(1))
+            findings.append(self.        create_finding("Async handler lacks error handling", file_path, line, "This async event handler awaits work without try/catch or .catch().", "Unhandled rejections are easy to miss in production and leave users without a clear error state.", self.fix_suggestion, context=m.group(1), confidence=0.86, tags=["react", "stability", "async"], metadata={"overlap_group": "async-react-handler", "overlap_scope": f"{file_path}:{line}:async-handler", "overlap_rank": 80} ))
+        for m in self._THEN_HANDLER.finditer(content):
+            name = m.group(1)
+            if name in seen: continue
+            body=m.group('body')
+            if '.then(' not in body or '.catch(' in body or 'try {' in body: continue
+            line=content.count('\n',0,m.start())+1
+            seen.add(name)
+            findings.append(self.        create_finding("Async handler lacks error handling", file_path, line, "This event handler chains promises without try/catch or .catch().", "Unhandled rejections are easy to miss in production and leave users without a clear error state.", self.fix_suggestion, context=name, confidence=0.82, tags=["react", "stability", "async"], evidence_signals=["promise_chain=true", "catch_missing=true"], metadata={"overlap_group": "async-react-handler", "overlap_scope": f"{file_path}:{line}:async-handler", "overlap_rank": 80} ))
         return findings

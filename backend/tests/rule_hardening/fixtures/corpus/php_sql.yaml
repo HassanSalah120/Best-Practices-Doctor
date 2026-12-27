@@ -1,0 +1,150 @@
+# Corpus: sql-raw-safety (family B) shared fixtures.
+- case_id: sql-interpolated-select
+  family: sql-raw-safety
+  rules: [sql-injection-risk]
+  label: TP
+  files:
+    app/Http/Controllers/UserController.php: |
+      <?php
+      class UserController {
+        public function show($id) {
+          $rows = DB::select("SELECT * FROM users WHERE id = $id");
+          return $rows;
+        }
+      }
+  overlay:
+    methods:
+      - {name: show, class: UserController, file: app/Http/Controllers/UserController.php, calls: ['DB::select("SELECT * FROM users WHERE id = $id")']}
+  expected: {sql-injection-risk: 1}
+  rationale: Interpolated variable in raw SQL.
+  scope: UserController::show
+- case_id: sql-parameterized-select
+  family: sql-raw-safety
+  rules: [sql-injection-risk]
+  label: TN
+  files:
+    app/Http/Controllers/UserController.php: |
+      <?php
+      class UserController {
+        public function show($id) {
+          $rows = DB::select('SELECT * FROM users WHERE id = ?', [$id]);
+          return $rows;
+        }
+      }
+  overlay:
+    methods:
+      - {name: show, class: UserController, file: app/Http/Controllers/UserController.php, calls: ["DB::select('SELECT * FROM users WHERE id = ?', [$id])"]}
+  expected: {sql-injection-risk: 0}
+  rationale: Bound parameter is the safe idiom.
+  scope: UserController::show
+- case_id: sql-whereraw-concat
+  family: sql-raw-safety
+  rules: [sql-injection-risk]
+  label: TP
+  files:
+    app/Http/Controllers/UserController.php: |
+      <?php
+      class UserController {
+        public function show($id) {
+          $u = User::whereRaw('id = ' . $id)->get();
+          return $u;
+        }
+      }
+  overlay:
+    methods:
+      - {name: show, class: UserController, file: app/Http/Controllers/UserController.php, calls: ["User::whereRaw('id = ' . $id)->get()"]}
+  expected: {sql-injection-risk: 1}
+  rationale: Concatenated whereRaw.
+  scope: UserController::show
+- case_id: sql-whereraw-bound
+  family: sql-raw-safety
+  rules: [sql-injection-risk]
+  label: TN
+  files:
+    app/Http/Controllers/UserController.php: |
+      <?php
+      class UserController {
+        public function show($id) {
+          $u = User::whereRaw('id = ?', [$id])->get();
+          return $u;
+        }
+      }
+  overlay:
+    methods:
+      - {name: show, class: UserController, file: app/Http/Controllers/UserController.php, calls: ["User::whereRaw('id = ?', [$id])->get()"]}
+  expected: {sql-injection-risk: 0}
+  rationale: Bound whereRaw.
+  scope: UserController::show
+- case_id: sql-raw-advisory
+  family: sql-raw-safety
+  rules: [raw-sql]
+  label: TP
+  files:
+    app/Repo.php: |
+      <?php
+      class Repo {
+        public function all() {
+          return DB::select('SELECT * FROM users');
+        }
+      }
+  overlay:
+    queries:
+      - {file_path: app/Repo.php, line_number: 5, method_chain: select, is_raw: true}
+  expected: {raw-sql: 1}
+  rationale: Raw usage advisory (LOW, explicitly not a vulnerability claim).
+  scope: app/Repo.php raw query
+- case_id: sql-builder-silent
+  family: sql-raw-safety
+  rules: [raw-sql]
+  label: TN
+  files:
+    app/Repo.php: |
+      <?php
+      class Repo {
+        public function all() {
+          return DB::table('users')->where('active', 1)->get();
+        }
+      }
+  overlay:
+    queries:
+      - {file_path: app/Repo.php, line_number: 5, method_chain: table->where->get, is_raw: false}
+  expected: {raw-sql: 0}
+  rationale: Builder chain is not raw SQL.
+  scope: app/Repo.php builder query
+- case_id: sql-eloquent-dynamic-raw
+  family: sql-raw-safety
+  rules: [eloquent-raw-where-string]
+  label: TP
+  files:
+    app/Repo.php: "<?php User::query()->where(DB::raw($request->input('predicate')))->get();\n"
+  expected: {eloquent-raw-where-string: 1}
+  rationale: Dynamic raw expression inside where().
+  scope: app/Repo.php where call
+- case_id: sql-eloquent-static-raw
+  family: sql-raw-safety
+  rules: [eloquent-raw-where-string]
+  label: TN
+  files:
+    app/Repo.php: "<?php User::query()->where(DB::raw('LOWER(email)'))->get();\n"
+  expected: {eloquent-raw-where-string: 0}
+  rationale: Static raw expression is safe.
+  scope: app/Repo.php where call
+- case_id: sql-internal-alias-compat
+  family: sql-raw-safety
+  rules: [sql-injection-risk]
+  label: APPLICABILITY
+  files:
+    app/Http/Controllers/UserController.php: |
+      <?php
+      class UserController {
+        public function show($id) {
+          $rows = DB::select("SELECT * FROM users WHERE id = $id");
+          return $rows;
+        }
+      }
+  overlay:
+    methods:
+      - {name: show, class: UserController, file: app/Http/Controllers/UserController.php, calls: ['DB::select("SELECT * FROM users WHERE id = $id")']}
+  expected: {sql-injection-risk: 1}
+  rationale: Internal laravel-sql-injection-risk must resolve to this canonical and never run separately (alias contract).
+  scope: UserController::show

@@ -33,7 +33,11 @@ class StringConcatInLoopRule(Rule):
     auto_fixable = False
     tags = {"domain": "php", "type": "performance", "concern": "loops"}
 
-    _LOOP = re.compile(r"\b(?:foreach|for|while)\s*\([^)]*\)\s*\{(?P<body>.*?)\}", re.IGNORECASE | re.DOTALL)
+    _LOOP = re.compile(
+        r"\b(?:foreach|for|while)\s*\((?:[^()]|\([^()]*\))*\)\s*\{(?P<body>.*?)\}"
+        r"|\bdo\s*\{(?P<body2>.*?)\}\s*while\s*\((?:[^()]|\([^()]*\))*\)",
+        re.IGNORECASE | re.DOTALL,
+    )
     _CONCAT = re.compile(r"\$[A-Za-z_]\w*\s*\.=")
 
     def analyze(self, facts: Facts, metrics: dict[str, MethodMetrics] | None = None) -> list[Finding]:
@@ -42,7 +46,7 @@ class StringConcatInLoopRule(Rule):
     def analyze_regex(self, file_path: str, content: str, facts: Facts, metrics: dict[str, MethodMetrics] | None = None) -> list[Finding]:
         findings: list[Finding] = []
         for match in self._LOOP.finditer(content):
-            body = match.group("body")
+            body = match.group("body") or match.group("body2") or ""
             concat = self._CONCAT.search(body)
             if not concat:
                 continue

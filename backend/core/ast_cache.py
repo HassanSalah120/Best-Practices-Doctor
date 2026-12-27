@@ -8,6 +8,7 @@ Uses Tree-sitter for parsing and stores results in a persistent cache.
 from __future__ import annotations
 
 import contextlib
+import logging
 import os
 import pickle
 import threading
@@ -17,6 +18,8 @@ from pathlib import Path
 from typing import Any
 
 from core.hashing import fast_hash_hex
+
+logger = logging.getLogger(__name__)
 
 try:
     from diskcache import Cache as DiskCache  # type: ignore
@@ -149,7 +152,11 @@ class ASTCacheManager:
                 self.cache = self._disk_cache
                 self._strip_legacy_source_payloads()
                 return
-            except Exception:
+            except (OSError, KeyError, ValueError) as exc:
+                logger.debug("Could not initialize DiskCache at %s: %s", cache_dir, exc)
+                self._disk_cache = None
+            except Exception as exc:
+                logger.warning("Unexpected failure initializing DiskCache: %s", exc)
                 self._disk_cache = None
 
         cache_path = self._get_cache_path()
@@ -159,7 +166,11 @@ class ASTCacheManager:
                 with open(cache_path, "rb") as f:
                     self.cache = pickle.load(f)
                 self._strip_legacy_source_payloads()
-            except Exception:
+            except (pickle.PickleError, EOFError, OSError) as exc:
+                logger.debug("Corrupted or unreadable AST cache at %s: %s", cache_path, exc)
+                self.cache = {}
+            except Exception as exc:
+                logger.warning("Unexpected error loading AST cache at %s: %s", cache_path, exc)
                 self.cache = {}
 
     def _strip_legacy_source_payloads(self) -> None:
@@ -170,8 +181,9 @@ class ASTCacheManager:
                 if isinstance(cached, CachedAST) and cached.tree_bytes:
                     cached.tree_bytes = b""
                     self.cache[key] = cached
-        except Exception:
+        except Exception as exc:
             # A cache implementation failure must never stop analysis.
+            logger.debug("Error stripping legacy source payloads from AST cache: %s", exc)
             return
 
     def _save_cache(self) -> None:
@@ -190,7 +202,12 @@ class ASTCacheManager:
             with open(tmp_path, "wb") as f:
                 pickle.dump(self.cache, f)
             tmp_path.replace(cache_path)
-        except Exception:
+        except (pickle.PickleError, OSError) as exc:
+            logger.debug("Failed writing AST cache to %s: %s", cache_path, exc)
+            with contextlib.suppress(OSError):
+                tmp_path.unlink(missing_ok=True)
+        except Exception as exc:
+            logger.warning("Unexpected error saving AST cache to %s: %s", cache_path, exc)
             with contextlib.suppress(OSError):
                 tmp_path.unlink(missing_ok=True)
 

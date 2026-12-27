@@ -45,6 +45,12 @@ class MissingForeignKeyInMigrationRule(Rule):
     }
     _IGNORE_PREFIXES = ("external_", "provider_", "legacy_", "source_", "remote_")
     _IGNORE_COLUMNS = {"id"}
+    _IGNORE_TABLE_COLUMNS = {
+        ("sessions", "user_id"),
+        ("users", "current_team_id"),
+        ("jobs", "queue"),
+        ("failed_jobs", "connection"),
+    }
     severity_weight = 0
     confidence = 'medium'
     fix_suggestion = 'Move the missing foreign key in migration responsibility into the appropriate service, action, repository, or boundary object. Keep controllers and UI components focused on orchestration only.'
@@ -89,9 +95,13 @@ class MissingForeignKeyInMigrationRule(Rule):
         for change in changes:
             if str(change.operation or "").lower() != "add_column":
                 continue
+            snippet = str(getattr(change, "snippet", "") or "").lower()
+            if "->change(" in snippet or "->change;" in snippet or snippet.endswith("->change()"):
+                continue
             column_name = str(change.column_name or "").lower()
             column_type = str(change.column_type or "").lower()
-            if not self._is_candidate(column_name, column_type):
+            table_name = str(change.table_name or "").lower()
+            if not self._is_candidate(column_name, column_type, table_name):
                 continue
 
             key = (str(change.file_path), str(change.table_name).lower())
@@ -131,8 +141,10 @@ class MissingForeignKeyInMigrationRule(Rule):
 
         return findings
 
-    def _is_candidate(self, column_name: str, column_type: str) -> bool:
+    def _is_candidate(self, column_name: str, column_type: str, table_name: str = "") -> bool:
         if not column_name or column_name in self._IGNORE_COLUMNS:
+            return False
+        if (table_name.lower(), column_name) in self._IGNORE_TABLE_COLUMNS:
             return False
         if any(column_name.startswith(prefix) for prefix in self._IGNORE_PREFIXES):
             return False

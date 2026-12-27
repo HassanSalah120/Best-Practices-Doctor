@@ -1,0 +1,111 @@
+# Corpus: canonical wrapper families D/E/F shared fixtures.
+- case_id: wrap-debug-true
+  family: debug-exposure
+  rules: [debug-exposure-risk]
+  label: TP
+  files:
+    .env: "APP_ENV=production\nAPP_DEBUG=true\n"
+  expected: {debug-exposure-risk: 1}
+  rationale: Production debug flag is a single canonical finding with source provenance.
+  scope: .env APP_DEBUG
+- case_id: wrap-debug-false
+  family: debug-exposure
+  rules: [debug-exposure-risk]
+  label: TN
+  files:
+    .env: "APP_ENV=production\nAPP_DEBUG=false\n"
+  expected: {debug-exposure-risk: 0}
+  rationale: Debug disabled.
+  scope: .env APP_DEBUG
+- case_id: wrap-ratelimit-login-open
+  family: rate-limiting
+  rules: [missing-rate-limiting]
+  label: TP
+  files:
+    routes/api.php: |
+      <?php
+      Route::post('api/login', [AuthController::class, 'login']);
+  overlay:
+    routes:
+      - {method: POST, uri: api/login, middleware: [], file_path: routes/api.php, line_number: 2}
+  expected: {missing-rate-limiting: 1}
+  rationale: Unthrottled auth endpoint collapses to one canonical finding.
+  scope: POST api/login
+- case_id: wrap-ratelimit-login-throttled
+  family: rate-limiting
+  rules: [missing-rate-limiting]
+  label: TN
+  files:
+    routes/api.php: |
+      <?php
+      Route::post('api/login', [AuthController::class, 'login'])->middleware('throttle:6,1');
+  overlay:
+    routes:
+      - {method: POST, uri: api/login, middleware: ['throttle:6,1'], file_path: routes/api.php, line_number: 2}
+  expected: {missing-rate-limiting: 0}
+  rationale: Throttle middleware present.
+  scope: POST api/login
+- case_id: wrap-ratelimit-pwdreset-open
+  family: rate-limiting
+  rules: [missing-rate-limiting]
+  label: TP
+  files:
+    routes/api.php: |
+      <?php
+      Route::post('api/password/reset', [ResetController::class, 'send']);
+  overlay:
+    routes:
+      - {method: POST, uri: api/password/reset, middleware: [], file_path: routes/api.php, line_number: 2}
+  expected: {missing-rate-limiting: 1}
+  rationale: Password-reset flow without throttling.
+  scope: POST api/password/reset
+- case_id: wrap-ratelimit-get-form
+  family: rate-limiting
+  rules: [missing-rate-limiting]
+  label: TN
+  files:
+    routes/api.php: |
+      <?php
+      Route::get('contact', [ContactController::class, 'show']);
+  overlay:
+    routes:
+      - {method: GET, uri: contact, middleware: [], file_path: routes/api.php, line_number: 2}
+  expected: {missing-rate-limiting: 0}
+  rationale: Non-mutating surface outside scope.
+  scope: GET contact
+- case_id: wrap-redirect-tainted
+  family: redirect-safety
+  rules: [unsafe-redirect]
+  label: TP
+  files:
+    app/Http/Controllers/AuthController.php: |
+      <?php
+      return redirect()->to($request->input('next'));
+  expected: {unsafe-redirect: 1}
+  rationale: One tainted sink yields one finding with merged source_rule_ids (Phase 04 sink collapse).
+  scope: AuthController redirect sink
+- case_id: wrap-redirect-named
+  family: redirect-safety
+  rules: [unsafe-redirect]
+  label: TN
+  files:
+    app/Http/Controllers/AuthController.php: |
+      <?php
+      return redirect()->route('home');
+  expected: {unsafe-redirect: 0}
+  rationale: Named route is a safe target.
+  scope: AuthController redirect
+- case_id: wrap-headers-complementary
+  family: rate-limiting
+  rules: [missing-api-rate-limit-headers]
+  label: APPLICABILITY
+  files:
+    routes/api.php: |
+      <?php
+      Route::post('api/login', [AuthController::class, 'login']);
+  overlay:
+    routes:
+      - {method: POST, uri: api/login, middleware: [], file_path: routes/api.php, line_number: 2}
+  expected: {missing-api-rate-limit-headers: 0}
+  rationale: Headers rule is contract/observability scope; must never answer protection questions. Applicability boundary pinned.
+  scope: POST api/login

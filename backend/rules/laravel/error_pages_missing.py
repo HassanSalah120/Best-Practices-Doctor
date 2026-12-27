@@ -304,6 +304,13 @@ class ErrorPagesMissingRule(Rule):
         for rel_path in sorted(files):
             if not self._is_js_module(rel_path):
                 continue
+            low = rel_path.lower()
+            name = PurePosixPath(low).name
+            if not (
+                any(marker in low for marker in ("route", "router", "navigation"))
+                or name in ("app.tsx", "app.jsx", "app.js", "app.ts", "index.tsx", "index.jsx", "main.tsx", "main.jsx")
+            ):
+                continue
             text = self._read_project_file(facts, file_map.get(rel_path, rel_path))
             if not text:
                 continue
@@ -340,19 +347,13 @@ class ErrorPagesMissingRule(Rule):
         return low.endswith((".js", ".jsx", ".ts", ".tsx"))
 
     def _read_project_file(self, facts: Facts, rel_path: str) -> str:
-        from pathlib import Path
-
         project_path = getattr(facts, "project_path", None)
         if not project_path:
             return ""
-        try:
-            base = Path(str(project_path)).resolve()
-            path = (base / rel_path).resolve()
-            if not path.is_relative_to(base):
-                return ""
-        except OSError:
+        norm_rel = str(rel_path or "").replace("\\", "/").strip("/")
+        if norm_rel.startswith("../") or "/../" in norm_rel:
             return ""
-        return read_text_cached(path)
+        return read_text_cached(Path(str(project_path)) / norm_rel)
 
     def _is_inertia_project(self, files: set[str], facts: Facts) -> bool:
         context = getattr(facts, "project_context", None)

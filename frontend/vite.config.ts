@@ -13,7 +13,9 @@ export default defineConfig({
   server: {
     port: 1420,
     strictPort: true,
-    host: true,
+    // S5.3: Keep browser-server exposure explicit; bind only to loopback by default.
+    // Set VITE_HOST (e.g. 0.0.0.0) or pass --host explicitly if external network access is needed.
+    host: process.env.VITE_HOST || false,
   },
   build: {
     rollupOptions: {

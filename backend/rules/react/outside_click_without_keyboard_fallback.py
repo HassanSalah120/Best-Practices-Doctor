@@ -1,4 +1,4 @@
-﻿"""Compatibility module for OutsideClickWithoutKeyboardFallbackRule."""
+"""Compatibility module for OutsideClickWithoutKeyboardFallbackRule."""
 
 from .wcag_apg_ast_rules import OutsideClickWithoutKeyboardFallbackRule
 

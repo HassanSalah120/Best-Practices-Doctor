@@ -3,10 +3,20 @@ from __future__ import annotations
 
 import re
 
+from core.test_detection import is_test_like_path
 from rules.base import Rule
 from schemas.facts import Facts
 from schemas.finding import Category, Finding, Severity
 from schemas.metrics import MethodMetrics
+
+# Stampede protection is a request-scope concern: seeders, factories, and
+# console scaffolding warm caches outside request traffic.
+_NON_REQUEST_PREFIXES = ("database/seeders/", "database/factories/")
+
+
+def _is_non_request_path(file_path: str) -> bool:
+    norm = str(file_path or "").replace("\\", "/").lower()
+    return norm.startswith(_NON_REQUEST_PREFIXES)
 
 
 class CacheStampedeRiskRule(Rule):
@@ -30,12 +40,14 @@ class CacheStampedeRiskRule(Rule):
     analysis_cost = "low"
     auto_fixable = False
     tags = {"domain": "laravel", "type": "performance", "concern": "cache"}
-    _REMEMBER = re.compile(r"Cache::remember\s*\(")
+    _REMEMBER = re.compile(r"Cache::remember\s*\(|Cache::rememberForever\s*\(|->remember\s*\(", re.IGNORECASE)
 
     def analyze(self, facts: Facts, metrics: dict[str, MethodMetrics] | None = None) -> list[Finding]:
         return []
 
     def analyze_regex(self, file_path: str, content: str, facts: Facts, metrics: dict[str, MethodMetrics] | None = None) -> list[Finding]:
+        if is_test_like_path(file_path) or _is_non_request_path(file_path):
+            return []
         lines = content.splitlines()
         findings: list[Finding] = []
         for i, line in enumerate(lines, start=1):

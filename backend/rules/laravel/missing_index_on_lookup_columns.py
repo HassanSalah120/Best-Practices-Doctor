@@ -33,6 +33,8 @@ class MissingIndexOnLookupColumnsRule(Rule):
 
     _LOOKUP_NAME_RE = re.compile(r"(?:_id|^email$|^slug$|^uuid$|^ulid$)", re.IGNORECASE)
     _LOOKUP_TYPES = {"foreignid", "foreignuuid", "foreignulid", "foreignidfor", "uuid", "ulid", "string", "unsignedbiginteger", "unsignedinteger"}
+    _AUTH_TABLES = {"users", "admins", "accounts", "staff", "members", "profiles", "authenticatable"}
+    _EXTERNAL_CATALOG_IDS = {"rxnorm_id", "snomed_id", "loinc_id", "icd_id", "cpt_id", "atc_id", "mesh_id", "ndc_id", "resource_id"}
     severity_weight = 0
     confidence = 'medium'
     fix_suggestion = 'Reduce the missing index on lookup columns by moving expensive work out of hot paths or adding the missing cache/query optimization. Keep the behavior identical and cover the faster path with a focused test.'
@@ -82,10 +84,11 @@ class MissingIndexOnLookupColumnsRule(Rule):
                 continue
             column_name = str(change.column_name or "").lower()
             column_type = str(change.column_type or "").lower()
-            if not self._is_lookup_candidate(column_name, column_type):
+            table_name = str(change.table_name or "").lower()
+            if not self._is_lookup_candidate(column_name, column_type, table_name, snippet):
                 continue
 
-            key = (str(change.file_path), str(change.table_name).lower())
+            key = (str(change.file_path), table_name)
             if column_name in indexed_columns.get(key, set()):
                 continue
 
@@ -118,7 +121,18 @@ class MissingIndexOnLookupColumnsRule(Rule):
 
         return findings
 
-    def _is_lookup_candidate(self, column_name: str, column_type: str) -> bool:
+    def _is_lookup_candidate(self, column_name: str, column_type: str, table_name: str, snippet: str) -> bool:
         if not column_name or column_name == "id":
             return False
-        return bool(self._LOOKUP_NAME_RE.search(column_name)) and column_type in self._LOOKUP_TYPES
+        if not self._LOOKUP_NAME_RE.search(column_name):
+            return False
+        if column_name in self._EXTERNAL_CATALOG_IDS:
+            return False
+        if column_name == "email":
+            if table_name not in self._AUTH_TABLES or "nullable(" in snippet:
+                return False
+        if column_type == "string":
+            if column_name.endswith("_id") or "nullable(" in snippet:
+                return False
+            return column_name in {"slug", "uuid", "ulid"}
+        return column_type in self._LOOKUP_TYPES

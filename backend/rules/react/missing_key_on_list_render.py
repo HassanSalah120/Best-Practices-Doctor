@@ -108,6 +108,11 @@ class MissingKeyOnListRenderRule(Rule):
                         f"line={line}",
                         f"jsx_tag={tag}",
                     ],
+                    metadata={
+                        "overlap_group": "react-list-keys",
+                        "overlap_scope": f"{file_path}:{line}:react-key",
+                        "overlap_rank": 75,
+                    },
                 ),
             )
 

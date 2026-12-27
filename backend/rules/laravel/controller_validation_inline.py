@@ -61,6 +61,9 @@ class ControllerInlineValidationRule(Rule):
         "verification",
         "confirm",
         "twofactor",
+        "two_factor",
+        "onboard",
+        "setup",
     )
 
     def analyze(
@@ -110,6 +113,14 @@ class ControllerInlineValidationRule(Rule):
             if self._is_small_auth_validation(file_path, method_name, vals, max_rules, max_fields):
                 continue
             if self._matches_auth_flow_context(file_path, method_name, auth_flow_context):
+                continue
+            if max_fields <= 1:
+                continue
+            all_field_names = {str(k).lower() for v in vals for k in v.rules.keys()}
+            if max_fields <= 2 and max_rules <= 4 and all_field_names.issubset({
+                "q", "query", "search", "filter", "sort", "order", "direction",
+                "limit", "per_page", "page", "status", "id", "action", "type", "scope"
+            }):
                 continue
             if max_rules < min_rules and max_fields < 2:
                 continue
@@ -196,7 +207,7 @@ class ControllerInlineValidationRule(Rule):
         low = f"{file_path} {method_name}".lower().replace("\\", "/")
         if not any(marker in low for marker in self._SMALL_AUTH_MARKERS):
             return False
-        return len(vals) == 1 and max_rules <= 3 and max_fields <= 2
+        return len(vals) <= 2 and max_rules <= 4 and max_fields <= 3
 
     def _confidence_for_validation(
         self,

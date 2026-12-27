@@ -1,4 +1,4 @@
-﻿"""Compatibility module for LazyWithoutSuspenseRule."""
+"""Compatibility module for LazyWithoutSuspenseRule."""
 
 from .react_gap_expansion_rules import LazyWithoutSuspenseRule
 

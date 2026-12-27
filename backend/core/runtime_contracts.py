@@ -48,6 +48,15 @@ FRAMEWORK_CONTROLLER_PREFIXES = (
     "Spatie\\",
     "Barryvdh\\",
 )
+INERTIA_HTTP_OPTIONS: set[str] = {
+    "onsuccess", "onerror", "onfinish", "onbefore", "onstart",
+    "onprogress", "oncancel", "preservescroll", "preservestate",
+    "replace", "only", "except", "headers", "errorbag",
+    "forceformdata", "querystringarrayformat", "async",
+    "showprogress", "defaultvalue", "value", "disabled",
+    "children", "classname", "key", "ref", "open", "onclick",
+    "onchange", "onsubmit", "transform",
+}
 
 
 class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
@@ -565,13 +574,29 @@ class RuntimeContractAnalyzer:
         if not form_payloads or not required_fields:
             return [], []
 
+        route_params = set(self._extract_route_params(route.uri))
+        route_params_normalized = (
+            {p.lower() for p in route_params}
+            | {f"{p.lower()}_id" for p in route_params}
+            | {p.lower().replace("_id", "") for p in route_params}
+        )
+
         findings: list[Finding] = []
         issues: list[RouteContractIssue] = []
-        for file_path, sent_fields in form_payloads:
+        for file_path, raw_sent_fields in form_payloads:
+            sent_fields = {
+                f for f in raw_sent_fields
+                if f.lower() not in INERTIA_HTTP_OPTIONS and f.lower() not in route_params_normalized
+            }
             if not sent_fields:
                 continue
             missing = sorted(field for field in required_fields if not self._field_is_satisfied(field, sent_fields))
-            unexpected = sorted(field for field in sent_fields if accepted_fields and not self._field_is_satisfied(field, accepted_fields))
+            unexpected = sorted(
+                field for field in sent_fields
+                if accepted_fields
+                and field.lower() not in route_params_normalized
+                and not self._field_is_satisfied(field, accepted_fields)
+            )
             if not missing and not unexpected:
                 continue
 
@@ -860,34 +885,171 @@ class RuntimeContractAnalyzer:
             source = self._read_file(root, rel_path)
             if "route(" not in source:
                 continue
-            form_defaults = self._collect_use_form_keys(source)
+            named_forms, default_form = self._collect_use_forms(source)
             for match in re.finditer(r"route\s*\(\s*['\"](?P<name>[^'\"]+)['\"]", source):
                 route_name = match.group("name")
-                window = source[max(0, match.start() - 600) : min(len(source), match.end() + 1000)]
-                payloads = self._extract_js_payload_keys(window)
-                if not payloads and form_defaults:
-                    payloads = [form_defaults]
+                payloads = self._extract_call_payload(source, match.start(), match.end(), named_forms, default_form)
                 for payload in payloads:
-                    by_route.setdefault(route_name, []).append((rel_path, payload))
+                    clean_payload = {k for k in payload if k.lower() not in INERTIA_HTTP_OPTIONS}
+                    if clean_payload:
+                        by_route.setdefault(route_name, []).append((rel_path, clean_payload))
         return by_route
 
-    def _collect_use_form_keys(self, source: str) -> set[str]:
+    def _collect_use_forms(self, source: str) -> tuple[dict[str, set[str]], set[str]]:
+        named: dict[str, set[str]] = {}
+        all_keys: set[str] = set()
+        for match in re.finditer(
+            r"(?:(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*)?useForm\s*(?:<[^>]+>)?\s*\(\s*\{",
+            source or "",
+        ):
+            var_name = match.group(1)
+            open_brace = match.end() - 1
+            balanced = self._balanced_content(source, open_brace, "{", "}")
+            if balanced:
+                top_keys = self._extract_top_level_js_object_keys(balanced[0])
+                clean_keys = {k for k in top_keys if k.lower() not in INERTIA_HTTP_OPTIONS}
+                all_keys.update(clean_keys)
+                if var_name:
+                    named[var_name] = clean_keys
+        return named, all_keys
+
+    def _extract_top_level_js_object_keys(self, source: str) -> set[str]:
         keys: set[str] = set()
-        for match in re.finditer(r"useForm\s*(?:<[^>]+>)?\s*\(\s*\{(?P<body>[\s\S]*?)\}\s*\)", source or "", flags=re.DOTALL):
-            keys.update(self._extract_js_object_keys(match.group("body")))
+        depth = 0
+        angle_depth = 0
+        quote: str | None = None
+        escape = False
+        i = 0
+        n = len(source or "")
+        in_value = False
+
+        while i < n:
+            char = source[i]
+            if quote:
+                if escape:
+                    escape = False
+                elif char == "\\":
+                    escape = True
+                elif char == quote:
+                    quote = None
+                i += 1
+                continue
+
+            if char in {"'", '"', "`"}:
+                quote = char
+                i += 1
+                continue
+
+            if char in {"{", "[", "("}:
+                depth += 1
+                i += 1
+                continue
+
+            if char in {"}", "]", ")"}:
+                depth = max(0, depth - 1)
+                i += 1
+                continue
+
+            if char == "<":
+                angle_depth += 1
+                i += 1
+                continue
+
+            if char == ">" and angle_depth > 0:
+                angle_depth -= 1
+                i += 1
+                continue
+
+            if depth == 0 and angle_depth == 0:
+                if char == ",":
+                    in_value = False
+                    i += 1
+                    continue
+
+                if not in_value:
+                    m = re.match(r"\s*(?:([A-Za-z_$][A-Za-z0-9_$]*)|['\"]([A-Za-z0-9_.\-]+)['\"])\s*(:)?", source[i:])
+                    if m:
+                        key = m.group(1) or m.group(2)
+                        has_colon = m.group(3) is not None
+                        if key and key.lower() not in INERTIA_HTTP_OPTIONS:
+                            keys.add(key)
+                        in_value = has_colon
+                        i += m.end()
+                        continue
+
+            i += 1
+
         return keys
 
-    def _extract_js_payload_keys(self, source: str) -> list[set[str]]:
-        out: list[set[str]] = []
-        for match in re.finditer(
-            r"(?:router|form|Inertia)\s*\.\s*(?:post|put|patch|delete|submit)\s*\([\s\S]*?,\s*\{(?P<body>[\s\S]*?)\}\s*(?:,|\))",
-            source or "",
-            flags=re.DOTALL,
-        ):
-            keys = self._extract_js_object_keys(match.group("body"))
-            if keys:
-                out.append(keys)
-        return out
+    def _extract_call_payload(
+        self,
+        source: str,
+        route_start: int,
+        route_end: int,
+        named_forms: dict[str, set[str]],
+        default_form: set[str],
+    ) -> list[set[str]]:
+        route_paren_open = source.find("(", route_start)
+        if route_paren_open == -1:
+            return []
+        balanced_route = self._balanced_content(source, route_paren_open, "(", ")")
+        if not balanced_route:
+            return []
+        route_close = balanced_route[1]
+
+        prefix = source[max(0, route_start - 250) : route_start]
+        caller_match = list(re.finditer(
+            r"\b([A-Za-z_$][\w$]*)\s*\.\s*(post|put|patch|delete|submit)\s*\(\s*$"
+            r"|\b(post|put|patch|delete)\s*\(\s*$",
+            prefix,
+        ))
+
+        after_route = source[route_close + 1 :]
+        if caller_match:
+            call = caller_match[-1]
+            var_or_method = (call.group(1) or call.group(3) or "").strip()
+            form_keys = named_forms.get(var_or_method) or default_form
+
+            comma_match = re.match(r"\s*,\s*", after_route)
+            if comma_match:
+                arg_start = route_close + 1 + comma_match.end()
+                if arg_start < len(source) and source[arg_start] == "{":
+                    balanced_arg = self._balanced_content(source, arg_start, "{", "}")
+                    if balanced_arg:
+                        arg_body = balanced_arg[0]
+                        arg_keys = self._extract_top_level_js_object_keys(arg_body)
+                        is_options = not arg_keys or arg_keys.issubset(INERTIA_HTTP_OPTIONS)
+                        arg_close = balanced_arg[1]
+                        rest_after_arg = source[arg_close + 1 :]
+                        second_comma = re.match(r"\s*,\s*", rest_after_arg)
+
+                        if var_or_method in {"form", "editForm", "createForm"} or var_or_method in named_forms or (not second_comma and is_options):
+                            if form_keys:
+                                return [form_keys]
+                            body_match = re.search(r"\bbody\s*:\s*\{", arg_body)
+                            if body_match:
+                                inner = self._balanced_content(arg_body, body_match.end() - 1, "{", "}")
+                                if inner:
+                                    return [self._extract_top_level_js_object_keys(inner[0])]
+                            return []
+
+                        data_keys = arg_keys - INERTIA_HTTP_OPTIONS
+                        if data_keys:
+                            return [data_keys]
+                        if form_keys:
+                            return [form_keys]
+                        return []
+            if form_keys:
+                return [form_keys]
+
+        body_match = re.search(r"^\s*,\s*\{[\s\S]*?\bbody\s*:\s*\{", after_route)
+        if body_match:
+            open_body = route_close + 1 + body_match.end() - 1
+            balanced_body = self._balanced_content(source, open_body, "{", "}")
+            if balanced_body:
+                return [self._extract_top_level_js_object_keys(balanced_body[0])]
+
+        return []
 
     def _tests_for_contract(
         self,
@@ -1631,7 +1793,13 @@ class RuntimeContractAnalyzer:
         if normalized in normalized_candidates:
             return True
         base = normalized.split(".", 1)[0]
-        return base in normalized_candidates
+        if base in normalized_candidates:
+            return True
+        for cand in candidates:
+            cand_clean = str(cand).replace(".*", ".").replace("..", ".").strip(".")
+            if cand_clean.endswith("." + normalized) or cand_clean.endswith("." + str(field or "").strip()):
+                return True
+        return False
 
     def _normalize_field(self, field: str | None) -> str:
         field = str(field or "").strip().strip("'\"")

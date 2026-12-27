@@ -2,6 +2,32 @@
 
 ## Unreleased
 
+### Rule trust hardening program (Phases 00–12)
+
+No public rule IDs were added, removed, or renamed; all existing IDs,
+aliases, suppressions, and baselines keep working.
+
+- Duplicate findings collapsed to one owned finding with provenance for the
+  dangerous-HTML, list-keys, async-handler, redirect-sink, queue-resilience,
+  tailwind-token, and error-boundary families (`suppressed_overlap_rules` /
+  `source_rule_ids` in finding metadata, expandable in the report UI).
+- Applicability gates: test/seeder exclusion for request-scope performance
+  rules; `can:` middleware and public-form scope for route auth; proven
+  ownership callbacks silence broadcast findings; tenancy capability matrix.
+- Confidence tiers tied to evidence strength with profile-floor filtering
+  (startup 0.65 / balanced 0.55 / strict 0.45), plus per-sink sanitizer
+  evidence, gate-ordering enforcement, and fix-aware memo exemptions.
+- Detector coverage widened where evidence supports it (pipe-string
+  validation, `$GLOBALS`, `rememberForever`/tagged cache, wheel/touch/onscroll
+  events, promise chains, balanced loop patterns, comment masking).
+- `custom-exception-suggestion` recalibrated HIGH→LOW advisory; all
+  suggestions explicitly advisory.
+- Findings explain themselves: `why_flagged`/`why_not_ignored` with
+  contributing detectors, rendered as expandable provenance on one finding.
+- Permanent governance: lifecycle audit manifest (`backend/rule_audit.yaml`),
+  500+ case labeled corpus, and CI gates blocking untested/unaudited rules,
+  dangling relations, and broken aliases.
+
 - Added dependency-free Windows NSIS, MSI, and portable desktop packages containing the compiled UI and packaged Python backend.
 - Added CI artifacts and tagged GitHub Release publishing for Windows x64 and macOS Apple Silicon.
 - Clarified that Node.js, Python, and Rust are source-build dependencies, not end-user requirements.

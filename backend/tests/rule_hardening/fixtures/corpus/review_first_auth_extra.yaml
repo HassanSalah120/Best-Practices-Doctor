@@ -1,0 +1,486 @@
+# Corpus: A1/A2 top-ups to 5/5/3 minimums for critical/high review-first rules.
+- case_id: hipri-loginusingid-tp
+  rules: [high-privilege-action-missing-authorization]
+  label: TP
+  files:
+    app/Http/Controllers/C.php: |
+      <?php
+      class C {
+        public function go($u) {
+          Auth::loginUsingId($u->id);
+        }
+      }
+  expected: {high-privilege-action-missing-authorization: 1}
+  rationale: Bare persistent-login primitive.
+  scope: C::go
+- case_id: hipri-assignrole-tp
+  rules: [high-privilege-action-missing-authorization]
+  label: TP
+  files:
+    app/Http/Controllers/C.php: |
+      <?php
+      class C {
+        public function go($u) {
+          $u->assignRole('admin');
+        }
+      }
+  expected: {high-privilege-action-missing-authorization: 1}
+  rationale: Role elevation without gate.
+  scope: C::go
+- case_id: hipri-emergency-session-tp
+  rules: [high-privilege-action-missing-authorization]
+  label: TP
+  files:
+    app/Http/Controllers/C.php: |
+      <?php
+      class C {
+        public function go() {
+          session()->put('emergency_access', true);
+        }
+      }
+  expected: {high-privilege-action-missing-authorization: 1}
+  rationale: Emergency-access flag without gate.
+  scope: C::go
+- case_id: hipri-forcefill-password-tp
+  rules: [high-privilege-action-missing-authorization]
+  label: TP
+  files:
+    app/Http/Controllers/C.php: |
+      <?php
+      class C {
+        public function go($u) {
+          $u->forceFill(['is_admin' => true])->save();
+        }
+      }
+  expected: {high-privilege-action-missing-authorization: 1}
+  rationale: Admin-flag overwrite primitive without gate.
+  scope: C::go
+- case_id: hipri-givepermission-tp
+  rules: [high-privilege-action-missing-authorization]
+  label: TP
+  files:
+    app/Http/Controllers/C.php: |
+      <?php
+      class C {
+        public function go($u) {
+          $u->givePermissionTo('administer everything');
+        }
+      }
+  expected: {high-privilege-action-missing-authorization: 1}
+  rationale: Admin permission grant without gate.
+  scope: C::go
+- case_id: hipri-gated-tn
+  rules: [high-privilege-action-missing-authorization]
+  label: TN
+  files:
+    app/Http/Controllers/C.php: |
+      <?php
+      class C {
+        public function go($u) {
+          $this->authorize('impersonate', $u);
+          Auth::loginUsingId($u->id);
+        }
+      }
+  expected: {high-privilege-action-missing-authorization: 0}
+  rationale: Explicit policy gate.
+  scope: C::go
+- case_id: hipri-gate-allows-tn
+  rules: [high-privilege-action-missing-authorization]
+  label: TN
+  files:
+    app/Http/Controllers/C.php: |
+      <?php
+      class C {
+        public function go($u) {
+          Gate::allows('assign-admin', $u);
+          $u->assignRole('admin');
+        }
+      }
+  expected: {high-privilege-action-missing-authorization: 0}
+  rationale: Gate check precedes elevation.
+  scope: C::go
+- case_id: hipri-can-check-tn
+  rules: [high-privilege-action-missing-authorization]
+  label: TN
+  files:
+    app/Http/Controllers/C.php: |
+      <?php
+      class C {
+        public function go($u) {
+          abort_unless($user->can('emergency'), 403);
+          session()->put('emergency_access', true);
+        }
+      }
+  expected: {high-privilege-action-missing-authorization: 0}
+  rationale: Capability abort guard recognized.
+  scope: C::go
+- case_id: hipri-no-primitive-tn
+  rules: [high-privilege-action-missing-authorization]
+  label: TN
+  files:
+    app/Http/Controllers/C.php: |
+      <?php
+      class C {
+        public function go($u) {
+          $u->update(['name' => $n]);
+        }
+      }
+  expected: {high-privilege-action-missing-authorization: 0}
+  rationale: Ordinary update is not a privilege primitive.
+  scope: C::go
+- case_id: hipri-hasrole-tn
+  rules: [high-privilege-action-missing-authorization]
+  label: TN
+  files:
+    app/Http/Controllers/C.php: |
+      <?php
+      class C {
+        public function go($u) {
+          abort_if(! auth()->user()->hasRole('superadmin'), 403);
+          $u->assignRole('admin');
+        }
+      }
+  expected: {high-privilege-action-missing-authorization: 0}
+  rationale: Role abort guard recognized.
+  scope: C::go
+- case_id: hipri-gate-after-tp
+  rules: [high-privilege-action-missing-authorization]
+  label: TP
+  files:
+    app/Http/Controllers/C.php: |
+      <?php
+      class C {
+        public function go($u) {
+          Auth::loginUsingId($u->id);
+          $this->authorize('impersonate', $u);
+        }
+      }
+  expected: {high-privilege-action-missing-authorization: 1}
+  rationale: Post-hoc authorization does not protect the already-executed primitive; ordering enforced.
+  scope: C::go
+- case_id: hipri-trycatch-near
+  rules: [high-privilege-action-missing-authorization]
+  label: NEAR_MISS
+  files:
+    app/Http/Controllers/C2.php: |
+      <?php
+      class C2 {
+        public function go($u) {
+          try {
+            Auth::loginUsingId($u->id);
+          } catch (Exception $e) {
+            report($e);
+          }
+        }
+      }
+  expected: {high-privilege-action-missing-authorization: 1}
+  rationale: Exception handling is not authorization; still flagged.
+  scope: C2::go
+- case_id: hipri-comment-only-near
+  rules: [high-privilege-action-missing-authorization]
+  label: NEAR_MISS
+  files:
+    app/Http/Controllers/C.php: |
+      <?php
+      // Auth::loginUsingId($u->id) was removed; use impersonation flow instead
+      class C {
+        public function go($u) {
+        }
+      }
+  expected: {high-privilege-action-missing-authorization: 0}
+  rationale: Comment-only mention must stay silent.
+  scope: C::go
+- case_id: forced-auth-helper-login-tp
+  rules: [forced-login-without-authorization]
+  label: TP
+  files:
+    app/Http/Controllers/SessionController.php: |
+      <?php
+      class SessionController {
+        public function start($u) {
+          auth()->login($u);
+        }
+      }
+  expected: {forced-login-without-authorization: 1}
+  rationale: Helper-form login primitive without check.
+  scope: SessionController::start
+- case_id: forced-guard-login-tp
+  rules: [forced-login-without-authorization]
+  label: TP
+  files:
+    app/Http/Controllers/SessionController.php: |
+      <?php
+      class SessionController {
+        public function start($u) {
+          Auth::guard('web')->login($u);
+        }
+      }
+  expected: {forced-login-without-authorization: 1}
+  rationale: Guard-form login primitive without check.
+  scope: SessionController::start
+- case_id: forced-remember-login-tp
+  rules: [forced-login-without-authorization]
+  label: TP
+  files:
+    app/Http/Controllers/SessionController.php: |
+      <?php
+      class SessionController {
+        public function start($u) {
+          Auth::login($u, true);
+        }
+      }
+  expected: {forced-login-without-authorization: 1}
+  rationale: Remember-me variant without check.
+  scope: SessionController::start
+- case_id: forced-login-second-controller-tp
+  rules: [forced-login-without-authorization]
+  label: TP
+  files:
+    app/Http/Controllers/SupportController.php: |
+      <?php
+      class SupportController {
+        public function act($u) {
+          Auth::login($u);
+        }
+      }
+  expected: {forced-login-without-authorization: 1}
+  rationale: Same primitive in a support-flow controller.
+  scope: SupportController::act
+- case_id: forced-authorize-tn
+  rules: [forced-login-without-authorization]
+  label: TN
+  files:
+    app/Http/Controllers/SessionController.php: |
+      <?php
+      class SessionController {
+        public function impersonate($u) {
+          $this->authorize('impersonate', $u);
+          Auth::login($u);
+        }
+      }
+  expected: {forced-login-without-authorization: 0}
+  rationale: Policy check precedes login.
+  scope: SessionController::impersonate
+- case_id: forced-can-tn
+  rules: [forced-login-without-authorization]
+  label: TN
+  files:
+    app/Http/Controllers/SessionController.php: |
+      <?php
+      class SessionController {
+        public function impersonate($u) {
+          if ($user->can('impersonate')) { Auth::login($u); }
+        }
+      }
+  expected: {forced-login-without-authorization: 0}
+  rationale: Capability check precedes login.
+  scope: SessionController::impersonate
+- case_id: forced-policy-tn
+  rules: [forced-login-without-authorization]
+  label: TN
+  files:
+    app/Http/Controllers/SessionController.php: |
+      <?php
+      class SessionController {
+        public function impersonate($u) {
+          policy($u)->impersonate(auth()->user(), $u);
+          Auth::login($u);
+        }
+      }
+  expected: {forced-login-without-authorization: 0}
+  rationale: Policy evaluation precedes login.
+  scope: SessionController::impersonate
+- case_id: forced-login-after-check-tp
+  rules: [forced-login-without-authorization]
+  label: TP
+  files:
+    app/Http/Controllers/SessionController.php: |
+      <?php
+      class SessionController {
+        public function impersonate($u) {
+          Auth::login($u);
+          Gate::allows('impersonate', $u);
+        }
+      }
+  expected: {forced-login-without-authorization: 1}
+  rationale: Post-hoc check does not protect the executed login; ordering enforced.
+  scope: SessionController::impersonate
+- case_id: malformed-spacing-tp
+  rules: [malformed-authorization-call]
+  label: TP
+  files:
+    app/Http/Controllers/C.php: |
+      <?php
+      class C {
+        public function u($x) {
+          $this -> authorize -> delete($x);
+        }
+      }
+  expected: {malformed-authorization-call: 1}
+  rationale: Whitespace variant of the typo pattern.
+  scope: C::u
+- case_id: malformed-view-tp
+  rules: [malformed-authorization-call]
+  label: TP
+  files:
+    app/Http/Controllers/C.php: |
+      <?php
+      class C {
+        public function s($x) {
+          $this->authorize->view($x);
+        }
+      }
+  expected: {malformed-authorization-call: 1}
+  rationale: Method-name variant.
+  scope: C::s
+- case_id: malformed-create-tp
+  rules: [malformed-authorization-call]
+  label: TP
+  files:
+    app/Http/Controllers/OrderController.php: |
+      <?php
+      class OrderController {
+        public function store($x) {
+          $this->authorize->create($x);
+        }
+      }
+  expected: {malformed-authorization-call: 1}
+  rationale: Same typo in a store action.
+  scope: OrderController::store
+- case_id: malformed-resource-tn
+  rules: [malformed-authorization-call]
+  label: TN
+  files:
+    app/Http/Controllers/C.php: |
+      <?php
+      class C {
+        public function u($x) {
+          $this->authorizeResource($x, 'post');
+        }
+      }
+  expected: {malformed-authorization-call: 0}
+  rationale: authorizeResource is a legitimate distinct API.
+  scope: C::u
+- case_id: malformed-gate-tn
+  rules: [malformed-authorization-call]
+  label: TN
+  files:
+    app/Http/Controllers/C.php: |
+      <?php
+      class C {
+        public function u($x) {
+          Gate::allows('update', $x);
+        }
+      }
+  expected: {malformed-authorization-call: 0}
+  rationale: Gate API is unrelated to the typo.
+  scope: C::u
+- case_id: malformed-can-tn
+  rules: [malformed-authorization-call]
+  label: TN
+  files:
+    app/Http/Controllers/C.php: |
+      <?php
+      class C {
+        public function u($x) {
+          if ($user->can('update', $x)) { save($x); }
+        }
+      }
+  expected: {malformed-authorization-call: 0}
+  rationale: Capability check is unrelated to the typo.
+  scope: C::u
+- case_id: malformed-relation-near
+  rules: [malformed-authorization-call]
+  label: NEAR_MISS
+  files:
+    app/Http/Controllers/C.php: |
+      <?php
+      class C {
+        public function authorize() {
+          return $this->belongsTo(Ability::class);
+        }
+        public function u($x) {
+          $this->authorize()->update($x);
+        }
+      }
+  expected: {malformed-authorization-call: 0}
+  rationale: Legitimate authorize() relation call must not match the property pattern; documents the distinction.
+  scope: C::u
+- case_id: routeauth-put-tp
+  rules: [missing-auth-on-mutating-api-routes]
+  label: TP
+  files:
+    routes/api.php: |
+      <?php
+      Route::put('api/users/{id}', [UserController::class, 'update']);
+  overlay:
+    routes:
+      - {method: PUT, uri: 'api/users/{id}', middleware: [], file_path: routes/api.php, line_number: 2}
+  expected: {missing-auth-on-mutating-api-routes: 1}
+  rationale: PUT variant.
+  scope: PUT api/users/{id}
+- case_id: routeauth-delete-tp
+  rules: [missing-auth-on-mutating-api-routes]
+  label: TP
+  files:
+    routes/api.php: |
+      <?php
+      Route::delete('api/orders/{id}', [OrderController::class, 'destroy']);
+  overlay:
+    routes:
+      - {method: DELETE, uri: 'api/orders/{id}', middleware: [], file_path: routes/api.php, line_number: 2}
+  expected: {missing-auth-on-mutating-api-routes: 1}
+  rationale: DELETE variant.
+  scope: DELETE api/orders/{id}
+- case_id: routeauth-patch-tp
+  rules: [missing-auth-on-mutating-api-routes]
+  label: TP
+  files:
+    routes/api.php: |
+      <?php
+      Route::patch('api/profile', [ProfileController::class, 'update']);
+  overlay:
+    routes:
+      - {method: PATCH, uri: api/profile, middleware: [], file_path: routes/api.php, line_number: 2}
+  expected: {missing-auth-on-mutating-api-routes: 1}
+  rationale: PATCH variant.
+  scope: PATCH api/profile
+- case_id: routeauth-login-excluded-tn
+  rules: [missing-auth-on-mutating-api-routes]
+  label: TN
+  files:
+    routes/api.php: |
+      <?php
+      Route::post('api/login', [AuthController::class, 'login']);
+  overlay:
+    routes:
+      - {method: POST, uri: api/login, middleware: [], file_path: routes/api.php, line_number: 2}
+  expected: {missing-auth-on-mutating-api-routes: 0}
+  rationale: Login endpoint is excluded by design (it establishes auth).
+  scope: POST api/login
+- case_id: routeauth-can-middleware-tn
+  rules: [missing-auth-on-mutating-api-routes]
+  label: TN
+  files:
+    routes/api.php: |
+      <?php
+      Route::post('api/admin/purge', [AdminController::class, 'purge'])->middleware('can:purge');
+  overlay:
+    routes:
+      - {method: POST, uri: api/admin/purge, middleware: [can:purge], file_path: routes/api.php, line_number: 2}
+  expected: {missing-auth-on-mutating-api-routes: 0}
+  rationale: Capability middleware (can:) is an authorization boundary.
+  scope: POST api/admin/purge
+- case_id: routeauth-any-method-near
+  rules: [missing-auth-on-mutating-api-routes]
+  label: NEAR_MISS
+  files:
+    routes/api.php: |
+      <?php
+      Route::any('api/legacy/hook', [LegacyController::class, 'handle']);
+  overlay:
+    routes:
+      - {method: ANY, uri: api/legacy/hook, middleware: [], file_path: routes/api.php, line_number: 2}
+  expected: {missing-auth-on-mutating-api-routes: 1}
+  rationale: ANY-method route includes mutating verbs; flagged.
+  scope: ANY api/legacy/hook

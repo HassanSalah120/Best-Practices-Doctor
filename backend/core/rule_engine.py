@@ -29,8 +29,20 @@ from rules.base import Rule, RuleResult
 
 from core.rule_registry import (
     ALL_RULES,
-    DISCOVERED_RULES as SHARED_DISCOVERED_RULES,
+    DISCOVERED_RULES,
+    INTERNAL_RULE_WRAPPERS,
+    LEGACY_RULE_ALIASES,
+    REGISTERED_RULES,
+    RULE_ALIASES,
+    RUNTIME_RULES,
+    UNACCOUNTED_DISCOVERED_RULE_IDS,
     WRAPPED_INTERNAL_RULES,
+    build_rule_registry,
+    discover_rules,
+    get_unaccounted_discovered_rule_ids,
+    resolve_rule_alias,
+    _import_discovery_modules,
+    _iter_rule_subclasses,
 )
 
 
@@ -47,194 +59,18 @@ class EngineResult:
     findings: list[Finding] = field(default_factory=list)
     rules_run: int = 0
     rules_skipped: int = 0
+    rules_abstained: int = 0
     suppressed_count: int = 0
     deduped_overlap_count: int = 0
+    # Precise sub-metrics (Phase 07): the aggregate above is retained for
+    # product compatibility (exact + overlap).
+    deduped_exact_count: int = 0
+    deduped_overlap_findings: int = 0
     filtered_by_confidence: int = 0
     differential_filtered: int = 0
     execution_time_ms: float = 0.0
     rule_results: dict[str, RuleResult] = field(default_factory=dict)
     analysis_stats: dict[str, object] = field(default_factory=dict)
-
-
-# Registry of all available rules
-LEGACY_RULE_ALIASES: dict[str, str] = {
-    "rate-limit-public-forms": "missing-rate-limiting",
-    "rate-limit-password-reset": "missing-rate-limiting",
-    "sql-injection-raw-php": "sql-injection-risk",
-}
-
-INTERNAL_RULE_WRAPPERS: dict[str, str] = dict(WRAPPED_INTERNAL_RULES)
-
-RULE_ALIASES: dict[str, str] = {
-    **WRAPPED_INTERNAL_RULES,
-    **LEGACY_RULE_ALIASES,
-}
-
-
-def resolve_rule_alias(rule_id: str) -> str:
-    """Resolve legacy/alias ids to canonical runtime ids."""
-    current = str(rule_id or "").strip()
-    if not current:
-        return current
-    seen: set[str] = set()
-    while current in RULE_ALIASES and current not in seen:
-        seen.add(current)
-        current = RULE_ALIASES[current]
-    return current
-
-
-def _iter_rule_subclasses(base: type[Rule]) -> list[type[Rule]]:
-    """Collect every loaded subclass recursively."""
-    out: list[type[Rule]] = []
-    stack: list[type[Rule]] = list(base.__subclasses__())
-    seen: set[type[Rule]] = set()
-    while stack:
-        cls = stack.pop()
-        if cls in seen:
-            continue
-        seen.add(cls)
-        out.append(cls)
-        stack.extend(cls.__subclasses__())
-    return out
-
-
-_RULE_DISCOVERY_FAMILIES: tuple[str, ...] = ("rules.laravel", "rules.react", "rules.php")
-
-
-def _import_discovery_modules() -> list[str]:
-    """Import rule modules under known families and return imported module names."""
-    imported: list[str] = []
-    for family_module in _RULE_DISCOVERY_FAMILIES:
-        try:
-            family_pkg = import_module(family_module)
-        except Exception as exc:
-            logger.warning("Rule discovery failed to import %s: %s", family_module, exc)
-            continue
-
-        imported.append(family_module)
-        for module_info in pkgutil.walk_packages(
-            family_pkg.__path__,
-            prefix=f"{family_module}.",
-        ):
-            module_name = str(module_info.name)
-            try:
-                import_module(module_name)
-                imported.append(module_name)
-            except Exception as exc:
-                logger.warning("Rule discovery skipped module %s: %s", module_name, exc)
-    return imported
-
-
-def discover_rules() -> dict[str, type[Rule]]:
-    """Discover rules by importing modules and scanning loaded Rule subclasses."""
-    _import_discovery_modules()
-    discovered: dict[str, type[Rule]] = {}
-    for rule_cls in _iter_rule_subclasses(Rule):
-        rule_id = str(getattr(rule_cls, "id", "") or "").strip()
-        if not rule_id:
-            logger.warning(
-                "Rule discovery skipped malformed rule class %s.%s: missing `id`",
-                str(getattr(rule_cls, "__module__", "unknown")),
-                str(getattr(rule_cls, "__name__", "Rule")),
-            )
-            continue
-        if rule_id == "base-rule":
-            continue
-        if rule_id in discovered and discovered[rule_id] is not rule_cls:
-            logger.warning(
-                "Rule discovery duplicate id '%s': keeping %s, skipping %s",
-                rule_id,
-                discovered[rule_id].__name__,
-                rule_cls.__name__,
-            )
-            continue
-        discovered[rule_id] = rule_cls
-    return discovered
-
-
-def get_unaccounted_discovered_rule_ids(
-    discovered_registry: dict[str, type[Rule]] | None = None,
-    manual_registry: dict[str, type[Rule]] | None = None,
-) -> list[str]:
-    discovered = set((discovered_registry or DISCOVERED_RULES).keys())
-    manual = set((manual_registry or ALL_RULES).keys())
-    wrapped = set(WRAPPED_INTERNAL_RULES.keys())
-    return sorted(discovered - manual - wrapped)
-
-
-def build_rule_registry(
-    manual_registry: dict[str, type[Rule]] | None = None,
-    discovered_registry: dict[str, type[Rule]] | None = None,
-) -> dict[str, type[Rule]]:
-    """Merge manual registry with discovered rules (manual remains authoritative)."""
-    manual = dict(manual_registry or {})
-    discovered = dict(discovered_registry or discover_rules())
-    merged = dict(manual)
-
-    added = 0
-    for rule_id, rule_cls in discovered.items():
-        if rule_id in merged:
-            continue
-        merged[rule_id] = rule_cls
-        added += 1
-
-    logger.info(
-        "Rule discovery complete: manual=%d discovered=%d merged=%d added=%d",
-        len(manual),
-        len(discovered),
-        len(merged),
-        added,
-    )
-    _validate_rule_registry(merged)
-    return merged
-
-
-def _validate_rule_registry(registry: dict[str, type[Rule]]) -> None:
-    """Guard against silent registry corruption from malformed entries."""
-    for rule_id, rule_cls in registry.items():
-        canonical_id = str(rule_id or "").strip()
-        if not canonical_id:
-            raise ValueError("Rule registry contains an empty rule id key")
-        if not isinstance(rule_cls, type) or not issubclass(rule_cls, Rule):
-            raise ValueError(f"Rule registry entry '{canonical_id}' is not a Rule subclass")
-
-        class_rule_id = str(getattr(rule_cls, "id", "") or "").strip()
-        if not class_rule_id:
-            raise ValueError(f"Rule class {rule_cls.__name__} has no `id`")
-
-        category = getattr(rule_cls, "category", None)
-        if isinstance(category, Category):
-            pass
-        elif isinstance(category, str):
-            Category(category)
-        else:
-            raise ValueError(f"Rule class {rule_cls.__name__} has invalid category")
-
-        severity = getattr(rule_cls, "default_severity", None)
-        if isinstance(severity, Severity):
-            pass
-        elif isinstance(severity, str):
-            Severity(severity)
-        else:
-            raise ValueError(f"Rule class {rule_cls.__name__} has invalid default severity")
-
-
-# `core.rule_registry` performs the package walk once at import time. Reuse
-# that immutable snapshot here instead of importing every rule module a second
-# time for every analyzer process.
-DISCOVERED_RULES: dict[str, type[Rule]] = dict(SHARED_DISCOVERED_RULES)
-REGISTERED_RULES: dict[str, type[Rule]] = build_rule_registry(ALL_RULES, DISCOVERED_RULES)
-RUNTIME_RULES: dict[str, type[Rule]] = dict(ALL_RULES)
-UNACCOUNTED_DISCOVERED_RULE_IDS: list[str] = get_unaccounted_discovered_rule_ids(
-    discovered_registry=DISCOVERED_RULES,
-    manual_registry=ALL_RULES,
-)
-
-for _rule_id in UNACCOUNTED_DISCOVERED_RULE_IDS:
-    logger.warning(
-        "Rule discovery found non-runtime rule id '%s' without explicit wrapper mapping",
-        _rule_id,
-    )
 
 
 class RuleEngine:
@@ -356,7 +192,7 @@ class RuleEngine:
             else:
                 facts_based_rules.append(rule)
 
-            if _overrides(rule, "analyze_regex"):
+            if not _overrides(rule, "analyze_ast") and _overrides(rule, "analyze_regex"):
                 supplemental_regex_rules.append(rule)
 
         call_once_rules = facts_based_rules + process_rules
@@ -485,6 +321,8 @@ class RuleEngine:
 
                             if rule_result.skipped:
                                 result.rules_skipped += 1
+                                if getattr(rule_result, "abstained", False):
+                                    result.rules_abstained += 1
                                 if str(rule_result.skip_reason or "").startswith("Error:"):
                                     call_once_rule_errors += 1
                                     rules_with_errors.add(rule_id)
@@ -549,6 +387,21 @@ class RuleEngine:
                         rr.skip_reason = "Disabled" if not rule.enabled else "Not applicable to this project type"
                         result.rule_results[rule.id] = rr
                         result.rules_skipped += 1
+                    rules_completed += 1
+                    _emit_progress()
+                    continue
+
+                abstained, abstain_reason = rule.should_abstain(facts)
+                if abstained:
+                    if existing_rr is None:
+                        rr.skipped = True
+                        rr.skip_reason = abstain_reason
+                        rr.abstained = True
+                        rr.abstention_reason = abstain_reason
+                        rr.required_evidence = list(getattr(rule, "required_facts", []) or getattr(rule, "evidence_needed", []))
+                        result.rule_results[rule.id] = rr
+                        result.rules_skipped += 1
+                        result.rules_abstained += 1
                     rules_completed += 1
                     _emit_progress()
                     continue
@@ -660,6 +513,20 @@ class RuleEngine:
                     _emit_progress()
                     continue
 
+                abstained, abstain_reason = rule.should_abstain(facts)
+                if abstained:
+                    rr.skipped = True
+                    rr.skip_reason = abstain_reason
+                    rr.abstained = True
+                    rr.abstention_reason = abstain_reason
+                    rr.required_evidence = list(getattr(rule, "required_facts", []) or getattr(rule, "evidence_needed", []))
+                    result.rule_results[rule.id] = rr
+                    result.rules_skipped += 1
+                    result.rules_abstained += 1
+                    rules_completed += 1
+                    _emit_progress()
+                    continue
+
                 t0 = _time_ast.perf_counter()
                 try:
                     findings: list[Finding] = []
@@ -751,10 +618,10 @@ class RuleEngine:
 
         before_overlap = len(result.findings)
         result.findings = self._apply_overlap_dedupe(result.findings)
-        result.deduped_overlap_count = deduped_exact_count + max(
-            0,
-            before_overlap - len(result.findings),
-        )
+        overlap_only = max(0, before_overlap - len(result.findings))
+        result.deduped_exact_count = deduped_exact_count
+        result.deduped_overlap_findings = overlap_only
+        result.deduped_overlap_count = deduped_exact_count + overlap_only
 
         mode = differential_mode or (os.environ.get("BPD_DIFFERENTIAL_MODE", "").strip() == "1")
         if mode:
@@ -1150,9 +1017,15 @@ class RuleEngine:
 
     def _apply_suppressions(self, findings: list[Finding], facts: Facts) -> list[Finding]:
         root = Path(getattr(facts, "project_path", "") or ".").resolve()
+        from core.suppression import SuppressionManager
+
+        manager = SuppressionManager(root)
         cache: dict[str, list[str]] = {}
         out: list[Finding] = []
         for f in findings:
+            suppressed, _ = manager.is_suppressed(f)
+            if suppressed:
+                continue
             if self._is_suppressed(f, root, cache):
                 continue
             out.append(f)
@@ -1275,18 +1148,39 @@ class RuleEngine:
 
         # Scan same line and up to two previous lines for inline suppression comments.
         for ln in range(max(1, line_no - 2), min(len(lines), line_no) + 1):
-            if self._line_has_matching_suppression(lines[ln - 1], finding.rule_id, applies_to_next_line=False):
+            if self._line_has_matching_suppression(lines[ln - 1], finding, applies_to_next_line=False):
                 return True
 
         # Scan previous line for next-line suppression.
         prev = line_no - 1
         if prev >= 1 and prev <= len(lines):
-            if self._line_has_matching_suppression(lines[prev - 1], finding.rule_id, applies_to_next_line=True):
+            if self._line_has_matching_suppression(lines[prev - 1], finding, applies_to_next_line=True):
                 return True
 
         return False
 
-    def _line_has_matching_suppression(self, line: str, rule_id: str, applies_to_next_line: bool) -> bool:
+    @staticmethod
+    def _suppressible_ids(finding: Finding) -> set[str]:
+        """Rule IDs whose suppression silences this finding.
+
+        The public rule ID always applies. For canonical wrapper findings,
+        suppressing a wrapped/internal contributor ID also applies, so
+        existing suppressions written against internal IDs keep working after
+        canonicalization (compatibility window per the alias policy).
+        """
+        ids = {str(getattr(finding, "rule_id", "") or "").strip().lower()}
+        metadata = getattr(finding, "metadata", {}) or {}
+        if isinstance(metadata, dict):
+            source = str(metadata.get("source_rule_id") or "").strip().lower()
+            if source:
+                ids.add(source)
+            for extra in metadata.get("source_rule_ids") or []:
+                extra_id = str(extra or "").strip().lower()
+                if extra_id:
+                    ids.add(extra_id)
+        return {rule_id for rule_id in ids if rule_id}
+
+    def _line_has_matching_suppression(self, line: str, finding: Finding, applies_to_next_line: bool) -> bool:
         txt = str(line or "")
         if "@bpd-ignore" not in txt:
             return False
@@ -1304,7 +1198,7 @@ class RuleEngine:
             return False
 
         target_rule = (m.group("rule") or "").strip().lower()
-        if target_rule not in {"*", rule_id.lower()}:
+        if target_rule != "*" and target_rule not in self._suppressible_ids(finding):
             return False
 
         rest = (m.group("rest") or "").strip()

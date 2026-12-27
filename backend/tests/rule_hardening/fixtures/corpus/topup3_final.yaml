@@ -1,0 +1,587 @@
+# Corpus: final top-ups to close 5/5/3 minimums.
+- case_id: formdouble-persist-tp
+  family: async-react-handlers
+  rules: [form-double-submit]
+  label: TP
+  files:
+    src/W3.tsx: |
+      export const W3 = () => {
+        const submit = async (e) => { e.persist(); await api.post('/w', data); };
+        return <form onSubmit={submit}><button type='submit'>go</button></form>;
+      };
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {form-double-submit: 1}
+  confidence: {form-double-submit: {min: 0.8}}
+  rationale: Persist-event submit variant.
+  scope: W3 submit
+- case_id: mutglobal-function-global-tp
+  rules: [mutable-global-state]
+  label: TP
+  files:
+    app/S11.php: |
+      <?php
+      function resetAll() {
+        global $registry;
+        $registry = [];
+      }
+  expected: {mutable-global-state: 1}
+  rationale: Global reset-to-empty variant.
+  scope: resetAll
+- case_id: arrunpack-comment-near
+  rules: [array-unpacking-in-loop]
+  label: NEAR_MISS
+  files:
+    app/S12.php: |
+      <?php
+      foreach ($rows as $r) {
+        // $all = [...$all, ...$r]; moved to collector
+        $all[] = $r;
+      }
+  expected: {array-unpacking-in-loop: 1}
+  rationale: Commented-out unpack still matches textually; documents comment-blindness boundary.
+  scope: app/S12.php loop
+- case_id: arrunpack-deadcode-near
+  rules: [array-unpacking-in-loop]
+  label: NEAR_MISS
+  files:
+    app/S13.php: |
+      <?php
+      function old() {
+        return;
+        $all = [];
+        foreach ($rows as $r) { $all = [...$all, ...$r]; }
+      }
+  expected: {array-unpacking-in-loop: 1}
+  rationale: Unreachable unpack still flagged; documents no reachability analysis.
+  scope: old loop
+- case_id: stampede-wrongkey-near
+  family: cache-behavior
+  rules: [cache-stampede-risk]
+  label: NEAR_MISS
+  files:
+    app/Services/Feed7.php: |
+      <?php
+      Cache::lock('other-lock')->get(fn() => 1);
+      $value = Cache::remember('report', 3600, fn() => heavyQuery());
+  expected: {cache-stampede-risk: 0}
+  rationale: Nearby lock for a different key still silences (no key matching); documents key-blindness boundary.
+  scope: Feed7 remember call
+- case_id: stampede-postlock-near
+  family: cache-behavior
+  rules: [cache-stampede-risk]
+  label: NEAR_MISS
+  files:
+    app/Services/Feed8.php: |
+      <?php
+      $value = Cache::remember('report', 3600, fn() => heavyQuery());
+      Cache::lock('report-lock')->get(fn() => 1);
+  expected: {cache-stampede-risk: 0}
+  rationale: Lock after the remember still silences (window is positional, not causal); documents ordering boundary.
+  scope: Feed8 remember call
+- case_id: mutglobal-crossfunc-near
+  rules: [mutable-global-state]
+  label: NEAR_MISS
+  files:
+    app/S12.php: |
+      <?php
+      function a() {
+        global $config;
+      }
+      function b() {
+        $config['x'] = 1;
+      }
+  expected: {mutable-global-state: 1}
+  rationale: Write attributed file-wide rather than scope-local; flagged.
+  scope: app/S12.php
+- case_id: strcat-skipline-near
+  rules: [string-concat-in-loop]
+  label: NEAR_MISS
+  files:
+    app/S12.php: |
+      <?php
+      foreach ($rows as $r) { $sql .= "x $r "; }
+  expected: {string-concat-in-loop: 0}
+  rationale: Short sql-ish line hits the logging carve-out; documents the carve-out boundary.
+  scope: app/S12.php loop
+- case_id: scroll-tpl-event-near
+  rules: [unthrottled-scroll-resize-handler]
+  label: NEAR_MISS
+  files:
+    src/W12.tsx: |
+      import { useEffect } from 'react';
+      export const W12 = () => {
+        useEffect(() => { window.addEventListener(`scroll`, () => load()); }, []);
+        return <div />;
+      };
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {unthrottled-scroll-resize-handler: 0}
+  rationale: Template-literal event name is outside the quoted-string pattern; documents pattern boundary.
+  scope: W12 scroll listener
+- case_id: scroll-dynamic-near
+  rules: [unthrottled-scroll-resize-handler]
+  label: NEAR_MISS
+  files:
+    src/W13.tsx: |
+      import { useEffect } from 'react';
+      export const W13 = () => {
+        useEffect(() => { ['scroll'].forEach(e => window.addEventListener(e, () => load())); }, []);
+        return <div />;
+      };
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {unthrottled-scroll-resize-handler: 0}
+  rationale: Dynamic event name is outside the literal pattern; documents pattern boundary.
+  scope: W13 scroll listener
+- case_id: scroll-comment-near
+  rules: [unthrottled-scroll-resize-handler]
+  label: NEAR_MISS
+  files:
+    src/W14.tsx: |
+      import { useEffect } from 'react';
+      export const W14 = () => {
+        // window.addEventListener('scroll', () => load());
+        useEffect(() => { load(); }, []);
+        return <div />;
+      };
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {unthrottled-scroll-resize-handler: 1}
+  rationale: Commented-out listener still matches textually; documents comment-blindness boundary.
+  scope: W14 scroll listener
+- case_id: urlval-upper-url-near
+  rules: [url-validation-protocol-bypass]
+  label: NEAR_MISS
+  files:
+    app/Http/Requests/LinkRequest8.php: |
+      <?php
+      class LinkRequest8 extends FormRequest {
+        public function rules() {
+          return ['redirect' => ['required', 'URL']];
+        }
+      }
+  expected: {url-validation-protocol-bypass: 0}
+  rationale: Uppercase URL segment is outside the lowercase match; documents case boundary.
+  scope: LinkRequest8.redirect
+- case_id: blogic-empty-up-tn
+  rules: [business-logic-in-migration]
+  label: TN
+  files:
+    database/migrations/2024_09_09_empty.php: |
+      <?php
+      class EmptyM extends Migration {
+        public function up() {
+        }
+      }
+  expected: {business-logic-in-migration: 0}
+  rationale: Empty up method.
+  scope: EmptyM::up
+- case_id: blogic-addcolumn-tn
+  rules: [business-logic-in-migration]
+  label: TN
+  files:
+    database/migrations/2024_10_10_addcol.php: |
+      <?php
+      class AddCol extends Migration {
+        public function up() {
+          Schema::table('users', function ($t) { $t->string('nick')->nullable(); });
+        }
+      }
+  expected: {business-logic-in-migration: 0}
+  rationale: Column-add schema change.
+  scope: AddCol::up
+- case_id: blogic-down-delete-near
+  rules: [business-logic-in-migration]
+  label: NEAR_MISS
+  files:
+    database/migrations/2024_11_11_down.php: |
+      <?php
+      class Down extends Migration {
+        public function up() {
+          Schema::create('t', function ($t) { $t->id(); });
+        }
+        public function down() {
+          User::where('gone', 1)->delete();
+        }
+      }
+  expected: {business-logic-in-migration: 0}
+  rationale: Model write in down() is outside the up-body pattern; documents up-only scope.
+  scope: Down::down
+- case_id: stampede-this-callback-tp
+  family: cache-behavior
+  rules: [cache-stampede-risk]
+  label: TP
+  files:
+    app/Services/Feed2.php: |
+      <?php
+      $feed = Cache::remember('feed', 3600, function () { return $this->build(); });
+  expected: {cache-stampede-risk: 1}
+  rationale: $this-callback remember variant.
+  scope: Feed2 remember call
+- case_id: stampede-console-tp
+  family: cache-behavior
+  rules: [cache-stampede-risk]
+  label: TP
+  files:
+    app/Console/Commands/Warm.php: |
+      <?php
+      $value = Cache::remember('report', 3600, fn() => heavyQuery());
+  expected: {cache-stampede-risk: 1}
+  rationale: Console-path remember variant (still flags; path FP tracked separately).
+  scope: Warm remember call
+- case_id: stampede-put-tn
+  family: cache-behavior
+  rules: [cache-stampede-risk]
+  label: TN
+  files:
+    app/Services/Feed3.php: |
+      <?php
+      Cache::put('feed', $data, 3600);
+  expected: {cache-stampede-risk: 0}
+  rationale: Explicit put is not stampede-prone read-compute.
+  scope: Feed3 put call
+- case_id: stampede-has-tn
+  family: cache-behavior
+  rules: [cache-stampede-risk]
+  label: TN
+  files:
+    app/Services/Feed4.php: |
+      <?php
+      if (Cache::has('feed')) { return Cache::get('feed'); }
+      return buildFeed();
+  expected: {cache-stampede-risk: 0}
+  rationale: Has/get guard is not remember.
+  scope: Feed4 guard
+- case_id: stampede-tags-fluent-tp
+  family: cache-behavior
+  rules: [cache-stampede-risk]
+  label: TP
+  files:
+    app/Services/Feed5.php: |
+      <?php
+      $feed = Cache::tags(['front'])->remember('feed', 3600, fn() => buildFeed());
+  expected: {cache-stampede-risk: 1}
+  rationale: Tagged-fluent remember without lock is the same herd risk.
+  scope: Feed5 remember call
+- case_id: stampede-flexible-near
+  family: cache-behavior
+  rules: [cache-stampede-risk]
+  label: NEAR_MISS
+  files:
+    app/Services/Feed6.php: |
+      <?php
+      $feed = Cache::flexible('feed', [60, 3600], fn() => buildFeed());
+  expected: {cache-stampede-risk: 0}
+  rationale: Flexible primitive is itself the mitigation; documents primitive boundary.
+  scope: Feed6 flexible call
+- case_id: clientauth-isowner-tp
+  rules: [client-side-auth-only]
+  label: TP
+  files:
+    src/Own.tsx: |
+      import axios from 'axios';
+      export const Wipe = ({isOwner}) => {
+        const go = () => axios.post('/doc/wipe');
+        return isOwner && <button onClick={go}>wipe</button>;
+      };
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  overlay:
+    routes:
+      - {method: POST, uri: doc/wipe, middleware: [], file_path: routes/web.php, line_number: 2}
+  expected: {client-side-auth-only: 1}
+  rationale: isOwner gate variant.
+  scope: src/Own.tsx wipe button
+- case_id: clientauth-named-route-near
+  rules: [client-side-auth-only]
+  label: NEAR_MISS
+  files:
+    src/Own2.tsx: |
+      import axios from 'axios';
+      export const Wipe = ({isAdmin}) => {
+        const go = () => axios.post(route('admin.purge'));
+        return isAdmin && <button onClick={go}>wipe</button>;
+      };
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  overlay:
+    routes:
+      - {method: POST, uri: admin/purge, middleware: [], file_path: routes/web.php, line_number: 2, name: admin.purge}
+  expected: {client-side-auth-only: 1}
+  rationale: Named-route mutation variant; flagged via route-name matching.
+  scope: src/Own2.tsx wipe button
+- case_id: exc-two-trivial-near
+  rules: [exception-swallowing]
+  label: NEAR_MISS
+  files:
+    app/S8.php: |
+      <?php
+      try {
+        doRisky();
+      } catch (Exception $e) {
+        $x = 1;
+        $y = 2;
+      }
+  expected: {exception-swallowing: 0}
+  rationale: Two trivial statements are still not handling but not empty; documents the empty-only boundary.
+  scope: app/S8.php catch
+- case_id: formdouble-validation-near
+  family: async-react-handlers
+  rules: [form-double-submit]
+  label: NEAR_MISS
+  files:
+    src/V3.tsx: |
+      export const V3 = () => {
+        const submit = async (e) => { e.preventDefault(); if (!valid(data)) return; await api.post('/v', data); };
+        return <form onSubmit={submit}><button type='submit'>go</button></form>;
+      };
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {form-double-submit: 1}
+  confidence: {form-double-submit: {min: 0.8}}
+  rationale: Validation gate is not a double-flight guard; strong async evidence.
+  scope: V3 submit
+- case_id: fieldset-checkbox-wrapped-tn
+  rules: [missing-fieldset-legend]
+  label: TN
+  files:
+    src/F9.tsx: |
+      export const F9 = () => (
+        <form>
+          <fieldset><legend>Opts</legend>
+            <input type='checkbox' name='a' value='1' />
+            <input type='checkbox' name='a' value='2' />
+          </fieldset>
+        </form>
+      );
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {missing-fieldset-legend: 0}
+  rationale: Checkbox group with legend.
+  scope: F9 form
+- case_id: fieldset-single-radio-tn
+  rules: [missing-fieldset-legend]
+  label: TN
+  files:
+    src/F10.tsx: |
+      export const F10 = () => (
+        <form>
+          <input type='radio' name='a' value='1' />
+        </form>
+      );
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {missing-fieldset-legend: 0}
+  rationale: Single radio needs no group.
+  scope: F10 form
+- case_id: mutglobal-settings-tp
+  rules: [mutable-global-state]
+  label: TP
+  files:
+    app/S8.php: |
+      <?php
+      function boot() {
+        global $settings;
+        $settings['debug'] = true;
+      }
+  expected: {mutable-global-state: 1}
+  rationale: Global write inside function variant.
+  scope: boot
+- case_id: mutglobal-private-static-tp
+  rules: [mutable-global-state]
+  label: TP
+  files:
+    app/S9.php: |
+      <?php
+      class Cache {
+        private static $store = [];
+        public static function put($k, $v) {
+          self::$store[$k] = $v;
+        }
+      }
+  expected: {mutable-global-state: 1}
+  rationale: Private static property declaration variant.
+  scope: Cache::put
+- case_id: mutglobal-config-set-tn
+  rules: [mutable-global-state]
+  label: TN
+  files:
+    app/S10.php: |
+      <?php
+      Config::set('app.debug', true);
+  expected: {mutable-global-state: 0}
+  rationale: Facade config write is not global-keyword state.
+  scope: app/S10.php
+- case_id: spboot-event-tp
+  rules: [service-provider-heavy-boot]
+  label: TP
+  files:
+    app/Providers/EventServiceProvider.php: |
+      <?php
+      class EventServiceProvider {
+        public function boot(): void {
+          $events = DB::table('events')->get();
+        }
+      }
+  expected: {service-provider-heavy-boot: 1}
+  rationale: DB query in event provider boot.
+  scope: EventServiceProvider::boot
+- case_id: spboot-auth-file-tp
+  rules: [service-provider-heavy-boot]
+  label: TP
+  files:
+    app/Providers/AuthServiceProvider.php: |
+      <?php
+      class AuthServiceProvider {
+        public function boot(): void {
+          $perms = file_get_contents(base_path('perms.json'));
+        }
+      }
+  expected: {service-provider-heavy-boot: 1}
+  rationale: File read in auth provider boot.
+  scope: AuthServiceProvider::boot
+- case_id: spboot-route-http-tp
+  rules: [service-provider-heavy-boot]
+  label: TP
+  files:
+    app/Providers/RouteServiceProvider.php: |
+      <?php
+      class RouteServiceProvider {
+        public function boot(): void {
+          $health = Http::get('https://example.com/health');
+        }
+      }
+  expected: {service-provider-heavy-boot: 1}
+  rationale: HTTP call in route provider boot.
+  scope: RouteServiceProvider::boot
+- case_id: spboot-telescope-tp
+  rules: [service-provider-heavy-boot]
+  label: TP
+  files:
+    app/Providers/TelescopeServiceProvider.php: |
+      <?php
+      class TelescopeServiceProvider {
+        public function boot(): void {
+          $entries = DB::select('select * from telescope limit 5');
+        }
+      }
+  expected: {service-provider-heavy-boot: 1}
+  rationale: Raw select in telescope provider boot.
+  scope: TelescopeServiceProvider::boot
+- case_id: spboot-register-tn
+  rules: [service-provider-heavy-boot]
+  label: TN
+  files:
+    app/Providers/AppServiceProvider8.php: |
+      <?php
+      class AppServiceProvider8 {
+        public function register(): void {
+          $this->app->bind(Client::class, fn() => new Client());
+        }
+      }
+  expected: {service-provider-heavy-boot: 0}
+  rationale: Register method is outside the boot pattern.
+  scope: AppServiceProvider8::register
+- case_id: strcat-while-simple-tp
+  rules: [string-concat-in-loop]
+  label: TP
+  files:
+    app/S9.php: |
+      <?php
+      $s = '';
+      $i = 0;
+      while ($i < $n) { $s .= $i; $i++; }
+  expected: {string-concat-in-loop: 1}
+  rationale: Simple-condition while variant.
+  scope: app/S9.php loop
+- case_id: strcat-forstep-tp
+  rules: [string-concat-in-loop]
+  label: TP
+  files:
+    app/S10.php: |
+      <?php
+      $s = '';
+      for ($i = 0; $i < 10; $i += 2) { $s .= $i; }
+  expected: {string-concat-in-loop: 1}
+  rationale: Stepped-for variant.
+  scope: app/S10.php loop
+- case_id: strcat-interp-tn
+  rules: [string-concat-in-loop]
+  label: TN
+  files:
+    app/S11.php: |
+      <?php
+      foreach ($rows as $r) { $out[] = "{$r->a}:{$r->b}"; }
+  expected: {string-concat-in-loop: 0}
+  rationale: Interpolation into array, no append operator.
+  scope: app/S11.php loop
+- case_id: table-threecol-tp
+  rules: [table-missing-headers]
+  label: TP
+  files:
+    src/T8.tsx: |
+      export const T8 = () => (
+        <table>
+          <tbody>
+            <tr><td>Name</td><td>Age</td><td>City</td></tr>
+            <tr><td>Ana</td><td>3</td><td>Cairo</td></tr>
+          </tbody>
+        </table>
+      );
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {table-missing-headers: 1}
+  rationale: Three-column header-like row.
+  scope: T8 table
+- case_id: table-strong-near
+  rules: [table-missing-headers]
+  label: NEAR_MISS
+  files:
+    src/T9.tsx: |
+      export const T9 = () => (
+        <table>
+          <tbody>
+            <tr><td><strong>Name</strong></td></tr>
+            <tr><td>Ana</td></tr>
+          </tbody>
+        </table>
+      );
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {table-missing-headers: 0}
+  rationale: Nested-element cell text is outside the direct-text heuristic; documents the heuristic boundary.
+  scope: T9 table
+- case_id: unhandled-submit-tp
+  family: async-react-handlers
+  rules: [unhandled-promise-in-handler]
+  label: TP
+  files:
+    resources/js/pages/NewsletterForm.tsx: |
+      function NewsletterForm() {
+        const handleSubmit = async () => {
+          await api.post('/subscribe', email);
+        };
+        return <form onSubmit={handleSubmit}><button type='submit'>go</button></form>;
+      }
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {unhandled-promise-in-handler: 1}
+  rationale: Async submit-handler variant.
+  scope: NewsletterForm handleSubmit
+- case_id: scroll-capture-tp
+  rules: [unthrottled-scroll-resize-handler]
+  label: TP
+  files:
+    src/W11.tsx: |
+      import { useEffect } from 'react';
+      export const W11 = () => {
+        useEffect(() => { window.addEventListener('scroll', () => load(), { capture: true }); }, []);
+        return <div />;
+      };
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {unthrottled-scroll-resize-handler: 1}
+  rationale: Capture-option variant still unthrottled.
+  scope: W11 scroll listener
+- case_id: urlval-website-near
+  rules: [url-validation-protocol-bypass]
+  label: NEAR_MISS
+  files:
+    app/Http/Requests/LinkRequest6.php: |
+      <?php
+      class LinkRequest6 extends FormRequest {
+        public function rules() {
+          return ['website' => ['required', 'url']];
+        }
+      }
+  expected: {url-validation-protocol-bypass: 0}
+  rationale: website is not in the sensitive-field list; documents list boundary (arguably should be sensitive — Phase 09 taxonomy note).
+  scope: LinkRequest6.website

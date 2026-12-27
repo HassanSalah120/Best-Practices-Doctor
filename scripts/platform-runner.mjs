@@ -52,23 +52,22 @@ if (action === "test-backend") {
 }
 
 if (process.platform === "win32") {
-  const script = action === "setup"
-      ? "setup.ps1"
-      : action === "start"
-        ? "start.ps1"
-        : action === "build-desktop"
-        ? "scripts/windows/build.ps1"
-        : action === "build-windows"
-          ? "scripts/windows/build.ps1"
-          : null;
-  if (!script) {
+  const command = action === "setup"
+    ? "setup"
+    : action === "start"
+      ? "start"
+      : action === "build-desktop" || action === "build-windows"
+        ? "build-windows"
+        : null;
+  if (!command) {
     console.error(`[BPD] ${action} is not available on Windows.`);
     process.exit(2);
   }
   run("powershell.exe", [
     "-NoProfile",
     "-ExecutionPolicy", "Bypass",
-    "-File", path.join(repoRoot, script),
+    "-File", path.join(repoRoot, "bpd.ps1"),
+    command,
     ...translateWindowsArgs(rawArgs),
   ]);
 }

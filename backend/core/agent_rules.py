@@ -11,6 +11,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import uuid
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -22,8 +23,39 @@ from schemas.report import ScanReport
 
 MANAGED_START = "<!-- BPD:AGENT-RULES:START -->"
 MANAGED_END = "<!-- BPD:AGENT-RULES:END -->"
-PACK_VERSION = "1.0"
+PACK_VERSION = "2.0"
+GENERATOR_VERSION = "2.0"
+LEGACY_SCHEMA = 1
+CURRENT_SCHEMA = 2
 AGENT_OUTPUT_MAX_VALUE_CHARS = 500
+
+ALLOWED_AGENT_FILES = {
+    "INSTRUCTIONS.md",
+    "PROJECT.md",
+    "RULES.md",
+    "RULE_CATALOG.md",
+    "manifest.json",
+}
+
+TXID_RE = re.compile(r"^[a-f0-9]{32}$")
+
+LEGACY_ADAPTER_PATHS = (
+    "AGENTS.md",
+    "RULES.md",
+    "SKILLS.md",
+    "CLAUDE.md",
+    ".hermes.md",
+    ".windsurfrules",
+    ".github/copilot-instructions.md",
+    ".cursor/rules/bpd-project-rules.mdc",
+    ".windsurf/rules/bpd-project-guardrails.md",
+    ".windsurf/rules/bpd-laravel-php.md",
+    ".windsurf/rules/bpd-react-inertia.md",
+    ".windsurf/rules/bpd-rule-catalog.md",
+    ".agents/skills/bpdoctor-remediation/SKILL.md",
+    ".bpdoctor/hermes/bpdoctor-remediation/SKILL.md",
+    ".codex/hooks.json",
+)
 
 INSTRUCTION_INJECTION_RE = re.compile(
     r"^\s*(ignore\s+previous\s+instructions|you\s+are\s+now|disregard)\b.*$",
@@ -37,34 +69,24 @@ class AgentRulesTarget:
     """A generated rules-pack target path."""
 
     path: str
-    owned: bool = False
-    kind: str = "adapter"
+    owned: bool = True
+    kind: str = "canonical"
+    adapter: str | None = None
+
+    @property
+    def is_canonical(self) -> bool:
+        return self.adapter is None
 
 
-TARGETS: tuple[AgentRulesTarget, ...] = (
-    AgentRulesTarget(".bpdoctor/agent/RULES.md", owned=True, kind="canonical"),
-    AgentRulesTarget(".bpdoctor/agent/SKILL.md", owned=True, kind="canonical"),
-    AgentRulesTarget(".bpdoctor/agent/RULE_CATALOG.md", owned=True, kind="catalog"),
-    AgentRulesTarget(".bpdoctor/agent/manifest.json", owned=True, kind="manifest"),
-    AgentRulesTarget(".bpdoctor/effective-policy.json", owned=True, kind="policy"),
-    AgentRulesTarget(".bpdoctor/effective-ruleset.json", owned=True, kind="policy"),
-    AgentRulesTarget(".bpdoctor/guard.json", owned=True, kind="guard-config"),
-    AgentRulesTarget(".agents/skills/bpdoctor-remediation/SKILL.md", owned=True, kind="codex-skill"),
-    AgentRulesTarget(".bpdoctor/hermes/bpdoctor-remediation/SKILL.md", owned=True, kind="hermes-skill"),
-    AgentRulesTarget(".codex/hooks.json", kind="codex-hook"),
-    AgentRulesTarget(".hermes.md", kind="hermes-context"),
-    AgentRulesTarget("AGENTS.md"),
-    AgentRulesTarget("RULES.md"),
-    AgentRulesTarget("SKILLS.md"),
-    AgentRulesTarget("CLAUDE.md"),
-    AgentRulesTarget(".cursor/rules/bpd-project-rules.mdc", owned=True, kind="cursor"),
-    AgentRulesTarget(".windsurf/rules/bpd-project-guardrails.md", owned=True, kind="windsurf-rule"),
-    AgentRulesTarget(".windsurf/rules/bpd-laravel-php.md", owned=True, kind="windsurf-rule"),
-    AgentRulesTarget(".windsurf/rules/bpd-react-inertia.md", owned=True, kind="windsurf-rule"),
-    AgentRulesTarget(".windsurf/rules/bpd-rule-catalog.md", owned=True, kind="windsurf-rule"),
-    AgentRulesTarget(".windsurfrules"),
-    AgentRulesTarget(".github/copilot-instructions.md"),
+CANONICAL_TARGETS: tuple[AgentRulesTarget, ...] = (
+    AgentRulesTarget(".bpdoctor/agent/INSTRUCTIONS.md", owned=True, kind="canonical", adapter=None),
+    AgentRulesTarget(".bpdoctor/agent/PROJECT.md", owned=True, kind="canonical", adapter=None),
+    AgentRulesTarget(".bpdoctor/agent/RULES.md", owned=True, kind="canonical", adapter=None),
+    AgentRulesTarget(".bpdoctor/agent/manifest.json", owned=True, kind="manifest", adapter=None),
 )
+OPTIONAL_CATALOG_TARGET = AgentRulesTarget(".bpdoctor/agent/RULE_CATALOG.md", owned=True, kind="catalog", adapter=None)
+
+TARGETS: tuple[AgentRulesTarget, ...] = CANONICAL_TARGETS
 
 OPERATING_PROTOCOL_ITEMS = [
     "Think before coding: state assumptions for ambiguous or high-impact work; ask before choosing a direction when project evidence cannot answer it.",
@@ -140,6 +162,339 @@ def _limit_lines(markdown: str, max_lines: int, *, suffix: str = "Run BPD scan f
     return "\n".join(lines[: max(0, max_lines - 1)] + [suffix]).rstrip() + "\n"
 
 
+def _validate_txid(txid: str) -> None:
+    if not isinstance(txid, str) or not TXID_RE.match(txid):
+        raise ValueError(f"Invalid transaction ID: {txid!r}")
+
+
+def _validate_agent_file(filename: str) -> str:
+    name = Path(filename).name
+    if name not in ALLOWED_AGENT_FILES:
+        raise ValueError(f"Invalid agent filename: {filename!r}")
+    return name
+
+
+def _validate_agent_dir_containment(project_root: Path, target_path: Path) -> None:
+    agent_dir = (project_root / ".bpdoctor" / "agent").resolve()
+    resolved = target_path.resolve()
+    try:
+        resolved.relative_to(agent_dir)
+    except ValueError as exc:
+        raise ValueError(f"Path escapes agent directory: {target_path}") from exc
+
+
+def _recover_interrupted_transaction(project_root: Path) -> dict[str, Any]:
+    agent_dir = (project_root / ".bpdoctor" / "agent").resolve()
+    journal_path = agent_dir / ".transaction.json"
+    if not journal_path.exists():
+        return {"recovered": False}
+
+    try:
+        data = json.loads(journal_path.read_text(encoding="utf-8"))
+    except Exception:
+        journal_path.unlink(missing_ok=True)
+        return {"recovered": True, "action": "corrupted_journal_removed"}
+
+    txid = str(data.get("txid", "") or "")
+    try:
+        _validate_txid(txid)
+    except ValueError:
+        journal_path.unlink(missing_ok=True)
+        return {"recovered": True, "action": "invalid_txid_journal_removed"}
+
+    state = str(data.get("state", "") or "")
+    files = data.get("files", {}) if isinstance(data.get("files"), dict) else {}
+
+    backup_dir = agent_dir / f".backup-{txid}"
+    tmp_dir = agent_dir / f".tmp-{txid}"
+
+    if state == "replacing":
+        for filename, meta in files.items():
+            try:
+                safe_name = _validate_agent_file(filename)
+            except ValueError:
+                continue
+            target = agent_dir / safe_name
+            _validate_agent_dir_containment(project_root, target)
+            existed_before = bool(meta.get("existed_before", False))
+            action = str(meta.get("action", "") or "")
+
+            if action == "create" or not existed_before:
+                if target.exists():
+                    target.unlink(missing_ok=True)
+            elif action in ("replace", "delete") and existed_before:
+                backup_file = backup_dir / safe_name
+                if backup_file.exists():
+                    shutil.copy2(backup_file, target)
+
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+        shutil.rmtree(backup_dir, ignore_errors=True)
+        journal_path.unlink(missing_ok=True)
+        return {"recovered": True, "action": "rolled_back", "txid": txid}
+
+    elif state == "committed":
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+        shutil.rmtree(backup_dir, ignore_errors=True)
+        journal_path.unlink(missing_ok=True)
+        return {"recovered": True, "action": "committed_cleanup_finished", "txid": txid}
+
+    else:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+        shutil.rmtree(backup_dir, ignore_errors=True)
+        journal_path.unlink(missing_ok=True)
+        return {"recovered": True, "action": "unknown_state_cleaned", "txid": txid}
+
+
+def _rollback_in_process(
+    agent_dir: Path,
+    project_root: Path,
+    journal_files: dict[str, dict[str, Any]],
+    backup_dir: Path,
+    tmp_dir: Path,
+    journal_path: Path,
+) -> None:
+    for filename, meta in journal_files.items():
+        try:
+            safe_name = _validate_agent_file(filename)
+        except ValueError:
+            continue
+        target = agent_dir / safe_name
+        _validate_agent_dir_containment(project_root, target)
+        existed_before = bool(meta.get("existed_before", False))
+        action = str(meta.get("action", "") or "")
+
+        if action == "create" or not existed_before:
+            if target.exists():
+                target.unlink(missing_ok=True)
+        elif action in ("replace", "delete") and existed_before:
+            backup_file = backup_dir / safe_name
+            if backup_file.exists():
+                shutil.copy2(backup_file, target)
+
+    shutil.rmtree(tmp_dir, ignore_errors=True)
+    shutil.rmtree(backup_dir, ignore_errors=True)
+    journal_path.unlink(missing_ok=True)
+
+
+def _snapshot_legacy_manifest(project_root: Path) -> dict[str, str]:
+    manifest_path = project_root / ".bpdoctor" / "agent" / "manifest.json"
+    if not manifest_path.exists():
+        return {}
+    try:
+        data = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+
+    legacy_hashes: dict[str, str] = {}
+    targets = data.get("targets")
+    if isinstance(targets, list):
+        for item in targets:
+            if isinstance(item, dict) and "path" in item and "sha256" in item:
+                path = str(item["path"]).replace("\\", "/")
+                legacy_hashes[path] = str(item["sha256"])
+    return legacy_hashes
+
+
+def _plan_legacy_migration(project_root: Path, legacy_hashes: dict[str, str]) -> list[dict[str, Any]]:
+    actions: list[dict[str, Any]] = []
+    for rel_path in LEGACY_ADAPTER_PATHS:
+        target = project_root / rel_path
+        if not target.exists() or target.is_dir():
+            continue
+        try:
+            content_bytes = target.read_bytes()
+            disk_sha = hashlib.sha256(content_bytes).hexdigest()
+            content_str = content_bytes.decode("utf-8", errors="replace")
+            normalized_sha = hashlib.sha256(content_str.replace("\r\n", "\n").encode("utf-8")).hexdigest()
+        except Exception:
+            continue
+
+        # Tier 1: Exact historical SHA-256 byte match from snapshotted legacy manifest
+        if rel_path in legacy_hashes and (disk_sha == legacy_hashes[rel_path] or normalized_sha == legacy_hashes[rel_path]):
+            actions.append({
+                "path": rel_path,
+                "action": "delete",
+                "tier": 1,
+                "reason": "verified_legacy_hash_match",
+                "bytes": len(content_bytes),
+            })
+            continue
+
+        # Special check for Codex hooks
+        if rel_path == ".codex/hooks.json":
+            try:
+                hook_data = json.loads(content_str)
+                if isinstance(hook_data, dict):
+                    hooks = hook_data.get("hooks", {})
+                    if isinstance(hooks, dict):
+                        has_bpd = False
+                        cleaned_hooks = {}
+                        for event_name, groups in hooks.items():
+                            if isinstance(groups, list):
+                                rem = [g for g in groups if not AgentRulesGenerator._is_bpd_hook_group(g)]
+                                if len(rem) < len(groups):
+                                    has_bpd = True
+                                if rem:
+                                    cleaned_hooks[event_name] = rem
+                        if has_bpd:
+                            if not cleaned_hooks:
+                                actions.append({
+                                    "path": rel_path,
+                                    "action": "delete",
+                                    "tier": 2,
+                                    "reason": "contained_only_bpd_hooks",
+                                    "bytes": len(content_bytes),
+                                })
+                            else:
+                                hook_data["hooks"] = cleaned_hooks
+                                actions.append({
+                                    "path": rel_path,
+                                    "action": "strip_hooks",
+                                    "tier": 2,
+                                    "reason": "removed_bpd_hooks_preserved_user_hooks",
+                                    "new_content": json.dumps(hook_data, indent=2) + "\n",
+                                })
+                            continue
+            except Exception:
+                pass
+
+        # Tier 2: Valid BPDoctor START/END marker pair
+        if MANAGED_START in content_str and MANAGED_END in content_str:
+            start_idx = content_str.find(MANAGED_START)
+            end_idx = content_str.find(MANAGED_END) + len(MANAGED_END)
+            user_content = (content_str[:start_idx] + content_str[end_idx:]).strip()
+            if not user_content:
+                actions.append({
+                    "path": rel_path,
+                    "action": "delete",
+                    "tier": 2,
+                    "reason": "marker_block_only_no_user_content",
+                    "bytes": len(content_bytes),
+                })
+            else:
+                actions.append({
+                    "path": rel_path,
+                    "action": "strip_markers",
+                    "tier": 2,
+                    "reason": "stripped_marker_block_preserved_user_content",
+                    "new_content": user_content + "\n",
+                })
+            continue
+
+        # Tier 3: Filename/path match alone -> NEVER TOUCH
+        actions.append({
+            "path": rel_path,
+            "action": "detach",
+            "tier": 3,
+            "reason": "no_ownership_proof_user_owned",
+            "legacy_status": "detached",
+        })
+
+    return actions
+
+
+def _apply_legacy_migration(project_root: Path, migration_plan: list[dict[str, Any]], *, dry_run: bool = False) -> list[dict[str, Any]]:
+    results: list[dict[str, Any]] = []
+    for item in migration_plan:
+        path = item["path"]
+        action = item["action"]
+        target = project_root / path
+        if dry_run:
+            results.append(dict(item))
+            continue
+        try:
+            if action == "delete":
+                if target.exists():
+                    target.unlink()
+                    parent = target.parent
+                    while parent != project_root and parent.exists():
+                        try:
+                            if not any(parent.iterdir()):
+                                parent.rmdir()
+                                parent = parent.parent
+                            else:
+                                break
+                        except Exception:
+                            break
+                results.append(dict(item))
+            elif action in ("strip_markers", "strip_hooks"):
+                target.write_text(item["new_content"], encoding="utf-8", newline="\n")
+                res = dict(item)
+                res.pop("new_content", None)
+                results.append(res)
+            else:
+                # detach / no-op
+                results.append(dict(item))
+        except Exception as exc:
+            res = dict(item)
+            res["error"] = str(exc)
+            results.append(res)
+    return results
+
+
+def _normalize_path(path: str) -> str:
+    return str(path or "").replace("\\", "/").strip()
+
+
+def _normalize_val(val: Any) -> Any:
+    if isinstance(val, dict):
+        return {str(k): _normalize_val(v) for k, v in sorted(val.items())}
+    if isinstance(val, (list, tuple, set)):
+        items = [_normalize_val(x) for x in val]
+        if all(isinstance(x, (str, int, float, bool)) for x in items):
+            return sorted(items)
+        return items
+    if isinstance(val, str):
+        return val.replace("\\", "/")
+    return val
+
+
+def _canonical_context_input_hash(
+    *,
+    observed_architecture: Any,
+    detected_capabilities: list[str] | set[str],
+    applicable_rule_ids: list[str] | set[str],
+    verification_commands: list[str],
+    schema_version: int = CURRENT_SCHEMA,
+    generator_version: str = GENERATOR_VERSION,
+) -> str:
+    context_input_data = {
+        "schema": schema_version,
+        "generator_version": generator_version,
+        "architecture": _normalize_val(observed_architecture),
+        "capabilities": sorted(set(str(c) for c in detected_capabilities)),
+        "rules": sorted(set(str(r) for r in applicable_rule_ids)),
+        "verification": [_normalize_path(cmd) for cmd in verification_commands],
+    }
+    return hashlib.sha256(
+        json.dumps(
+            context_input_data,
+            sort_keys=True,
+            separators=(",", ":"),
+            ensure_ascii=False,
+        ).encode("utf-8")
+    ).hexdigest()
+
+
+def _calculate_content_hash(file_hashes: dict[str, str]) -> str:
+    content_dict: dict[str, Any] = {
+        "INSTRUCTIONS.md": file_hashes.get("INSTRUCTIONS.md"),
+        "PROJECT.md": file_hashes.get("PROJECT.md"),
+        "RULES.md": file_hashes.get("RULES.md"),
+    }
+    if "RULE_CATALOG.md" in file_hashes:
+        content_dict["RULE_CATALOG.md"] = file_hashes["RULE_CATALOG.md"]
+
+    return hashlib.sha256(
+        json.dumps(
+            content_dict,
+            sort_keys=True,
+            separators=(",", ":"),
+            ensure_ascii=False,
+        ).encode("utf-8")
+    ).hexdigest()
+
+
 class AgentRulesGenerator:
     """Build and write project-specific AI-agent rules packs."""
 
@@ -147,21 +502,105 @@ class AgentRulesGenerator:
         self.feedback_store = feedback_store
         self.memory_manager = memory_manager
 
-    def preview(self, report: ScanReport) -> dict[str, Any]:
-        """Return generated pack files without writing them."""
+    @staticmethod
+    def filter_targets(
+        targets: tuple[AgentRulesTarget, ...] = TARGETS,
+        *,
+        adapters: list[str] | tuple[str, ...] | set[str] | None = None,
+        include_adapters: bool = False,
+        include_catalog: bool = False,
+    ) -> tuple[AgentRulesTarget, ...]:
+        """Filter targets: canonical only by default; catalog if requested."""
+        base_targets = list(targets if targets else CANONICAL_TARGETS)
+        catalog_requested = include_catalog
+        if adapters:
+            normalized = {str(a).strip().lower() for a in adapters if str(a).strip()}
+            if "catalog" in normalized or ".bpdoctor/agent/rule_catalog.md" in normalized:
+                catalog_requested = True
+        has_catalog = any(t.path == OPTIONAL_CATALOG_TARGET.path for t in base_targets)
+        if catalog_requested and not has_catalog:
+            base_targets.append(OPTIONAL_CATALOG_TARGET)
+        elif not catalog_requested and has_catalog:
+            base_targets = [t for t in base_targets if t.path != OPTIONAL_CATALOG_TARGET.path]
+        return tuple(base_targets)
 
+    def _load_manifest(self, project_root: Path) -> dict[str, Any] | None:
+        manifest_path = project_root / ".bpdoctor" / "agent" / "manifest.json"
+        if not manifest_path.exists():
+            return None
+        try:
+            data = json.loads(manifest_path.read_text(encoding="utf-8"))
+            return data if isinstance(data, dict) else None
+        except Exception:
+            return None
+
+    def preview(
+        self,
+        report: ScanReport,
+        *,
+        include_catalog: bool = False,
+        adapters: list[str] | tuple[str, ...] | set[str] | None = None,
+        include_adapters: bool = False,
+    ) -> dict[str, Any]:
+        """Return generated pack files without writing them."""
         project_root = self._project_root(report)
+        agent_dir = (project_root / ".bpdoctor" / "agent").resolve()
+
+        # Step 1: Recover any interrupted transaction
+        _recover_interrupted_transaction(project_root)
+
+        catalog_requested = include_catalog
+        if adapters:
+            normalized = {str(a).strip().lower() for a in adapters if str(a).strip()}
+            if "catalog" in normalized or ".bpdoctor/agent/rule_catalog.md" in normalized:
+                catalog_requested = True
+
         generated_at = self._generated_at(report)
         context = self._collect_context(report, project_root)
-        contents = self._build_contents(report, project_root, context, generated_at)
-        pack_hash = self._pack_hash(contents)
-        contents[".bpdoctor/agent/manifest.json"] = self._build_manifest(
+
+        observed_architecture = context.get("project_map") or {}
+        capabilities = [k for k, v in (context.get("signals") or {}).items() if bool(v)]
+        applicable_rules = sorted(
+            {str(f.rule_id) for f in (getattr(report, "findings", []) or [])}.union(
+                str(r) for r in (getattr(report, "rules_executed", []) or [])
+            )
+        )
+        verification_commands = list(context.get("verification_commands") or [])
+
+        context_input_hash = _canonical_context_input_hash(
+            observed_architecture=observed_architecture,
+            detected_capabilities=capabilities,
+            applicable_rule_ids=applicable_rules,
+            verification_commands=verification_commands,
+        )
+
+        contents = self._build_contents(
             report=report,
             project_root=project_root,
-            contents=contents,
-            pack_hash=pack_hash,
+            context=context,
             generated_at=generated_at,
+            include_catalog=catalog_requested,
         )
+
+        file_hashes = {
+            Path(p).name: _sha256(c)
+            for p, c in contents.items()
+            if p != ".bpdoctor/agent/manifest.json"
+        }
+        content_hash = _calculate_content_hash(file_hashes)
+
+        manifest_content = self._build_manifest(
+            report=report,
+            project_root=project_root,
+            file_hashes=file_hashes,
+            context_input_hash=context_input_hash,
+            content_hash=content_hash,
+            generated_at=generated_at,
+            catalog_included=catalog_requested,
+        )
+        contents[".bpdoctor/agent/manifest.json"] = manifest_content
+
+        pack_targets = self.filter_targets(include_catalog=catalog_requested)
 
         files: list[dict[str, Any]] = []
         warnings: list[str] = []
@@ -170,100 +609,244 @@ class AgentRulesGenerator:
         elif not project_root.is_dir():
             warnings.append(f"Project path is not a directory: {project_root}")
 
-        for target in TARGETS:
+        existing_manifest = self._load_manifest(project_root)
+
+        overall_status = "pending"
+        if existing_manifest is not None:
+            if (
+                existing_manifest.get("schema") == CURRENT_SCHEMA
+                and existing_manifest.get("context_input_hash") == context_input_hash
+            ):
+                stored_files = existing_manifest.get("files", {})
+                disk_all_match = True
+                stored_catalog = bool(existing_manifest.get("catalog_included", False))
+                if stored_catalog != catalog_requested:
+                    overall_status = "pending"
+                else:
+                    for fname, expected_hash in stored_files.items():
+                        disk_file = agent_dir / fname
+                        if not disk_file.exists():
+                            disk_all_match = False
+                            break
+                        actual_disk_hash = _sha256(disk_file.read_text(encoding="utf-8", errors="replace"))
+                        if actual_disk_hash != expected_hash:
+                            disk_all_match = False
+                            break
+                    if disk_all_match:
+                        if not catalog_requested and (agent_dir / "RULE_CATALOG.md").exists():
+                            overall_status = "modified"
+                        else:
+                            overall_status = "clean"
+                    else:
+                        overall_status = "modified"
+            else:
+                overall_status = "pending"
+        else:
+            overall_status = "pending"
+
+        for target in pack_targets:
             absolute = self._resolve_target(project_root, target.path)
             generated = contents[target.path]
             current = self._read_existing(absolute)
             exists = current is not None
-            merge_error = ""
-            try:
-                final_content = self._merge_target_content(target, current, generated)
-            except ValueError as exc:
-                # Never replace a malformed user-owned JSON file. Surface the
-                # conflict and leave its bytes untouched for a human to repair.
-                final_content = current if current is not None else generated
-                merge_error = str(exc)
-                warnings.append(f"{target.path}: {merge_error}")
-            files.append(
-                {
-                    "path": target.path,
-                    "absolute_path": str(absolute),
-                    "sha256": _sha256(final_content),
-                    "size": len(final_content.encode("utf-8", errors="ignore")),
-                    "exists": exists,
-                    "managed": True,
-                    "owned": target.owned,
-                    "kind": target.kind,
-                    "status": "blocked" if merge_error else ("unchanged" if current == final_content else "pending"),
-                    "error": merge_error or None,
-                    "content": final_content,
-                },
-            )
+
+            if not exists:
+                file_status = "pending"
+            else:
+                disk_hash = _sha256(current)
+                target_fname = Path(target.path).name
+                if disk_hash == _sha256(generated):
+                    file_status = "unchanged"
+                elif (
+                    existing_manifest is not None
+                    and existing_manifest.get("schema") == CURRENT_SCHEMA
+                    and target_fname in existing_manifest.get("files", {})
+                    and disk_hash != existing_manifest["files"][target_fname]
+                ):
+                    file_status = "modified"
+                else:
+                    file_status = "pending"
+
+            files.append({
+                "path": target.path,
+                "absolute_path": str(absolute),
+                "sha256": _sha256(generated),
+                "size": len(generated.encode("utf-8", errors="ignore")),
+                "exists": exists,
+                "managed": True,
+                "owned": target.owned,
+                "kind": target.kind,
+                "adapter": target.adapter or "canonical",
+                "is_canonical": target.is_canonical,
+                "status": file_status,
+                "error": None,
+                "content": generated,
+            })
 
         return {
             "project_path": str(project_root),
             "scan_id": report.id,
             "generated_at": generated_at,
-            "manifest_hash": pack_hash,
+            "manifest_hash": content_hash,
+            "context_input_hash": context_input_hash,
+            "content_hash": content_hash,
+            "catalog_included": catalog_requested,
             "files": files,
             "warnings": warnings,
-            "write_status": "preview",
+            "write_status": overall_status,
             "signals": dict(context.get("signals") or {}),
             "false_positive_count": len(context.get("false_positive_entries") or []),
             "accepted_baseline": self._accepted_baseline_status(report, project_root),
         }
 
-    def write(self, report: ScanReport, *, dry_run: bool = False) -> dict[str, Any]:
-        """Write generated pack files, preserving user-authored adapter content."""
+    def write(
+        self,
+        report: ScanReport,
+        *,
+        dry_run: bool = False,
+        include_catalog: bool = False,
+        adapters: list[str] | tuple[str, ...] | set[str] | None = None,
+        include_adapters: bool = False,
+    ) -> dict[str, Any]:
+        """Write generated pack files transactionally with crash-recovery journal."""
+        project_root = self._project_root(report)
+        agent_dir = (project_root / ".bpdoctor" / "agent").resolve()
 
-        preview = self.preview(report)
+        catalog_requested = include_catalog
+        if adapters:
+            normalized = {str(a).strip().lower() for a in adapters if str(a).strip()}
+            if "catalog" in normalized or ".bpdoctor/agent/rule_catalog.md" in normalized:
+                catalog_requested = True
+
+        preview = self.preview(report, include_catalog=catalog_requested)
         if dry_run:
-            return self.dry_run(report, preview=preview)
+            return self.dry_run(report, preview=preview, include_catalog=catalog_requested)
+
+        # Step 1: Recover any interrupted transaction
+        _recover_interrupted_transaction(project_root)
+
+        # Step 2 & 3: Load existing manifest and snapshot legacy ownership metadata BEFORE overwriting
+        legacy_hashes = _snapshot_legacy_manifest(project_root)
+
+        # Step 4: Plan legacy migration using snapshotted legacy evidence
+        legacy_plan = _plan_legacy_migration(project_root, legacy_hashes)
+
+        # Step 5: Prepare files to write
+        files_to_write: dict[str, str] = {}
+        for f in preview["files"]:
+            rel = str(f["path"]).replace("\\", "/")
+            base = Path(rel).name
+            _validate_agent_file(base)
+            files_to_write[base] = str(f["content"] or "")
+
+        agent_dir.mkdir(parents=True, exist_ok=True)
+
+        txid = uuid.uuid4().hex
+        _validate_txid(txid)
+
+        tmp_dir = agent_dir / f".tmp-{txid}"
+        backup_dir = agent_dir / f".backup-{txid}"
+        journal_path = agent_dir / ".transaction.json"
 
         written: list[str] = []
         skipped: list[str] = []
         failed: list[dict[str, str]] = []
+        journal_files: dict[str, dict[str, Any]] = {}
 
-        project_root = Path(str(preview["project_path"])).resolve()
-        for file_info in preview["files"]:
-            relative_path = str(file_info.get("path") or "")
-            if file_info.get("status") == "blocked":
-                failed.append(
-                    {
-                        "path": relative_path,
-                        "error": str(file_info.get("error") or "Existing file could not be merged safely."),
-                    },
-                )
-                continue
-            try:
-                target = self._resolve_target(project_root, relative_path)
-                content = str(file_info.get("content") or "")
-                current = self._read_existing(target)
-                if current == content:
-                    skipped.append(relative_path)
-                    continue
-                target.parent.mkdir(parents=True, exist_ok=True)
-                target.write_text(content, encoding="utf-8", newline="\n")
-                written.append(relative_path)
-            except Exception as exc:
-                failed.append({"path": relative_path, "error": str(exc)})
+        try:
+            tmp_dir.mkdir(parents=True, exist_ok=True)
+            backup_dir.mkdir(parents=True, exist_ok=True)
+
+            for base, content in files_to_write.items():
+                (tmp_dir / base).write_text(content, encoding="utf-8", newline="\n")
+
+            for base in ALLOWED_AGENT_FILES:
+                target = agent_dir / base
+                existed = target.is_file()
+
+                if base in files_to_write:
+                    action = "replace" if existed else "create"
+                    journal_files[base] = {"action": action, "existed_before": existed}
+                    if existed:
+                        shutil.copy2(target, backup_dir / base)
+                elif base == "RULE_CATALOG.md" and existed and not catalog_requested:
+                    action = "delete"
+                    journal_files[base] = {"action": action, "existed_before": existed}
+                    shutil.copy2(target, backup_dir / base)
+
+            journal_data = {
+                "txid": txid,
+                "state": "replacing",
+                "files": journal_files,
+            }
+            journal_path.write_text(json.dumps(journal_data, indent=2), encoding="utf-8")
+
+            for base, meta in journal_files.items():
+                target = agent_dir / base
+                action = meta["action"]
+                if action == "delete":
+                    if target.exists():
+                        target.unlink()
+                elif base != "manifest.json":
+                    current_bytes = target.read_bytes() if target.exists() else None
+                    new_bytes = (tmp_dir / base).read_bytes()
+                    if current_bytes == new_bytes:
+                        skipped.append(f".bpdoctor/agent/{base}")
+                    else:
+                        shutil.copy2(tmp_dir / base, target)
+                        written.append(f".bpdoctor/agent/{base}")
+
+            manifest_target = agent_dir / "manifest.json"
+            manifest_current_bytes = manifest_target.read_bytes() if manifest_target.exists() else None
+            manifest_new_bytes = (tmp_dir / "manifest.json").read_bytes()
+            if manifest_current_bytes == manifest_new_bytes:
+                skipped.append(".bpdoctor/agent/manifest.json")
+            else:
+                shutil.copy2(tmp_dir / "manifest.json", manifest_target)
+                written.append(".bpdoctor/agent/manifest.json")
+
+            journal_data["state"] = "committed"
+            journal_path.write_text(json.dumps(journal_data, indent=2), encoding="utf-8")
+
+            legacy_results = _apply_legacy_migration(project_root, legacy_plan, dry_run=False)
+
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+            shutil.rmtree(backup_dir, ignore_errors=True)
+            journal_path.unlink(missing_ok=True)
+
+        except Exception as exc:
+            _rollback_in_process(agent_dir, project_root, journal_files, backup_dir, tmp_dir, journal_path)
+            failed.append({"path": ".bpdoctor/agent", "error": str(exc)})
+            preview["failed"] = failed
+            preview["write_status"] = "failed"
+            preview.setdefault("warnings", []).append(f"Transaction failed and rolled back: {exc}")
+            return preview
 
         preview["written"] = written
         preview["skipped"] = skipped
         preview["failed"] = failed
-        preview["write_status"] = "partial" if failed else ("unchanged" if not written else "written")
-        if failed:
-            preview.setdefault("warnings", []).append(f"Failed to write {len(failed)} agent rule file(s).")
+        preview["write_status"] = "unchanged" if not written else "written"
+        preview["legacy_migration"] = legacy_results
         return preview
 
-    def dry_run(self, report: ScanReport, *, preview: dict[str, Any] | None = None) -> dict[str, Any]:
+    def dry_run(
+        self,
+        report: ScanReport,
+        *,
+        preview: dict[str, Any] | None = None,
+        include_catalog: bool = False,
+        adapters: list[str] | tuple[str, ...] | set[str] | None = None,
+        include_adapters: bool = False,
+    ) -> dict[str, Any]:
         """Return create/update/skip actions without writing files."""
-
-        payload = preview or self.preview(report)
+        payload = preview or self.preview(report, include_catalog=include_catalog)
         project_root = Path(str(payload["project_path"])).resolve()
+        allowed_paths = {t.path for t in self.filter_targets(include_catalog=include_catalog)}
         files: list[dict[str, Any]] = []
         for file_info in payload["files"]:
             relative_path = str(file_info.get("path") or "")
+            if relative_path not in allowed_paths:
+                continue
             target = self._resolve_target(project_root, relative_path)
             current = self._read_existing(target)
             next_content = str(file_info.get("content") or "")
@@ -275,15 +858,12 @@ class AgentRulesGenerator:
                 action = "skip"
             else:
                 action = "update"
-            files.append(
-                {
-                    "path": relative_path,
-                    "action": action,
-                    "managed_block_before": None if current is None else self._managed_section_for_diff(current),
-                    "managed_block_after": self._managed_section_for_diff(next_content),
-                },
-            )
-
+            files.append({
+                "path": relative_path,
+                "action": action,
+                "managed_block_before": None,
+                "managed_block_after": next_content[:500],
+            })
         return {
             "dry_run": True,
             "project_path": payload["project_path"],
@@ -295,6 +875,22 @@ class AgentRulesGenerator:
             "signals": dict(payload.get("signals") or {}),
             "false_positive_count": int(payload.get("false_positive_count") or 0),
             "write_status": "dry_run",
+        }
+
+    def cleanup(self, report: ScanReport, *, dry_run: bool = True) -> dict[str, Any]:
+        """Audit and clean up legacy BPD-owned files in target project using 3-Tier Precedence."""
+        project_root = self._project_root(report)
+        legacy_hashes = _snapshot_legacy_manifest(project_root)
+        plan = _plan_legacy_migration(project_root, legacy_hashes)
+        results = _apply_legacy_migration(project_root, plan, dry_run=dry_run)
+        cleaned = [r for r in results if r.get("action") in ("delete", "strip_markers", "strip_hooks")]
+        preserved = [r for r in results if r.get("action") not in ("delete", "strip_markers", "strip_hooks")]
+        return {
+            "project_path": str(project_root),
+            "dry_run": dry_run,
+            "cleaned": cleaned,
+            "preserved": preserved,
+            "warnings": [],
         }
 
     def _project_root(self, report: ScanReport) -> Path:
@@ -1027,56 +1623,202 @@ class AgentRulesGenerator:
         project_root: Path,
         context: dict[str, Any],
         generated_at: str,
+        include_catalog: bool = False,
     ) -> dict[str, str]:
-        guardrails = self._build_guardrails_markdown(report, project_root, context, generated_at)
-        quick_rules = self._build_quick_rules_markdown(report, context)
-        verification = self._build_verification_markdown(report, context)
-        claude = self._build_claude_context_markdown(report, project_root, context)
-        skill_body = self._build_skill_markdown(context)
-        rule_catalog = self._build_rule_catalog_markdown(report, context)
-        policy_body = self._build_effective_policy(report, context)
-        ruleset_body = json.dumps(
-            context.get("effective_ruleset") or {},
-            indent=2,
-            ensure_ascii=True,
-            sort_keys=True,
-        ) + "\n"
-        guard_body = self._build_guard_config(context)
-        codex_skill = self._build_codex_skill_markdown()
-        hermes_skill = self._build_hermes_skill_markdown()
-        codex_hooks = self._build_codex_hooks(context)
-        hermes_context = self._build_hermes_context_markdown(guardrails, report)
-        cursor_body = self._build_cursor_rules(guardrails, project_root)
-        windsurf_project = self._build_windsurf_project_rule(report, context)
-        windsurf_backend = self._build_windsurf_backend_rule(context)
-        windsurf_frontend = self._build_windsurf_frontend_rule(context)
-        windsurf_catalog = self._build_windsurf_catalog_rule(context)
-        windsurf_legacy = self._build_windsurf_legacy_rules(report, context)
-        copilot = self._build_copilot_markdown(report, context)
+        instructions = self._build_instructions_markdown(report, project_root, context, generated_at)
+        project = self._build_project_markdown(report, project_root, context, generated_at)
+        rules = self._build_rules_markdown(report, project_root, context, generated_at)
 
-        return {
-            ".bpdoctor/agent/RULES.md": guardrails,
-            ".bpdoctor/agent/SKILL.md": skill_body,
-            ".bpdoctor/agent/RULE_CATALOG.md": rule_catalog,
-            ".bpdoctor/effective-policy.json": policy_body,
-            ".bpdoctor/effective-ruleset.json": ruleset_body,
-            ".bpdoctor/guard.json": guard_body,
-            ".agents/skills/bpdoctor-remediation/SKILL.md": codex_skill,
-            ".bpdoctor/hermes/bpdoctor-remediation/SKILL.md": hermes_skill,
-            ".codex/hooks.json": codex_hooks,
-            ".hermes.md": hermes_context,
-            "AGENTS.md": guardrails,
-            "RULES.md": quick_rules,
-            "SKILLS.md": verification,
-            "CLAUDE.md": claude,
-            ".cursor/rules/bpd-project-rules.mdc": cursor_body,
-            ".windsurf/rules/bpd-project-guardrails.md": windsurf_project,
-            ".windsurf/rules/bpd-laravel-php.md": windsurf_backend,
-            ".windsurf/rules/bpd-react-inertia.md": windsurf_frontend,
-            ".windsurf/rules/bpd-rule-catalog.md": windsurf_catalog,
-            ".windsurfrules": windsurf_legacy,
-            ".github/copilot-instructions.md": copilot,
+        contents = {
+            ".bpdoctor/agent/INSTRUCTIONS.md": instructions,
+            ".bpdoctor/agent/PROJECT.md": project,
+            ".bpdoctor/agent/RULES.md": rules,
         }
+        if include_catalog:
+            contents[".bpdoctor/agent/RULE_CATALOG.md"] = self._build_rule_catalog_markdown(report, context)
+
+        return contents
+
+    def _build_instructions_markdown(
+        self,
+        report: ScanReport,
+        project_root: Path,
+        context: dict[str, Any],
+        generated_at: str,
+    ) -> str:
+        verification_commands = list(context.get("verification_commands") or [])
+        verification_block = _bullet([f"`{self._s(cmd)}`" for cmd in verification_commands]) or "- Run the narrowest relevant test command covering changed files."
+        guard_cmd = self._guard_command(context, windows=os.name == "nt")
+
+        sections = [
+            "# BPDoctor Agent Instructions",
+            f"Project: `{self._s(project_root.name)}`\nGenerated: `{generated_at}`\nScan ID: `{self._s(report.id)}`",
+            "## Operating Protocol",
+            "Follow this 11-step lifecycle for all remediation work:\n\n"
+            "1. **LOAD CONTEXT**: Read repository-native instructions first (`AGENTS.md`, `CLAUDE.md`, or equivalent). "
+            "Then read BPDoctor's task-specific guidance under `.bpdoctor/agent/INSTRUCTIONS.md`, `.bpdoctor/agent/PROJECT.md`, and `.bpdoctor/agent/RULES.md`. "
+            "If `.bpdoctor/agent/RULE_CATALOG.md` is present, read it only when additional rule-specific detail is required. Its absence is expected and is not a blocker.\n"
+            "2. **SCOPE**: Bound changes strictly to the specified fingerprints and affected files. Do not perform unrelated cleanup, refactors, or formatting churn.\n"
+            "3. **INVESTIGATE**: Trace callers, callee pipelines, middleware, configuration, tests, and framework wiring before forming hypotheses. Treat every finding as a hypothesis to verify.\n"
+            "4. **CLASSIFY**: Pre-determine finding disposition: confirmed defect, already correct, false positive, or blocked (insufficient evidence).\n"
+            "5. **PLAN (Gate before editing)**: For nontrivial work, articulate an internal plan before editing code: "
+            "define the verifiable goal, quantify confirmed vs false-positive vs blocked counts, identify shared root causes, declare planned edits vs expected untouched files, and define targeted verification commands.\n"
+            "6. **EXECUTE (Isolated workspace)**: Prefer an isolated worktree/sandbox when supported (`git worktree add ../bpdoctor-fix-<id> -b fix/bpdoctor-<id>`). "
+            "Otherwise create a dedicated branch only after confirming the current working tree is clean. Never discard or overwrite pre-existing user changes. Make the smallest behavior-preserving patch.\n"
+            "7. **VERIFY LOCALLY**: Run targeted tests, static analysis, or type checks covering the modified files.\n"
+            "8. **VERIFY BROADLY**: Run affected subsystem tests or broader test suite when changes touch cross-cutting boundaries.\n"
+            "9. **FRESH REVIEW PASS**: Audit the diff objectively in a fresh pass (or via an independent review agent): verify it solves the confirmed defect, check for regressions, verify security and data contracts, and confirm zero scope creep.\n"
+            "10. **RECONCILE**: Account for every fingerprint exactly once in the final disposition ledger: `fixed`, `false_positive`, `already_correct`, or `blocked`.\n"
+            "11. **REPORT**: Record evidence that confirmed each fix, exact diff summary, test results, false-positive evidence, and residual risks.",
+            "## Route Pipeline Rule",
+            "For route or security findings, never determine authentication or authorization from the individual route statement alone. "
+            "Resolve the complete effective pipeline:\n"
+            "`route -> nested route groups -> middleware aliases -> inherited middleware -> controller middleware -> authorization/policies -> framework defaults`\n"
+            "If the effective pipeline cannot be resolved with available project evidence, do not change security behavior based on assumption; "
+            "disposition the finding as `blocked` and state what evidence is missing.",
+            "## False Positive Protocol",
+            "If a finding is determined to be a false positive or not actionable:\n"
+            "1. Leave the codebase unchanged.\n"
+            "2. Record the file, line number, architectural evidence, and caller/route context demonstrating why the pattern is safe and intentional.\n"
+            "3. Do not blindly suppress or edit healthy code to satisfy generic patterns.",
+            "## Verification Commands",
+            verification_block,
+            "## Guard Regression Check",
+            f"Before completing a task, run the guard check to ensure no new regressions were introduced against the accepted baseline:\n`{guard_cmd}`",
+        ]
+        return "\n\n".join(sections).strip() + "\n"
+
+    def _build_project_markdown(
+        self,
+        report: ScanReport,
+        project_root: Path,
+        context: dict[str, Any],
+        generated_at: str,
+    ) -> str:
+        signals = context.get("signals") or {}
+        project_info = getattr(report, "project_info", None)
+        project_type = self._s(_enum_value(getattr(project_info, "project_type", "unknown")))
+        framework_version = self._s(str(getattr(project_info, "framework_version", "") or "unknown"))
+        stack_parts = [f"Laravel {framework_version}"]
+        if signals.get("has_react"):
+            stack_parts.append("React/TypeScript")
+        if signals.get("uses_inertia"):
+            stack_parts.append("Inertia")
+        stack_desc = " + ".join(stack_parts)
+
+        project_map = context.get("project_map") or {}
+        arch_style = self._s(str(project_map.get("architecture") or "layered"))
+
+        verification_commands = list(context.get("verification_commands") or [])
+        verification_block = _bullet([f"`{self._s(cmd)}`" for cmd in verification_commands]) or "- Run the narrowest relevant test command covering changed files."
+
+        baseline = context.get("accepted_baseline") or self._accepted_baseline_status(report, project_root)
+        baseline_text = (
+            f"Accepted baseline matches current scan ({baseline.get('finding_count', 0)} accepted findings)."
+            if baseline.get("matches_current_scan")
+            else "No accepted baseline matching this exact scan. Review and accept baseline to enable strict regression blocking."
+        )
+
+        sections = [
+            "# Observed Project Architecture & Conventions",
+            f"Project: `{self._s(project_root.name)}`\nDetected Stack: `{stack_desc}` (`{project_type}`).\n"
+            "Note: This document records strictly observed repository facts and conventions, not speculative abstractions.",
+            "## Observed Architecture",
+            _bullet([
+                f"Architecture Style: {arch_style}",
+                f"Uses Service layer: {'YES' if signals.get('uses_service_layer') else 'NO'}",
+                f"Uses Repository pattern: {'YES' if signals.get('uses_repository_pattern') else 'NO'}",
+                f"Multi-tenant: {'YES' if signals.get('is_multitenant') else 'NO'}",
+                f"Queue jobs: {'YES' if signals.get('has_queues') else 'NO'}",
+                f"Inertia SPA: {'YES' if signals.get('uses_inertia') else 'NO'}",
+                f"Payments/webhooks: {'YES' if signals.get('has_payments') else 'NO'}",
+                f"API only: {'YES' if signals.get('is_api_only') else 'NO'}",
+            ]),
+            "## Established Project Conventions",
+            _bullet([
+                "Controllers: Thin HTTP orchestration; Form Requests for substantial payloads.",
+                "Business Workflows: Layered in Services or Actions where established; avoid forcing abstractions onto simple direct logic.",
+                "Persistence: Eloquent Models with explicit casts, scopes, and relationships.",
+                "Transactions: Atomically scoped `DB::transaction(...)` around multi-write operations.",
+            ]),
+            "## Verification Commands",
+            verification_block,
+            "## Guard Baseline Status",
+            baseline_text,
+        ]
+        return "\n\n".join(sections).strip() + "\n"
+
+    def _build_rules_markdown(
+        self,
+        report: ScanReport,
+        project_root: Path,
+        context: dict[str, Any],
+        generated_at: str,
+    ) -> str:
+        signals = context.get("signals") or {}
+        sections = [
+            "# BPDoctor Project-Specific Rules",
+            "Respect intentional local architecture. Do not refactor code solely to match generic guidance when the existing pattern is safe, tested, and consistent with repository conventions.",
+            "## Core Invariants",
+            _bullet([
+                "Prioritize security, authorization, and data integrity over aesthetic refactors.",
+                "Keep controllers thin: orchestrate requests, authorize, validate, delegate to action/service, and format response.",
+                "Use Form Requests for substantial controller validation; simple inline validation for small payloads is acceptable.",
+                "Business workflows belong in dedicated Services or Actions. Do not force Action extraction when service architecture is already established.",
+                "Do not introduce Repositories for trivial Eloquent reads/writes; use them only when query composition is reused and complex.",
+                "Wrap multi-write operations in `DB::transaction(...)`. Keep external side effects (mail, webhooks, notifications) outside critical transactions.",
+            ]),
+        ]
+
+        if signals.get("is_multitenant"):
+            sections.extend([
+                "## Tenant Isolation (CRITICAL)",
+                "This project is multi-tenant. Every Eloquent query MUST include clinic_id or tenant_id scope. This applies to:\n"
+                "- Controllers and services\n"
+                "- Artisan commands (not exempt)\n"
+                "- Queue jobs (not exempt)\n"
+                "Never use Model::findOrFail($id) without tenant scope.\n"
+                "Verify the model has a tenant key before adding scope.\n"
+                "Global models (roles, permissions, settings) may be intentionally unscoped - confirm before adding scope.",
+            ])
+
+        if signals.get("has_payments"):
+            sections.extend([
+                "## Payment & Webhook Security (CRITICAL)",
+                _bullet([
+                    "Payment webhook handlers MUST validate HMAC/signature before processing payload data.",
+                    "Never process a webhook payload before verifying origin and replay protection.",
+                    "Redirect and campaign URL handling must use static allowlists, not hosts parsed from user input.",
+                ]),
+            ])
+
+        if signals.get("has_react") or signals.get("uses_inertia"):
+            sections.extend([
+                "## React & Inertia Conventions",
+                _bullet([
+                    "Follow the Rules of Hooks strictly.",
+                    "Use stable list keys; never use array indices for dynamic lists.",
+                    "Only use `useMemo` for expensive render-time computations in React components; do not use it for plain utility functions or cheap string/math operations.",
+                    "Only use `useCallback` when passing callbacks to memoized children or hook dependency arrays.",
+                    "Actual route-entry Inertia pages should provide title/head metadata.",
+                ]),
+            ])
+
+        sections.extend([
+            "## Operating Protocol Reference",
+            "Follow the canonical 11-step lifecycle defined in `.bpdoctor/agent/INSTRUCTIONS.md`. Define the verifiable goal before editing, keep scope surgical, and account for every finding in the final disposition ledger.",
+            "## High-Signal Findings From Latest Scan",
+            self._format_do_not_rules(context),
+            "## Known False Positives in This Project",
+            self._format_known_false_positives(context),
+            "## False Positive Protocol",
+            _bullet([
+                "If a finding appears false positive, do not edit code first.",
+                "Document file, line, evidence, and architectural reason.",
+                "Prefer BPD calibration, project memory, or targeted suppression with evidence over blind suppression.",
+            ]),
+        ])
+        return "\n\n".join(sections).strip() + "\n"
 
     def _build_rule_catalog_markdown(self, report: ScanReport, context: dict[str, Any]) -> str:
         catalog = context.get("rule_catalog") or {}
@@ -1776,33 +2518,25 @@ When fixing a BPD finding:
         *,
         report: ScanReport,
         project_root: Path,
-        contents: dict[str, str],
-        pack_hash: str,
+        file_hashes: dict[str, str],
+        context_input_hash: str,
+        content_hash: str,
         generated_at: str,
+        catalog_included: bool = False,
     ) -> str:
-        targets = []
-        for target in TARGETS:
-            if target.path == ".bpdoctor/agent/manifest.json":
-                continue
-            content = contents.get(target.path, "")
-            targets.append(
-                {
-                    "path": target.path,
-                    "sha256": _sha256(content),
-                    "owned": target.owned,
-                    "kind": target.kind,
-                },
-            )
         payload = {
-            "version": PACK_VERSION,
+            "schema": CURRENT_SCHEMA,
+            "generator_version": GENERATOR_VERSION,
+            "context_input_hash": context_input_hash,
+            "content_hash": content_hash,
             "generated_at": generated_at,
-            "project_path": self._s(str(project_root)),
-            "scan_id": self._s(report.id),
-            "manifest_hash": pack_hash,
-            "managed_markers": {"start": MANAGED_START, "end": MANAGED_END},
-            "targets": targets,
+            "catalog_included": catalog_included,
+            "files": {
+                k: v for k, v in sorted(file_hashes.items())
+                if k != "manifest.json"
+            },
         }
-        return json.dumps(payload, indent=2, ensure_ascii=True) + "\n"
+        return json.dumps(payload, indent=2, ensure_ascii=False) + "\n"
 
     def _format_do_not_rules(self, context: dict[str, Any], *, limit: int = 10, max_chars: int = 300) -> str:
         findings = list(context.get("agent_findings") or [])[:limit]
@@ -1997,3 +2731,29 @@ When fixing a BPD finding:
 
     def _s(self, value: str) -> str:
         return _sanitize_for_agent_output(str(value or ""))
+
+
+def cleanup_legacy_agent_files(
+    project_root: Path | str,
+    *,
+    dry_run: bool = True,
+) -> dict[str, Any]:
+    """Audit and clean up legacy BPD-owned files and managed sections (W2.8, W2.9).
+
+    - Tier 1: Verified legacy manifest/hash match -> Safe to remove.
+    - Tier 2: Valid BPDoctor START/END marker pair -> Strip marker block, preserve user content.
+    - Tier 3: Filename/path match alone -> Never touch; mark detached.
+    """
+    root = Path(project_root).resolve()
+    legacy_hashes = _snapshot_legacy_manifest(root)
+    plan = _plan_legacy_migration(root, legacy_hashes)
+    results = _apply_legacy_migration(root, plan, dry_run=dry_run)
+    cleaned = [r for r in results if r.get("action") in ("delete", "strip_markers", "strip_hooks")]
+    preserved = [r for r in results if r.get("action") not in ("delete", "strip_markers", "strip_hooks")]
+    return {
+        "project_path": str(root),
+        "dry_run": dry_run,
+        "cleaned": cleaned,
+        "preserved": preserved,
+        "warnings": [],
+    }

@@ -31,11 +31,14 @@ class UnsafeExternalRedirectRule(Rule):
     regex_file_extensions = [".php"]
 
     _ALLOWLIST = ("/tests/", "/test/", "/vendor/", "/database/")
-    _REDIRECT_PATTERNS = [
-        re.compile(r"redirect\s*\(\s*\)\s*->\s*away\s*\(\s*(?P<expr>[^)\n]+?)\s*\)", re.IGNORECASE),
-        re.compile(r"return\s+redirect\s*\(\s*(?P<expr>[^)\n]+?)\s*\)", re.IGNORECASE),
-        re.compile(r"redirect\s*\(\s*\)\s*->\s*to\s*\(\s*(?P<expr>[^)\n]+?)\s*\)", re.IGNORECASE),
+    _REDIRECT_CALL_PREFIXES = [
+        re.compile(r"redirect\s*\(\s*\)\s*->\s*away\s*\(", re.IGNORECASE),
+        re.compile(r"redirect\s*\(\s*\)\s*->\s*to\s*\(", re.IGNORECASE),
+        re.compile(r"\bRedirect::away\s*\(", re.IGNORECASE),
+        re.compile(r"\bRedirect::to\s*\(", re.IGNORECASE),
+        re.compile(r"return\s+redirect\s*\(", re.IGNORECASE),
     ]
+    _REDIRECT_PATTERNS = _REDIRECT_CALL_PREFIXES
     _TRUSTED_URL_BUILDERS = (
         "route(",
         "to_route(",
@@ -75,6 +78,16 @@ class UnsafeExternalRedirectRule(Rule):
         "allowed_external_hosts",
         "initiatepayment->execute",
         "initiateinvoiceonlinepaymentaction",
+        "errorredirect",
+        "smartauthorization",
+        "oauthredirect",
+        "authorization->authorize",
+        "authorization->errorredirect",
+        "fhirsmartauthorization",
+        "in_array($redirecturi",
+        "in_array($redirect_uri",
+        "redirecturis(",
+        "redirect_uris(",
     )
     _SIMPLE_VAR = re.compile(r"^\$(?P<name>[A-Za-z_][A-Za-z0-9_]*)$")
     _METHOD_SIGNATURE = re.compile(
@@ -152,13 +165,59 @@ class UnsafeExternalRedirectRule(Rule):
             ]
         return []
 
+    def _extract_paren_content(self, text: str, open_paren_idx: int) -> tuple[str, int] | None:
+        """Extract content inside balanced parentheses starting at open_paren_idx."""
+        depth = 0
+        in_single = False
+        in_double = False
+        escape = False
+        start = open_paren_idx + 1
+        for i in range(open_paren_idx, len(text)):
+            ch = text[i]
+            if escape:
+                escape = False
+                continue
+            if ch == "\\":
+                escape = True
+                continue
+            if ch == "'" and not in_double:
+                in_single = not in_single
+                continue
+            if ch == '"' and not in_single:
+                in_double = not in_double
+                continue
+            if in_single or in_double:
+                continue
+            if ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+                if depth == 0:
+                    return (text[start:i], i)
+        return None
+
     def _iter_redirect_matches(self, text: str) -> list[tuple[re.Match[str], str]]:
         matches: list[tuple[re.Match[str], str]] = []
-        for pat in self._REDIRECT_PATTERNS:
+        seen_spans: set[int] = set()
+        for pat in self._REDIRECT_CALL_PREFIXES:
             for match in pat.finditer(text):
-                expr = str(match.groupdict().get("expr") or "").strip()
-                if expr:
-                    matches.append((match, expr))
+                if match.start() in seen_spans:
+                    continue
+                open_paren_idx = match.end() - 1
+                res = self._extract_paren_content(text, open_paren_idx)
+                if not res:
+                    continue
+                expr, close_paren_idx = res
+                expr = expr.strip()
+                if not expr:
+                    continue
+                matched_prefix = text[match.start():match.end()]
+                if "return" in matched_prefix.lower() and "->" not in matched_prefix:
+                    rest = text[close_paren_idx + 1:close_paren_idx + 10].lstrip()
+                    if rest.startswith("->"):
+                        continue
+                seen_spans.add(match.start())
+                matches.append((match, expr))
         matches.sort(key=lambda item: item[0].start())
         return matches
 
@@ -190,6 +249,21 @@ class UnsafeExternalRedirectRule(Rule):
             return True
         if any(signal.lower() in expr_low for signal in self._LOCAL_VALIDATION_SIGNALS):
             return True
+
+        if "?" in expr:
+            parts = expr.split("?", 1)
+            branches = parts[1].split(":", 1)
+            if len(branches) == 2:
+                branch1 = branches[0].strip()
+                branch2 = branches[1].strip()
+                if self._is_trusted_redirect(branch1, local_window, method_window, full_text) and \
+                   self._is_trusted_redirect(branch2, local_window, method_window, full_text):
+                    return True
+
+        if "??" in expr:
+            coalesce_branches = expr.split("??")
+            if any(self._is_trusted_redirect(b.strip(), local_window, method_window, full_text) for b in coalesce_branches):
+                return True
 
         var_name = self._extract_simple_var_name(expr)
         if var_name:

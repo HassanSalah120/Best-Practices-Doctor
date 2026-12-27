@@ -69,7 +69,14 @@ class CacheMissingFallbackRule(Rule):
 
             assignment = self._enclosing_assignment(call)
             if assignment is None:
-                report_node = self._direct_unsafe_usage(call) or call
+                direct_unsafe = self._direct_unsafe_usage(call)
+                if direct_unsafe is not None:
+                    report_node = direct_unsafe
+                elif not self._is_safe_unassigned_usage(call, source):
+                    report_node = call
+                else:
+                    continue
+
                 location = (report_node.start_point.row, report_node.start_point.column)
                 if location not in seen_locations:
                     findings.append(self._finding(file_path, report_node.start_point.row + 1))
@@ -229,3 +236,29 @@ class CacheMissingFallbackRule(Rule):
             return False
         receiver = node.children[0]
         return receiver.type == "variable_name" and self._text(receiver, source) == variable
+
+    def _is_safe_unassigned_usage(self, call: tree_sitter.Node, source: bytes) -> bool:
+        current = call.parent
+        while current is not None:
+            if current.type == "binary_expression":
+                text = self._text(current, source)
+                for op in ("!==", "===", "!=", "==", ">=", "<=", ">", "<", "<=>"):
+                    if op in text:
+                        return True
+            if current.type in {"if_statement", "while_statement", "do_statement", "unary_op_expression"}:
+                return True
+            if current.type == "return_statement":
+                method = self._enclosing_node(call, "method_declaration")
+                if method is not None:
+                    method_text = self._text(method, source)
+                    header = method_text.split("{", 1)[0]
+                    if ": mixed" in header or ": ?" in header or "|null" in header or "null|" in header:
+                        return True
+                    if "try {" in method_text and "catch" in method_text:
+                        return True
+                return False
+            if current.type in {"method_declaration", "expression_statement"}:
+                break
+            current = current.parent
+        return False
+

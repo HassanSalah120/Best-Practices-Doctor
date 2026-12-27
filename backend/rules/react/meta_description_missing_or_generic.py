@@ -1,4 +1,4 @@
-﻿"""Compatibility module for MetaDescriptionMissingOrGenericRule."""
+"""Compatibility module for MetaDescriptionMissingOrGenericRule."""
 
 from .react_seo_expansion_rules import MetaDescriptionMissingOrGenericRule
 

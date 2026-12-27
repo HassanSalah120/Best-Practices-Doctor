@@ -1,4 +1,4 @@
-﻿"""Compatibility module for InteractiveAccessibleNameRequiredRule."""
+"""Compatibility module for InteractiveAccessibleNameRequiredRule."""
 
 from .wcag_apg_ast_rules import InteractiveAccessibleNameRequiredRule
 

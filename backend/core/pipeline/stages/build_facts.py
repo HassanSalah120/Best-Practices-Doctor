@@ -122,21 +122,22 @@ class BuildFactsStage:
                     extra={"ruleset_path": request.ruleset_path},
                 )
 
-        if ruleset is None and request.baseline_profile:
+        profile_name = getattr(request, "profile", None) or request.baseline_profile
+        if ruleset is None and profile_name:
             try:
                 from core.ruleset_profiles import get_profile_path
 
-                profile_path = get_profile_path(request.baseline_profile)
+                profile_path = get_profile_path(profile_name)
                 if profile_path:
                     ruleset = Ruleset.load(Path(profile_path))
             except Exception:
                 logger.warning(
-                    "[Pipeline] Unable to load baseline profile ruleset",
-                    extra={"baseline_profile": request.baseline_profile},
+                    "[Pipeline] Unable to load profile ruleset",
+                    extra={"profile": profile_name},
                 )
 
         if ruleset is None:
-            ruleset = Ruleset.load_default(override_path=request.ruleset_path)
+            ruleset = Ruleset.load_default(override_path=request.ruleset_path, profile=profile_name)
 
         return ruleset
 

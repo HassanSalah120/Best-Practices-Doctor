@@ -144,6 +144,11 @@ class JobMissingRetryPolicyRule(Rule):
                     "retry_policy_missing=true",
                     f"side_effect_count={len(side_effect_hits)}",
                 ],
+                metadata={
+                    "overlap_group": "queue-job-resilience",
+                    "overlap_scope": f"{file_path}:{handle_line}:queue-job",
+                    "overlap_rank": 70,
+                },
             ),
         ]
 

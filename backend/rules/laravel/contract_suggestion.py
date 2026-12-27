@@ -5,7 +5,7 @@ Suggests injecting interfaces (contracts) instead of concrete classes.
 """
 from rules.base import Rule
 from schemas.facts import Facts
-from schemas.finding import Category, Finding, Severity
+from schemas.finding import Category, Finding, FindingClassification, Severity
 from schemas.metrics import MethodMetrics
 
 
@@ -37,6 +37,7 @@ class ContractSuggestionRule(Rule):
     description = "Suggests using Interfaces (Contracts) for dependency injection"
     category = Category.ARCHITECTURE
     default_severity = Severity.LOW
+    default_classification = FindingClassification.ADVISORY
     applicable_project_types = ["laravel_api", "laravel_blade", "laravel_inertia_react", "laravel_inertia_vue"]
 
     def analyze(

@@ -1,4 +1,4 @@
-﻿"""Compatibility module for ControlledUncontrolledInputMismatchRule."""
+"""Compatibility module for ControlledUncontrolledInputMismatchRule."""
 
 from .react_gap_expansion_rules import ControlledUncontrolledInputMismatchRule
 

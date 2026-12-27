@@ -96,6 +96,9 @@ class TouchTargetSizeRule(Rule):
                 break
             attrs = m.group("attrs") or ""
             tag = (m.group("tag") or "").lower()
+            # WCAG 2.5.5/2.5.8 exception: standard native checkboxes, radios, and hidden inputs
+            if tag == "input" and re.search(r'type=["\'](?:checkbox|radio|hidden)["\']', attrs, re.IGNORECASE):
+                continue
             width, height, source = self._extract_explicit_size(attrs)
             if width is None or height is None:
                 continue

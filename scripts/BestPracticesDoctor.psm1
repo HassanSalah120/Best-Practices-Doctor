@@ -60,14 +60,29 @@ function Install-NpmDependencies([string]$Dir) {
 
 #endregion
 
-#region Discovery File Handling
+# Centralized Port and Discovery Defaults
+$script:DefaultWebPort = 8000
+$script:DefaultDesktopPort = 50501
+
+function Get-BPDDiscoveryDirs {
+    $dirs = [System.Collections.Generic.List[string]]::new()
+    if ($HOME) {
+        $dirs.Add((Join-Path $HOME ".best-practices-doctor"))
+    }
+    if ($env:APPDATA) {
+        $dirs.Add((Join-Path $env:APPDATA "com.bestpractices.doctor"))
+    }
+    if ($HOME) {
+        $dirs.Add((Join-Path $HOME "Library/Application Support/com.bestpractices.doctor"))
+        $xdg = if ($env:XDG_DATA_HOME) { $env:XDG_DATA_HOME } else { Join-Path $HOME ".local/share" }
+        $dirs.Add((Join-Path $xdg "com.bestpractices.doctor"))
+    }
+    return @($dirs | Select-Object -Unique)
+}
 
 function Get-LatestDiscoveryFile {
     param(
-        [string[]]$SearchDirs = @(
-            (Join-Path $HOME ".best-practices-doctor"),
-            (Join-Path $env:APPDATA "com.bestpractices.doctor")
-        )
+        [string[]]$SearchDirs = (Get-BPDDiscoveryDirs)
     )
     
     $latestFile = $null
@@ -91,10 +106,7 @@ function Get-LatestDiscoveryFile {
 
 function Get-DiscoveryFileForRunId([string]$RunId) {
     if (-not $RunId) { return $null }
-    $dirs = @(
-        (Join-Path $HOME ".best-practices-doctor"),
-        (Join-Path $env:APPDATA "com.bestpractices.doctor")
-    )
+    $dirs = Get-BPDDiscoveryDirs
     foreach ($dir in $dirs) {
         try {
             if (-not (Test-Path $dir)) { continue }
@@ -243,7 +255,7 @@ Export-ModuleMember -Function @(
     "Set-BPDRoot", "Get-BPDRoot"
     "Stop-ProcessOnPort", "Stop-BPDSidecar", "Test-ProcessAlive"
     "Test-NpmInstalled", "Install-NpmDependencies"
-    "Get-LatestDiscoveryFile", "Get-DiscoveryFileForRunId", "Get-RunIdFromLogs", "Read-DiscoveryFile"
+    "Get-BPDDiscoveryDirs", "Get-LatestDiscoveryFile", "Get-DiscoveryFileForRunId", "Get-RunIdFromLogs", "Read-DiscoveryFile"
     "Write-BPDStatus", "Get-LogPath", "Clear-LogFiles", "Read-LogTail", "Tail-FromOffset"
     "Test-BackendHealth"
     "Get-NpmCommand"

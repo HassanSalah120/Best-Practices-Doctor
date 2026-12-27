@@ -16,7 +16,20 @@ import type {
   AgentRulesWriteResult,
   AgentRulesDryRunResult,
   AgentRulesBaselineResult,
+  AddSuppressionRequest,
+  SuppressionResult,
+  SuppressionListResult,
+  ClearExpiredSuppressionsResult,
+  ApiErrorPayload,
 } from "@/types/api";
+
+export type {
+  AddSuppressionRequest,
+  SuppressionResult,
+  SuppressionListResult,
+  ClearExpiredSuppressionsResult,
+  ApiErrorPayload,
+};
 import { isTauriRuntime } from "@/lib/tauri";
 
 const CONFIGURED_API_BASE = import.meta.env.VITE_BPDOCTOR_API_BASE_URL;
@@ -24,6 +37,8 @@ const BROWSER_API_CANDIDATES = [
   CONFIGURED_API_BASE,
   "http://127.0.0.1:8000/api",
   "http://localhost:8000/api",
+  "http://127.0.0.1:50501/api",
+  "http://localhost:50501/api",
   "http://127.0.0.1:50401/api",
   "http://localhost:50401/api",
 ].filter((candidate, index, values): candidate is string => Boolean(candidate) && values.indexOf(candidate) === index);
@@ -51,39 +66,72 @@ type RulesetsResponse = {
   active_profile: string;
 };
 
-function isErrorPayload(value: unknown): value is { error?: string; detail?: unknown } {
+export class ApiError extends Error {
+  readonly status: number;
+  readonly diagnosticId: string | null;
+  readonly payload: unknown;
+
+  constructor(
+    message: string,
+    status: number,
+    diagnosticId: string | null = null,
+    payload: unknown = null,
+  ) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+    this.diagnosticId = diagnosticId;
+    this.payload = payload;
+  }
+}
+
+function isErrorPayload(value: unknown): value is { error?: string; detail?: unknown; diagnostic_id?: unknown } {
   return typeof value === "object" && value !== null;
 }
 
-function extractApiErrorMessage(value: unknown): string | null {
-  if (!isErrorPayload(value)) return null;
+export function extractApiErrorDetails(value: unknown): { message: string | null; diagnosticId: string | null } {
+  if (!isErrorPayload(value)) return { message: null, diagnosticId: null };
+
+  const diagnosticId =
+    typeof value.diagnostic_id === "string" && value.diagnostic_id.trim()
+      ? value.diagnostic_id.trim()
+      : null;
+
+  let message: string | null = null;
   if (typeof value.error === "string" && value.error.trim()) {
-    return value.error.trim();
-  }
-  if (typeof value.detail === "string" && value.detail.trim()) {
-    return value.detail.trim();
-  }
-  if (Array.isArray(value.detail)) {
+    message = value.error.trim();
+  } else if (typeof value.detail === "string" && value.detail.trim()) {
+    message = value.detail.trim();
+  } else if (Array.isArray(value.detail)) {
     const messages = value.detail
       .slice(0, 3)
       .map((item) => {
         if (!isErrorPayload(item)) return null;
-        const message =
+        const msg =
           typeof (item as { msg?: unknown }).msg === "string"
             ? (item as { msg: string }).msg.trim()
             : "";
-        if (!message) return null;
+        if (!msg) return null;
         const location = Array.isArray((item as { loc?: unknown }).loc)
           ? (item as { loc: unknown[] }).loc.map(String).filter(Boolean).join(".")
           : "";
-        return location ? `${location}: ${message}` : message;
+        return location ? `${location}: ${msg}` : msg;
       })
-      .filter((message): message is string => Boolean(message));
+      .filter((msg): msg is string => Boolean(msg));
     if (messages.length > 0) {
-      return messages.join("; ");
+      message = messages.join("; ");
     }
   }
-  return null;
+
+  if (message && diagnosticId) {
+    message = `${message} (Diagnostic ID: ${diagnosticId})`;
+  }
+
+  return { message, diagnosticId };
+}
+
+export function extractApiErrorMessage(value: unknown): string | null {
+  return extractApiErrorDetails(value).message;
 }
 
 function encodeFilePath(path: string): string {
@@ -232,11 +280,16 @@ export class ApiClient {
 
     if (!response.ok) {
       const errorPayload: unknown = await response.json().catch(() => null);
-      const errorMessage = extractApiErrorMessage(errorPayload);
-      if (errorMessage) {
-        throw new Error(errorMessage);
+      const { message, diagnosticId } = extractApiErrorDetails(errorPayload);
+      if (message) {
+        throw new ApiError(message, response.status, diagnosticId, errorPayload);
       }
-      throw new Error(`API request failed (${response.status} ${response.statusText || "unknown"})`);
+      throw new ApiError(
+        `API request failed (${response.status} ${response.statusText || "unknown"})`,
+        response.status,
+        null,
+        errorPayload,
+      );
     }
 
     if (response.status === 204) {
@@ -262,6 +315,7 @@ export class ApiClient {
       method: "POST",
       body: JSON.stringify({
         path: options.path,
+        profile: options.profile ?? options.baseline_profile,
         ruleset_path: options.ruleset_path,
         baseline_profile: options.baseline_profile,
         differential_mode: options.differential_mode ?? false,
@@ -380,15 +434,20 @@ export class ApiClient {
   static async submitFindingFeedback(
     fingerprint: string,
     feedbackType: "false_positive" | "not_actionable" | "correct",
+    jobId?: string,
   ): Promise<{ status: string; retry_after?: number }> {
-    return this.request(`/findings/${encodeURIComponent(fingerprint)}/feedback`, {
+    const path = jobId
+      ? `/scan/${encodeURIComponent(jobId)}/findings/${encodeURIComponent(fingerprint)}/feedback`
+      : `/findings/${encodeURIComponent(fingerprint)}/feedback`;
+    return this.request(path, {
       method: "POST",
       body: JSON.stringify({ feedback_type: feedbackType }),
     });
   }
 
-  static async getFeedbackSummary(): Promise<FeedbackSummaryResult> {
-    return this.request("/feedback/summary");
+  static async getFeedbackSummary(projectHash?: string): Promise<FeedbackSummaryResult> {
+    const query = projectHash ? `?project_hash=${encodeURIComponent(projectHash)}` : "";
+    return this.request(`/feedback/summary${query}`);
   }
 
   static async explainFinding(jobId: string, fingerprint: string): Promise<FindingExplainResult> {
@@ -613,11 +672,16 @@ export class ApiClient {
   static async applyFix(
     jobId: string,
     filePath: string,
-    lineStart: number,
+    lineStart?: number,
     dryRun: boolean = true,
+    fingerprint?: string,
   ): Promise<ApplyFixResult> {
+    const params = new URLSearchParams();
+    if (typeof lineStart === "number") params.set("line_start", String(lineStart));
+    if (fingerprint) params.set("fingerprint", fingerprint);
+    params.set("dry_run", String(dryRun));
     return this.request(
-      `/scan/${jobId}/fixes/${encodeFilePath(filePath)}/apply?line_start=${lineStart}&dry_run=${dryRun}`,
+      `/scan/${jobId}/fixes/${encodeFilePath(filePath)}/apply?${params.toString()}`,
       { method: "POST" },
     );
   }
@@ -773,11 +837,12 @@ export class ApiClient {
     triggerBlobDownload(blob, `scan-${jobId}.sarif.json`);
   }
 
-  static async downloadAgentRulesZip(jobId: string): Promise<void> {
+  static async downloadAgentRulesZip(jobId: string, options?: { includeCatalog?: boolean }): Promise<void> {
     await this.ensureInitialized();
     const headers = new Headers();
     if (SECURITY_TOKEN) headers.set("Authorization", `Bearer ${SECURITY_TOKEN}`);
-    const response = await fetchWithTimeout(`${API_BASE}/scan/${jobId}/agent-rules/download.zip`, {
+    const query = options?.includeCatalog ? "?include_catalog=true" : "";
+    const response = await fetchWithTimeout(`${API_BASE}/scan/${jobId}/agent-rules/download.zip${query}`, {
       headers,
     });
     if (!response.ok) throw new Error("Failed to download AI agent rules ZIP");
@@ -852,24 +917,28 @@ export class ApiClient {
 
   // ==================== AI AGENT RULES API ====================
 
-  static async getAgentRules(jobId: string): Promise<AgentRulesPreview> {
-    return this.request(`/scan/${jobId}/agent-rules`);
+  static async getAgentRules(jobId: string, options?: { includeCatalog?: boolean }): Promise<AgentRulesPreview> {
+    const query = options?.includeCatalog ? "?include_catalog=true" : "";
+    return this.request(`/scan/${jobId}/agent-rules${query}`);
   }
 
   static async writeAgentRules(
     jobId: string,
-    options?: { dryRun?: false },
+    options?: { dryRun?: false; includeCatalog?: boolean },
   ): Promise<AgentRulesWriteResult>;
   static async writeAgentRules(
     jobId: string,
-    options: { dryRun: true },
+    options: { dryRun: true; includeCatalog?: boolean },
   ): Promise<AgentRulesDryRunResult>;
   static async writeAgentRules(
     jobId: string,
-    options?: { dryRun?: boolean },
+    options?: { dryRun?: boolean; includeCatalog?: boolean },
   ): Promise<AgentRulesWriteResult | AgentRulesDryRunResult> {
-    const suffix = options?.dryRun ? "?dry_run=true" : "";
-    return this.request(`/scan/${jobId}/agent-rules/write${suffix}`, { method: "POST" });
+    const params = new URLSearchParams();
+    if (options?.dryRun) params.set("dry_run", "true");
+    if (options?.includeCatalog) params.set("include_catalog", "true");
+    const query = params.toString() ? `?${params.toString()}` : "";
+    return this.request(`/scan/${jobId}/agent-rules/write${query}`, { method: "POST" });
   }
 
   static async acceptAgentRulesBaseline(jobId: string): Promise<AgentRulesBaselineResult> {
@@ -881,6 +950,7 @@ export class ApiClient {
 
 export interface StartScanOptions {
   path: string;
+  profile?: string;
   ruleset_path?: string;
   baseline_profile?: string;
   differential_mode?: boolean;
@@ -970,6 +1040,7 @@ export interface AiAnalysisResponse {
 
 export interface FixSuggestion {
   rule_id: string;
+  fingerprint?: string;
   title: string;
   description: string;
   original_code: string;
@@ -1325,45 +1396,6 @@ export interface BaselineCompareResult {
   new_counts_by_severity: Record<string, number>;
   resolved_counts_by_severity: Record<string, number>;
   unchanged_counts_by_severity: Record<string, number>;
-}
-
-export interface AddSuppressionRequest {
-  fingerprint?: string;
-  rule_id?: string;
-  file_pattern?: string;
-  reason: string;
-  until?: string;
-  created_by?: string;
-  file?: string;
-  line_start?: number;
-  line_end?: number;
-}
-
-export interface SuppressionResult {
-  id: string;
-  rule_id: string;
-  file_pattern: string;
-  line_start: number | null;
-  line_end: number | null;
-  reason: string;
-  until: string | null;
-  created_at: string;
-  created_by: string;
-}
-
-export interface SuppressionListResult {
-  suppressions: Array<{
-    id: string;
-    rule_id: string;
-    file_pattern: string;
-    reason: string;
-    until: string | null;
-    line_start: number | null;
-    line_end: number | null;
-    created_at: string;
-    created_by: string;
-  }>;
-  total: number;
 }
 
 export interface AstCacheStats {

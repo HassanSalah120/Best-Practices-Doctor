@@ -114,6 +114,13 @@ def strip_comments(text: str) -> str:
 
 def written_security_headers(text: str) -> set[str]:
     """Return security-header names backed by a visible header-writing operation."""
+    if not text:
+        return set()
+    lowered_raw = text.lower()
+    if not any(header in lowered_raw for header in SECURITY_HEADERS):
+        return set()
+    if not _HEADER_WRITE.search(text):
+        return set()
     source = strip_comments(text)
     lowered = source.lower()
     if not _HEADER_WRITE.search(source):
@@ -122,6 +129,11 @@ def written_security_headers(text: str) -> set[str]:
 
 
 def has_enforcing_csp(text: str) -> bool:
+    if not text:
+        return False
+    lowered_raw = text.lower()
+    if "csp" not in lowered_raw and "content-security-policy" not in lowered_raw:
+        return False
     source = strip_comments(text)
     lowered = source.lower()
     if _CSP_PACKAGE.search(source):
@@ -137,6 +149,36 @@ def has_enforcing_csp(text: str) -> bool:
     return "content-security-policy" in without_report_only
 
 
+def get_cached_project_texts(facts: Facts) -> list[tuple[str, str]]:
+    cached = getattr(facts, "_cached_security_header_project_texts", None)
+    if cached is not None:
+        return cached
+    root = Path(str(getattr(facts, "project_path", "") or "."))
+    res: list[tuple[str, str]] = []
+    seen: set[str] = set()
+    for raw_path in getattr(facts, "files", []) or []:
+        relative = str(raw_path or "").replace("\\", "/")
+        normalized = normalize_path(relative)
+        if not normalized or normalized in seen:
+            continue
+        suffix = Path(normalized).suffix.lower()
+        if suffix not in _TEXT_SUFFIXES and not normalized.endswith(".htaccess"):
+            continue
+        seen.add(normalized)
+        candidate = root / relative
+        text = read_text_cached(candidate, max_size_bytes=2_000_000)
+        if text:
+            res.append((normalized, text))
+    try:
+        object.__setattr__(facts, "_cached_security_header_project_texts", res)
+    except Exception:
+        try:
+            facts._cached_security_header_project_texts = res
+        except Exception:
+            pass
+    return res
+
+
 def iter_project_texts(
     facts: Facts,
     *,
@@ -148,17 +190,7 @@ def iter_project_texts(
     yielded = {current_norm}
     yield current_norm, current_content or ""
 
-    root = Path(str(getattr(facts, "project_path", "") or "."))
-    for raw_path in getattr(facts, "files", []) or []:
-        relative = str(raw_path or "").replace("\\", "/")
-        normalized = normalize_path(relative)
-        if not normalized or normalized in yielded:
-            continue
-        suffix = Path(normalized).suffix.lower()
-        if suffix not in _TEXT_SUFFIXES and not normalized.endswith(".htaccess"):
-            continue
-        yielded.add(normalized)
-        candidate = root / relative
-        text = read_text_cached(candidate, max_size_bytes=2_000_000)
-        if text:
+    for normalized, text in get_cached_project_texts(facts):
+        if normalized not in yielded:
+            yielded.add(normalized)
             yield normalized, text

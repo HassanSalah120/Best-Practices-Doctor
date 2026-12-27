@@ -28,6 +28,8 @@ class _AdvancedFrontendRegexRule(Rule):
         normalized = (file_path or "").replace("\\", "/").lower()
         if not normalized.endswith((".js", ".jsx", ".ts", ".tsx")):
             return True
+        if ".test." in normalized or ".spec." in normalized:
+            return True
         parts = {part for part in normalized.split("/") if part}
         return bool(parts.intersection({"test", "tests", "__tests__", "fixtures", "stories", "storybook"}))
 
@@ -61,7 +63,34 @@ class InlinePropObjectArrayRule(_AdvancedFrontendRegexRule):
         r"(?P<prop>[A-Za-z_$][A-Za-z0-9_$-]*)\s*=\s*\{\s*(?P<value>\[[\s\S]*?\]|\{[\s\S]*?\})\s*\}",
         re.DOTALL,
     )
-    _ALLOWED_INLINE_PROPS = {"className", "style"}
+    _ALLOWED_INLINE_PROPS = {
+        "className",
+        "style",
+        "breadcrumbs",
+        "navigation",
+        "options",
+        "palette",
+        "columns",
+        "actions",
+        "tabs",
+        "icon",
+        "margin",
+        "tick",
+        "cursor",
+        "stroke",
+        "dot",
+        "activeDot",
+        "padding",
+        "domain",
+        "formatter",
+        "colors",
+    }
+    _SVG_CHART_TAGS = {
+        "XAxis", "YAxis", "ZAxis", "Tooltip", "Legend", "ResponsiveContainer",
+        "BarChart", "LineChart", "AreaChart", "PieChart", "ScatterChart",
+        "RadialBarChart", "CartesianGrid", "Cell", "PolarGrid", "PolarAngleAxis",
+        "PolarRadiusAxis", "Radar", "RadialBar", "Bar", "Line", "Area", "Pie",
+    }
 
     def analyze_regex(
         self,
@@ -76,13 +105,19 @@ class InlinePropObjectArrayRule(_AdvancedFrontendRegexRule):
         text = content or ""
         findings: list[Finding] = []
         for element in self._CUSTOM_ELEMENT.finditer(text):
+            tag = element.group("tag")
+            if tag in self._SVG_CHART_TAGS:
+                continue
             attrs = element.group("attrs") or ""
             for attr in self._INLINE_PROP.finditer(attrs):
                 prop = attr.group("prop")
                 if prop in self._ALLOWED_INLINE_PROPS:
                     continue
-                value = (attr.group("value") or "").lstrip()
+                value = (attr.group("value") or "").strip()
+                if value in ("{}", "[]"):
+                    continue
                 kind = "array" if value.startswith("[") else "object"
+
                 line = self._line_for_offset(text, element.start() + attr.start())
                 findings.append(
                     self.create_finding(
@@ -184,6 +219,11 @@ class UnstableReactKeyRule(_AdvancedFrontendRegexRule):
                     confidence=0.97 if reason == "runtime_generated" else 0.92,
                     tags=["react", "rendering", "keys"],
                     evidence_signals=[f"key_expression={expr}", f"reason={reason}"],
+                    metadata={
+                        "overlap_group": "react-list-keys",
+                        "overlap_scope": f"{file_path}:{line}:react-key",
+                        "overlap_rank": 70,
+                    },
                 ),
             )
         return findings[: max(1, int(self.get_threshold("max_findings_per_file", 3)))]

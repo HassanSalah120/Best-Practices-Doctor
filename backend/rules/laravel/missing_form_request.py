@@ -91,6 +91,17 @@ class MissingFormRequestRule(Rule):
                 continue
 
             # Count validation rules
+            field_count = len(validation.rules)
+            if field_count <= 1:
+                continue
+
+            field_names = {str(k).lower() for k in validation.rules.keys()}
+            if field_count <= 2 and field_names.issubset({
+                "q", "query", "search", "filter", "sort", "order", "direction",
+                "limit", "per_page", "page", "status", "id", "action", "type", "scope"
+            }):
+                continue
+
             rule_count = sum(len(rules) for rules in validation.rules.values())
 
             if rule_count >= min_rules:
@@ -210,8 +221,8 @@ class MissingFormRequestRule(Rule):
         if "/auth/" in file_low:
             return True
         return any(
-            token in method_low
-            for token in ("login", "register", "password", "reset", "verify", "twofactor", "two_factor", "forgot")
+            token in method_low or token in file_low
+            for token in ("login", "register", "password", "reset", "verify", "twofactor", "two_factor", "forgot", "onboard", "setup", "confirm")
         )
 
     def _generate_example(self, validation: ValidationUsage, class_name: str) -> str:

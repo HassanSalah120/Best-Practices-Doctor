@@ -1,0 +1,133 @@
+# Corpus: upload (L), headers (M), tailwind (U) shared fixtures.
+- case_id: upload-store-call
+  family: file-upload-archive
+  rules: [unsafe-file-upload]
+  label: TP
+  files:
+    app/Http/Controllers/AvatarController.php: |
+      <?php
+      class AvatarController {
+        public function store() {
+          $file = request()->file('avatar');
+          $path = $file->store('avatars');
+        }
+      }
+  overlay:
+    methods:
+      - {name: store, class: AvatarController, file: app/Http/Controllers/AvatarController.php, calls: ["$request->file('avatar')->store('avatars')"]}
+  expected: {unsafe-file-upload: 1}
+  rationale: Direct store of an uploaded file.
+  scope: AvatarController::store
+- case_id: upload-no-file-op
+  family: file-upload-archive
+  rules: [unsafe-file-upload]
+  label: TN
+  files:
+    app/Http/Controllers/AvatarController.php: |
+      <?php
+      class AvatarController {
+        public function show() {
+          return view('avatar');
+        }
+      }
+  overlay:
+    methods:
+      - {name: show, class: AvatarController, file: app/Http/Controllers/AvatarController.php, calls: ["return view('avatar')"]}
+  expected: {unsafe-file-upload: 0}
+  rationale: No file operation in scope.
+  scope: AvatarController::show
+- case_id: upload-zip-slip
+  family: file-upload-archive
+  rules: [archive-upload-zip-slip-risk, zip-bomb-risk]
+  label: TP
+  files:
+    app/Services/Import.php: |
+      <?php
+      $zip = new ZipArchive;
+      $zip->open($path);
+      $zip->extractTo('/tmp/out');
+  expected:
+    archive-upload-zip-slip-risk: 1
+    zip-bomb-risk: 0
+  rationale: Unguarded extraction fires slip; bomb needs decompression-bomb signals (disjoint).
+  scope: Import extractTo
+- case_id: headers-unsafe-csp
+  family: security-headers-csp
+  rules: [unsafe-csp-policy]
+  label: TP
+  files:
+    app/Http/Middleware/Secure.php: |
+      <?php
+      return response('x')->header('Content-Security-Policy', "default-src * 'unsafe-inline'");
+  expected: {unsafe-csp-policy: 1}
+  rationale: Wildcard + inline CSP.
+  scope: Secure middleware CSP header
+- case_id: headers-strict-csp
+  family: security-headers-csp
+  rules: [unsafe-csp-policy]
+  label: TN
+  files:
+    app/Http/Middleware/Secure.php: |
+      <?php
+      return response('x')->header('Content-Security-Policy', "default-src 'self'");
+  expected: {unsafe-csp-policy: 0}
+  rationale: Self-only policy.
+  scope: Secure middleware CSP header
+- case_id: headers-baseline-contract
+  family: security-headers-csp
+  rules: [security-headers-baseline-missing, missing-content-security-policy]
+  label: APPLICABILITY
+  files:
+    app/Http/Kernel.php: |
+      <?php
+      class Kernel {
+        protected $middleware = [];
+      }
+  expected:
+    security-headers-baseline-missing: 0
+    missing-content-security-policy: 0
+  rationale: Baseline-vs-specific precedence boundary pinned; header-shape corpus in Phase 03 extension.
+  scope: app/Http/Kernel.php
+- case_id: tw-dense-arbitrary
+  family: tailwind-css-values
+  rules: [tailwind-arbitrary-value-overuse, tailwind-arbitrary-text-size, tailwind-arbitrary-spacing, tailwind-arbitrary-layout-size, tailwind-arbitrary-radius-shadow]
+  label: TP
+  files:
+    resources/js/pages/Example.tsx: |
+      <div className="text-[12px] p-[16px] w-[384px] rounded-[12px] shadow-[0_1px_2px_rgba(0,0,0,0.06)]">X</div>
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected:
+    tailwind-arbitrary-value-overuse: 1
+    tailwind-arbitrary-text-size: 1
+    tailwind-arbitrary-spacing: 1
+    tailwind-arbitrary-layout-size: 1
+    tailwind-arbitrary-radius-shadow: 1
+  expected_public: [tailwind-arbitrary-spacing]
+  engine: true
+  rationale: All five fire pre-dedupe; shared tailwind-arbitrary-value identity collapses to the spacing winner (second model family after error-boundaries).
+  scope: Example.tsx class attribute
+- case_id: tw-clean-scales
+  family: tailwind-css-values
+  rules: [tailwind-arbitrary-value-overuse, tailwind-arbitrary-text-size, tailwind-arbitrary-spacing, tailwind-arbitrary-layout-size, tailwind-arbitrary-radius-shadow]
+  label: TN
+  files:
+    resources/js/pages/Example.tsx: |
+      <div className="w-full p-4 text-sm">X</div>
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected:
+    tailwind-arbitrary-value-overuse: 0
+    tailwind-arbitrary-text-size: 0
+    tailwind-arbitrary-spacing: 0
+    tailwind-arbitrary-layout-size: 0
+    tailwind-arbitrary-radius-shadow: 0
+  rationale: Scale classes are clean.
+  scope: Example.tsx class attribute
+- case_id: tw-css-px-policy
+  family: tailwind-css-values
+  rules: [css-font-size-px]
+  label: TP
+  files:
+    resources/css/app.css: ".title { font-size: 15px; line-height: 1.4; }\n"
+  expected: {css-font-size-px: 0}
+  rationale: CSS px rules are policy-gated (silent by default); corpus pins the default-off contract.
+  scope: resources/css/app.css .title

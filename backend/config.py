@@ -10,12 +10,23 @@ from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
+def is_loopback_host(host: str) -> bool:
+    """Return True if host is a loopback address."""
+    normalized = (host or "").strip().lower()
+    return normalized in {"127.0.0.1", "localhost", "::1"}
+
+
 class Settings(BaseSettings):
     """Application settings with ephemeral port support."""
 
     # Server
     host: str = "127.0.0.1"
     port: int = 0  # 0 = ephemeral port (auto-assigned)
+
+    @property
+    def is_loopback(self) -> bool:
+        """Return True if configured host binds only to loopback."""
+        return is_loopback_host(self.host)
 
     # Paths
     app_data_dir: Path = Field(default_factory=lambda: Path.home() / ".best-practices-doctor")

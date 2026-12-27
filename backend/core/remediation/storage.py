@@ -87,3 +87,36 @@ def project_mirror_dir(project_path: str | Path, run_id: str) -> Path:
     root = Path(project_path).resolve()
     rid = validate_run_id(run_id)
     return ensure_inside(root, root / ".bpdoctor" / "remediation-runs" / rid)
+
+
+def prune_remediation_runs(*, project_hash: str | None = None, max_runs_per_project: int = 50) -> int:
+    """Prune oldest remediation runs beyond retention limits to bound storage."""
+    import shutil
+
+    root = canonical_root()
+    if not root.exists():
+        return 0
+    pruned = 0
+    dirs_to_check = [root / project_hash] if project_hash else list(root.iterdir())
+    for pdir in dirs_to_check:
+        if not pdir.is_dir():
+            continue
+        runs = []
+        for rdir in pdir.iterdir():
+            if rdir.is_dir():
+                try:
+                    mtime = rdir.stat().st_mtime
+                    runs.append((mtime, rdir))
+                except OSError:
+                    continue
+        if len(runs) > max_runs_per_project:
+            runs.sort(key=lambda item: item[0])
+            to_remove = runs[: len(runs) - max_runs_per_project]
+            for _, rdir in to_remove:
+                try:
+                    shutil.rmtree(rdir, ignore_errors=True)
+                    pruned += 1
+                except Exception:
+                    continue
+    return pruned
+

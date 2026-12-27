@@ -9,7 +9,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from core.semantic_roles import is_explicit_inertia_page_source, is_react_page_source
+from core.semantic_roles import explicit_inertia_page_files, is_explicit_inertia_page_source, is_react_page_source
 from rules.base import Rule
 from schemas.facts import Facts
 from schemas.finding import Category, Finding, Severity
@@ -145,11 +145,8 @@ class InertiaPageMissingHeadRule(Rule):
         facts: Facts,
         metrics: dict[str, MethodMetrics] | None = None,
     ) -> list[Finding]:
-        explicit_pages_exist = any(
-            is_explicit_inertia_page_source(path, facts)
-            for path in (getattr(facts, "files", []) or [])
-            if str(path or "").lower().endswith((".js", ".jsx", ".ts", ".tsx"))
-        )
+        explicit_pages = explicit_inertia_page_files(facts)
+        explicit_pages_exist = bool(explicit_pages)
         if explicit_pages_exist and not is_explicit_inertia_page_source(file_path, facts):
             return []
         if not explicit_pages_exist and not is_react_page_source(file_path, content, facts):
@@ -222,31 +219,43 @@ class InertiaPageMissingHeadRule(Rule):
         return self._has_sibling_index_page(file_path, facts)
 
     def _has_sibling_index_page(self, file_path: str, facts: Facts) -> bool:
-        project_root = str(getattr(facts, "project_path", "") or "").strip()
-        if not project_root:
-            return False
-
-        parent = Path(file_path).parent
         stem = Path(file_path).stem.lower()
         if stem in ROUTE_ENTRY_BASENAMES:
             return False
 
-        for candidate in ("Index.tsx", "Index.jsx", "Index.ts", "Index.js"):
-            sibling = Path(project_root) / parent / candidate
-            if sibling.exists():
+        parent = Path(file_path).parent.as_posix().lower()
+        files_set = getattr(facts, "_normalized_files_set", None)
+        if files_set is None:
+            files_set = {str(p or "").replace("\\", "/").lower() for p in (getattr(facts, "files", []) or [])}
+            try:
+                object.__setattr__(facts, "_normalized_files_set", files_set)
+            except Exception:
+                try:
+                    facts._normalized_files_set = files_set
+                except Exception:
+                    pass
+
+        for candidate in ("index.tsx", "index.jsx", "index.ts", "index.js"):
+            sibling = f"{parent}/{candidate}" if parent and parent != "." else candidate
+            if sibling in files_set:
                 return True
         return False
 
     def _uses_project_head_wrapper(self, content: str, facts: Facts) -> bool:
-        wrappers = [
-            str(name or "").strip()
-            for name in (getattr(getattr(facts, "project_context", None), "custom_head_wrappers", []) or [])
-            if str(name or "").strip() and str(name or "").strip() != "Head"
-        ]
-        if not wrappers:
+        cached_re = getattr(self, "_cached_wrapper_re", None)
+        if cached_re is None:
+            wrappers = [
+                str(name or "").strip()
+                for name in (getattr(getattr(facts, "project_context", None), "custom_head_wrappers", []) or [])
+                if str(name or "").strip() and str(name or "").strip() != "Head"
+            ]
+            if wrappers:
+                self._cached_wrapper_re = re.compile(
+                    rf"<(?:{'|'.join(re.escape(name) for name in wrappers)})\b[^>]*\b(title|pageTitle|metaTitle|seoTitle)\s*=",
+                    re.MULTILINE,
+                )
+            else:
+                self._cached_wrapper_re = False
+        if not self._cached_wrapper_re:
             return False
-        wrapper_re = re.compile(
-            rf"<(?:{'|'.join(re.escape(name) for name in wrappers)})\b[^>]*\b(title|pageTitle|metaTitle|seoTitle)\s*=",
-            re.MULTILINE,
-        )
-        return bool(wrapper_re.search(content or ""))
+        return bool(self._cached_wrapper_re.search(content or ""))

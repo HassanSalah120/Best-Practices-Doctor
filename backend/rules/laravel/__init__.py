@@ -35,6 +35,7 @@ from .cors_misconfiguration import CorsMisconfigurationRule
 from .csrf_exception_wildcard_risk import CsrfExceptionWildcardRiskRule
 from .custom_exception_suggestion import CustomExceptionSuggestionRule
 from .date_format_missing_cast import DateFormatMissingCastRule
+from .manual_date_parsing_in_view import ManualDateParsingInViewRule
 from .debug_exposure_risk import DebugExposureRiskRule
 from .debug_mode_exposure import DebugModeExposureRule
 from .destructive_migration_without_safety_guard import DestructiveMigrationWithoutSafetyGuardRule
@@ -317,6 +318,7 @@ __all__ = [
     "LaravelNamingConventionsRule",
     "HardcodedMagicStringsRule",
     "DateFormatMissingCastRule",
+    "ManualDateParsingInViewRule",
     "WebhookSignatureParameterUnusedRule",
     "ForcedLoginWithoutAuthorizationRule",
     "ConsoleCommandMissingTenantScopeRule",

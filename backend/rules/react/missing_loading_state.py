@@ -1,4 +1,4 @@
-﻿"""Compatibility module for MissingLoadingStateRule."""
+"""Compatibility module for MissingLoadingStateRule."""
 
 from .react_gap_expansion_rules import MissingLoadingStateRule
 

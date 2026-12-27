@@ -12,7 +12,7 @@ from schemas.report import QualityScores, ScanReport
 
 
 def _log_debug_finding() -> Finding:
-    return Finding(
+    finding = Finding(
         rule_id="no-log-debug-in-app",
         file="app/Services/PaymentService.php",
         line_start=9,
@@ -24,6 +24,8 @@ def _log_debug_finding() -> Finding:
         category=Category.LARAVEL_BEST_PRACTICE,
         severity=Severity.LOW,
     )
+    finding.fingerprint = finding.compute_fingerprint()
+    return finding
 
 
 def _sample_php() -> str:
@@ -80,15 +82,23 @@ def test_apply_fix_route_records_history_and_undo_redo_api(client, tmp_path: Pat
     target.write_text(_sample_php(), encoding="utf-8")
 
     job_id, _ = job_manager.create_job(str(project))
+    report_finding = _log_debug_finding()
     job_manager._reports[job_id] = ScanReport(
         id=job_id,
         project_path=str(project),
-        findings=[_log_debug_finding()],
+        findings=[report_finding],
     )
 
     try:
-        apply_resp = client.post(
+        # Mutating applies require an exact fingerprint (line-only targeting
+        # is dry-run preview only).
+        rejected = client.post(
             f"/api/scan/{job_id}/fixes/app/Services/PaymentService.php/apply?line_start=9&dry_run=false",
+        )
+        assert rejected.status_code == 422
+        apply_resp = client.post(
+            f"/api/scan/{job_id}/fixes/app/Services/PaymentService.php/apply"
+            f"?fingerprint={report_finding.fingerprint}&dry_run=false",
         )
         assert apply_resp.status_code == 200
         history_entry = apply_resp.json()["history_entry"]

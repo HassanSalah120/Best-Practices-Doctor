@@ -85,6 +85,11 @@ class FocusIndicatorMissingRule(Rule):
                 continue
             if self._FOCUS_REPLACEMENT_RE.search(attrs):
                 continue
+            # Check surrounding markup (within 300 chars before) for a parent container with focus-within
+            window_start = max(0, m.start() - 300)
+            surrounding_before = text[window_start : m.start()]
+            if re.search(r"focus-within:(?:ring|outline|border|shadow)\b", surrounding_before, re.IGNORECASE):
+                continue
             line = text.count("\n", 0, m.start()) + 1
             tag = (m.group("tag") or "").lower()
             findings.append(

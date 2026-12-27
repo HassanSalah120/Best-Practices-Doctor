@@ -1,0 +1,317 @@
+# Corpus: critical top-ups to 5/5/3.
+- case_id: crit-pwhash-emptyarg-near
+  rules: [password-hash-weak-algorithm]
+  label: NEAR_MISS
+  files:
+    app/U14.php: |
+      <?php
+      $h = md5();
+  expected: {password-hash-weak-algorithm: 0}
+  rationale: Empty argument carries no password input; documents the hint requirement.
+  scope: app/U14.php
+- case_id: nodanger-createelement-near
+  family: react-dangerous-html
+  rules: [no-dangerously-set-inner-html]
+  label: NEAR_MISS
+  files:
+    src/Create.tsx: |
+      import React from 'react';
+      export const Create = ({ html }) => {
+        return React.createElement('div', { dangerouslySetInnerHTML: { __html: html } });
+      };
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {no-dangerously-set-inner-html: 0}
+  rationale: createElement object form is outside the JSX-prop pattern; documents the pattern boundary.
+  scope: src/Create.tsx sink
+- case_id: crit-pwhash-upper-tp
+  rules: [password-hash-weak-algorithm]
+  label: TP
+  files:
+    app/U9.php: |
+      <?php
+      $h = MD5($password);
+  expected: {password-hash-weak-algorithm: 1}
+  rationale: Uppercase variant.
+  scope: app/U9.php
+- case_id: crit-pwhash-spaced-tp
+  rules: [password-hash-weak-algorithm]
+  label: TP
+  files:
+    app/U10.php: |
+      <?php
+      $h = sha1 ($pass);
+  expected: {password-hash-weak-algorithm: 1}
+  rationale: Spacing variant on short password var.
+  scope: app/U10.php
+- case_id: crit-pwhash-method-tp
+  rules: [password-hash-weak-algorithm]
+  label: TP
+  files:
+    app/U11.php: |
+      <?php
+      class Hasher {
+        public function digest($password) {
+          return sha1($password);
+        }
+      }
+  expected: {password-hash-weak-algorithm: 1}
+  rationale: Method-context variant.
+  scope: Hasher::digest
+- case_id: crit-pwhash-crypt-tn
+  rules: [password-hash-weak-algorithm]
+  label: TN
+  files:
+    app/U12.php: |
+      <?php
+      $h = crypt($password, $salt);
+  expected: {password-hash-weak-algorithm: 0}
+  rationale: crypt() with explicit salt is outside the weak-algorithm pattern.
+  scope: app/U12.php
+- case_id: crit-pwhash-test-near
+  rules: [password-hash-weak-algorithm]
+  label: NEAR_MISS
+  files:
+    tests/Unit/HashTest.php: |
+      <?php
+      $h = md5($password);
+  expected: {password-hash-weak-algorithm: 1}
+  rationale: Test-path weak hash still flagged (no test exclusion on this rule).
+  scope: tests/Unit/HashTest.php
+- case_id: crit-pwhash-hintvar-tn
+  rules: [password-hash-weak-algorithm]
+  label: TN
+  files:
+    app/U13.php: |
+      <?php
+      $password_hint = md5('static');
+  expected: {password-hash-weak-algorithm: 0}
+  rationale: Static content hashed into a password-named variable has no password input; the hint check reads the argument.
+  scope: app/U13.php
+- case_id: crit-plainconfig-key-tn
+  rules: [plain-text-sensitive-config]
+  label: TN
+  files:
+    config/svc5.php: |
+      <?php
+      return ['key' => 'abc123', 'user' => 'deploy'];
+  expected: {plain-text-sensitive-config: 0}
+  rationale: Generic key names are outside the sensitive-key list; documents list boundary.
+  scope: config/svc5.php
+- case_id: crit-plainconfig-secret-key-tp
+  rules: [plain-text-sensitive-config]
+  label: TP
+  files:
+    config/svc6.php: |
+      <?php
+      return ['secret_key' => 'abc123'];
+  expected: {plain-text-sensitive-config: 1}
+  rationale: Secret-key variant.
+  scope: config/svc6.php
+- case_id: crit-plainconfig-comment-tn
+  rules: [plain-text-sensitive-config]
+  label: TN
+  files:
+    config/svc7.php: |
+      <?php
+      // 'api_secret' => 'old-rotated-out',
+      return ['api_secret' => env('API_SECRET')];
+  expected: {plain-text-sensitive-config: 0}
+  rationale: Rotated-out commented secret plus env indirection stays silent.
+  scope: config/svc7.php
+- case_id: crit-plainconfig-example-near
+  rules: [plain-text-sensitive-config]
+  label: NEAR_MISS
+  files:
+    config/example.php: |
+      <?php
+      return ['api_secret' => 'changeme'];
+  expected: {plain-text-sensitive-config: 1}
+  rationale: Example placeholder still flagged; flagged.
+  scope: config/example.php
+- case_id: crit-include-once-tp
+  rules: [unsafe-file-include-variable]
+  label: TP
+  files:
+    app/L8.php: |
+      <?php
+      include_once $path;
+  expected: {unsafe-file-include-variable: 1}
+  rationale: include_once variant.
+  scope: app/L8.php
+- case_id: crit-include-require-once-tp
+  rules: [unsafe-file-include-variable]
+  label: TP
+  files:
+    app/L9.php: |
+      <?php
+      require_once($file);
+  expected: {unsafe-file-include-variable: 1}
+  rationale: require_once variant.
+  scope: app/L9.php
+- case_id: crit-include-resolver-tn
+  rules: [unsafe-file-include-variable]
+  label: TN
+  files:
+    app/L10.php: |
+      <?php
+      include base_path('head.php');
+  expected: {unsafe-file-include-variable: 0}
+  rationale: Framework path resolver is safe.
+  scope: app/L10.php
+- case_id: crit-include-const-tn
+  rules: [unsafe-file-include-variable]
+  label: TN
+  files:
+    app/L11.php: |
+      <?php
+      include VIEW_HEAD;
+  expected: {unsafe-file-include-variable: 0}
+  rationale: Constant path is static.
+  scope: app/L11.php
+- case_id: crit-include-dynamic-near
+  rules: [unsafe-file-include-variable]
+  label: NEAR_MISS
+  files:
+    app/L12.php: |
+      <?php
+      $f = $a ? 'x.php' : 'y.php';
+      include $f;
+  expected: {unsafe-file-include-variable: 1}
+  rationale: Static-branch variable still flagged; flagged (both branches static but shape is dynamic).
+  scope: app/L12.php
+- case_id: crit-env-missing-file-tp
+  rules: [env-committed-to-git]
+  label: TP
+  files:
+    composer.json: '{"name":"acme/app","require":{"laravel/framework":"^11.0"}}'
+  overlay:
+    files_list: [composer.json]
+  expected: {env-committed-to-git: 1}
+  rationale: Missing .gitignore entirely in a Laravel project.
+  scope: project root
+- case_id: crit-env-comments-only-tp
+  rules: [env-committed-to-git]
+  label: TP
+  files:
+    .gitignore: "# deps\nvendor/\n# .env handled elsewhere\n"
+    composer.json: '{"name":"acme/app","require":{"laravel/framework":"^11.0"}}'
+  overlay:
+    files_list: [.gitignore, composer.json]
+  expected: {env-committed-to-git: 1}
+  rationale: Comment mentioning .env is not an ignore entry.
+  scope: .gitignore
+- case_id: crit-env-wildcard-tp
+  rules: [env-committed-to-git]
+  label: TP
+  files:
+    .gitignore: "vendor/\n*.log\n"
+    composer.json: '{"name":"acme/app","require":{"laravel/framework":"^11.0"}}'
+  overlay:
+    files_list: [.gitignore, composer.json]
+  expected: {env-committed-to-git: 1}
+  rationale: Unrelated entries only.
+  scope: .gitignore
+- case_id: crit-env-nonlaravel-tn
+  rules: [env-committed-to-git]
+  label: TN
+  files:
+    .gitignore: "vendor/\nnode_modules/\n"
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  overlay:
+    files_list: [.gitignore, package.json]
+  expected: {env-committed-to-git: 0}
+  rationale: Non-Laravel project is outside the rule scope.
+  scope: .gitignore
+- case_id: crit-env-negation-near
+  rules: [env-committed-to-git]
+  label: NEAR_MISS
+  files:
+    .gitignore: "vendor/\n.env\n!.env.example\n"
+    composer.json: '{"name":"acme/app","require":{"laravel/framework":"^11.0"}}'
+  overlay:
+    files_list: [.gitignore, composer.json]
+  expected: {env-committed-to-git: 0}
+  rationale: Negation re-includes the example file only; .env itself stays ignored.
+  scope: .gitignore
+- case_id: crit-env-star-near
+  rules: [env-committed-to-git]
+  label: NEAR_MISS
+  files:
+    .gitignore: "vendor/\n.env*\n"
+    composer.json: '{"name":"acme/app","require":{"laravel/framework":"^11.0"}}'
+  overlay:
+    files_list: [.gitignore, composer.json]
+  expected: {env-committed-to-git: 1}
+  rationale: Glob entry is not in the exact-match set; flagged (documents exact-match boundary).
+  scope: .gitignore
+- case_id: crit-env-example-near
+  rules: [env-committed-to-git]
+  label: NEAR_MISS
+  files:
+    .gitignore: "vendor/\n.env.example\n"
+    composer.json: '{"name":"acme/app","require":{"laravel/framework":"^11.0"}}'
+  overlay:
+    files_list: [.gitignore, composer.json]
+  expected: {env-committed-to-git: 1}
+  rationale: Only the example is ignored while real .env is committable; flagged.
+  scope: .gitignore
+- case_id: nodanger-sanitize-tn
+  rules: [no-dangerously-set-inner-html]
+  label: TN
+  files:
+    src/Safe2.tsx: |
+      import React from 'react';
+      export const Safe2 = () => <div>no html prop here</div>;
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {no-dangerously-set-inner-html: 0}
+  rationale: No sink at all (third TN for the 5/5/3 minimum).
+  scope: src/Safe2.tsx
+- case_id: nodanger-multiline-near
+  family: react-dangerous-html
+  rules: [no-dangerously-set-inner-html]
+  label: NEAR_MISS
+  files:
+    src/Multi2.tsx: |
+      import React from 'react';
+      export const Multi2 = ({ html }) => {
+        return (
+          <div
+            dangerouslySetInnerHTML={{
+              __html: html,
+            }}
+          />
+        );
+      };
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {no-dangerously-set-inner-html: 1}
+  rationale: Multi-line prop formatting still matches.
+  scope: src/Multi2.tsx sink
+- case_id: nodanger-uppercase-tn
+  family: react-dangerous-html
+  rules: [no-dangerously-set-inner-html]
+  label: TN
+  files:
+    src/Upper.tsx: |
+      import React from 'react';
+      export const Upper = ({ html }) => {
+        return <div DANGEROUSLYSETINNERHTML={{ __html: html }} />;
+      };
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {no-dangerously-set-inner-html: 0}
+  rationale: All-caps prop is not the React sink (JSX is case-sensitive); correctly silent.
+  scope: src/Upper.tsx sink
+- case_id: nodanger-assign-near
+  family: react-dangerous-html
+  rules: [no-dangerously-set-inner-html]
+  label: NEAR_MISS
+  files:
+    src/Assign.tsx: |
+      import React from 'react';
+      const props = { dangerouslySetInnerHTML: { __html: 'static' } };
+      export const Assign = () => {
+        return <div {...props} />;
+      };
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {no-dangerously-set-inner-html: 0}
+  rationale: Spread-props indirection is outside the JSX-prop pattern; documents indirection boundary.
+  scope: src/Assign.tsx

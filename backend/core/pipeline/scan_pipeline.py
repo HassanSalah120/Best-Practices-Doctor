@@ -52,6 +52,18 @@ class ScanPipeline:
         await self._run_stage("build_facts", self.build_stage.run, critical=True)
         await self._run_stage("run_rules", self.run_rules_stage.run, critical=True)
         await self._run_stage("contract_checks", self.contract_stage.run, critical=False)
+
+        # Ensure deterministic, stable ordering of all findings (including contract findings)
+        if self.state.engine_result is not None and getattr(self.state.engine_result, "findings", None):
+            self.state.engine_result.findings.sort(
+                key=lambda f: (
+                    str(getattr(f, "file", "") or ""),
+                    int(getattr(f, "line_start", 0) or 0),
+                    str(getattr(f, "rule_id", "") or ""),
+                    str(getattr(f, "fingerprint", "") or ""),
+                )
+            )
+
         await self._run_stage("scoring", self.scoring_stage.run, critical=True)
         await self._run_stage("reporting", self.reporting_stage.run, critical=False)
 

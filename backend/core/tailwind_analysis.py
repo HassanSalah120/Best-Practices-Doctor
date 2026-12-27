@@ -131,6 +131,12 @@ def tailwind_variants(token: str) -> list[str]:
     return [part.lower() for part in prefix.split(":") if part]
 
 
+def token_has_arbitrary_value(token: str) -> bool:
+    """Return True only if the base utility (not variant prefixes) contains an arbitrary value [..]."""
+    base = tailwind_base_utility(token)
+    return bool(re.search(r"\[[^\]]+\]", base))
+
+
 def iter_opening_tags(content: str, names: set[str]) -> Iterable[OpeningTag]:
     """Yield JSX/HTML opening tags, ignoring `>` inside expressions/quotes."""
     text = content or ""

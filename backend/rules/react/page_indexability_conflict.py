@@ -1,4 +1,4 @@
-﻿"""Compatibility module for PageIndexabilityConflictRule."""
+"""Compatibility module for PageIndexabilityConflictRule."""
 
 from .react_seo_expansion_rules import PageIndexabilityConflictRule
 

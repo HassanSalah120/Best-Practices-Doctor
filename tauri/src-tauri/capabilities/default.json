@@ -12,13 +12,19 @@
         {
           "name": "python-backend",
           "cmd": "python-backend",
-          "args": true
+          "args": [
+            {
+              "validator": "--run-id"
+            },
+            {
+              "validator": "^[a-zA-Z0-9_-]+$"
+            }
+          ]
         }
       ]
     },
     "shell:allow-open",
     "dialog:allow-open",
-    "dialog:allow-message",
-    "fs:allow-read"
+    "dialog:allow-message"
   ]
 }

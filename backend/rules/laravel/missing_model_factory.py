@@ -34,26 +34,51 @@ class MissingModelFactoryRule(Rule):
     tags = {"domain": "laravel", "type": "testing", "concern": "factories"}
 
     def analyze(self, facts: Facts, metrics: dict[str, MethodMetrics] | None = None) -> list[Finding]:
-        files = {self._normalize_path(p) for p in facts.files}
+        all_files = [*(getattr(facts, "files", []) or []), *(getattr(facts, "test_files", []) or [])]
+        files = {self._normalize_path(p) for p in all_files}
         factory_names = {
-            path.name.lower()
-            for path in iter_project_files(facts, "*Factory.php")
+            Path(p).name.lower()
+            for p in all_files
+            if str(p or "").lower().endswith("factory.php")
         }
-        require_factory_intent = bool(self.get_threshold("require_factory_intent", False))
+        require_factory_intent = bool(self.get_threshold("require_factory_intent", True))
         findings: list[Finding] = []
         for model in facts.models:
             if model.is_abstract or (model.extends or "").endswith("Pivot") or model.name.endswith("Pivot"):
                 continue
-            if require_factory_intent and not any(str(trait or "").split("\\")[-1] == "HasFactory" for trait in (model.traits or [])):
+            if (model.extends or "") in ("Pivot", "MorphPivot", "Illuminate\\Database\\Eloquent\\Relations\\Pivot", "Illuminate\\Database\\Eloquent\\Relations\\MorphPivot"):
+                continue
+            fqcn = model.fqcn or model.name
+            if any(part in fqcn for part in ("\\Lookups\\", "\\References\\", "\\Enums\\")):
+                continue
+            has_factory_trait = any(str(trait or "").split("\\")[-1] == "HasFactory" for trait in (model.traits or []))
+            has_custom_mapping = self._has_custom_factory_mapping(facts, model.file_path)
+            if require_factory_intent and not (has_factory_trait or has_custom_mapping):
                 continue
             expected = f"database/factories/{model.name}Factory.php"
             if (
                 expected in files
                 or f"{model.name}Factory.php".lower() in factory_names
-                or self._has_custom_factory_mapping(facts, model.file_path)
+                or has_custom_mapping
             ):
                 continue
-            findings.append(self.create_finding("Eloquent model is missing a factory", model.file_path, model.line_start or 1, f"Model `{model.name}` declares factory support, but no matching or custom factory mapping was found.", "Factories keep tests expressive and prevent brittle hand-built model fixtures.", self.fix_suggestion, context=model.fqcn or model.name, confidence=0.9, tags=["laravel", "testing", "factory"], evidence_signals=["factory_intent=true", "factory_implementation_missing=true"]))
+            desc = (
+                f"Model `{model.name}` declares factory support (`HasFactory`), but no matching or custom factory mapping was found."
+                if has_factory_trait
+                else f"Eloquent model `{model.name}` has no corresponding factory class."
+            )
+            findings.append(self.create_finding(
+                "Eloquent model is missing a factory",
+                model.file_path,
+                model.line_start or 1,
+                desc,
+                "Factories keep tests expressive and prevent brittle hand-built model fixtures.",
+                self.fix_suggestion,
+                context=model.fqcn or model.name,
+                confidence=0.9,
+                tags=["laravel", "testing", "factory"],
+                evidence_signals=["factory_intent=true", "factory_implementation_missing=true"],
+            ))
         return findings
 
     @staticmethod

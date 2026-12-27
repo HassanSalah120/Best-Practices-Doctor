@@ -1,9 +1,12 @@
 """
 Long Method Rule
-Flags methods that exceed reasonable length.
+Flags methods that perform excessive active procedural work,
+distinguishing executable statements from declarative data structures.
 """
+from __future__ import annotations
+
 from analysis.method_semantics import (
-    executable_control_count,
+    analyze_method_structure,
     is_declarative_data_assembly,
     read_method_source,
     semantic_line_count,
@@ -16,31 +19,26 @@ from schemas.metrics import MethodMetrics
 
 class LongMethodRule(Rule):
     severity_weight = 0
-    confidence = 'low'
-    fix_suggestion = 'Move the long method detection responsibility into the appropriate service, action, repository, or boundary object. Keep controllers and UI components focused on orchestration only.'
+    confidence = "medium"
+    fix_suggestion = (
+        "Break down large methods into focused, cohesive private methods or dedicated Action classes. "
+        "Keep orchestration high-level and extract distinct business sub-tasks."
+    )
     examples = {}
     priority = 4
-    group = 'Architecture Integrity'
-    applies_to = ['php-class', 'php-function']
+    group = "Architecture Integrity"
+    applies_to = ["php-class", "php-function"]
     references = []
     related_rules = []
-    false_positive_notes = 'This is a heuristic/style signal and may be acceptable when the team has an explicit convention for this pattern.'
-    detection_type = 'ast'
-    analysis_cost = 'medium'
+    false_positive_notes = "Declarative array builders, DTO mappings, and linear orchestration with low active density are exempted."
+    detection_type = "ast"
+    analysis_cost = "medium"
     auto_fixable = False
-    tags = {'domain': 'php', 'type': 'architecture', 'concern': 'long-method'}
-    """
-    Detects methods that are too long.
-
-    Long methods typically:
-    - Do too many things (SRP violation)
-    - Are hard to understand
-    - Are hard to test
-    """
+    tags = {"domain": "php", "type": "architecture", "concern": "long-method"}
 
     id = "long-method"
     name = "Long Method Detection"
-    description = "Flags methods exceeding recommended length"
+    description = "Flags methods exceeding recommended executable length and responsibility"
     category = Category.COMPLEXITY
     default_severity = Severity.LOW
 
@@ -49,61 +47,109 @@ class LongMethodRule(Rule):
         facts: Facts,
         metrics: dict[str, MethodMetrics] | None = None,
     ) -> list[Finding]:
-        findings = []
-
-        # Backwards/forwards compatible threshold keys.
-        max_lines = self.get_threshold("max_lines", self.get_threshold("max_loc", 30))
+        findings: list[Finding] = []
+        max_lines = self.get_threshold("max_lines", self.get_threshold("max_loc", 50))
+        metrics_map = metrics or {}
 
         for method in facts.methods:
-            if method.loc > max_lines:
-                source = read_method_source(facts, method)
-                if source:
-                    if is_declarative_data_assembly(source, (metrics or {}).get(method.method_fqn)):
+            if method.loc <= max_lines:
+                continue
+
+            source = read_method_source(facts, method)
+            if not source:
+                mm = metrics_map.get(method.method_fqn)
+                if mm and int(method.loc) <= int(max_lines) + 20:
+                    cyclomatic = int(getattr(mm, "cyclomatic_complexity", 0) or 0)
+                    cognitive = int(getattr(mm, "cognitive_complexity", 0) or 0)
+                    if cyclomatic <= 4 and cognitive <= 5:
                         continue
-                    if semantic_line_count(source) <= int(max_lines) and executable_control_count(source) <= 4:
-                        continue
-                if self._is_mildly_over_threshold_but_still_simple(method, max_lines, metrics or {}):
+                findings.append(self._create_finding(method, max_lines, Severity.LOW, {}))
+                continue
+
+            method_metrics = metrics_map.get(method.method_fqn)
+            structure = analyze_method_structure(source, method, method_metrics)
+
+            # 1. Declarative Assembly Suppression:
+            # DTO/Inertia props/array definitions with low active control flow
+            if structure.is_declarative_assembly:
+                continue
+            if structure.declarative_ratio >= 0.70 and structure.active_expression_count <= 5 and structure.loop_count == 0:
+                continue
+            if is_declarative_data_assembly(source, method_metrics):
+                continue
+
+            # 2. Role-Calibrated Thresholds
+            normalized_path = str(method.file_path or "").replace("\\", "/").lower()
+            is_command = "/commands/" in normalized_path and method.name == "handle"
+            is_form_request = "/requests/" in normalized_path and method.name in ("rules", "withValidator")
+
+            decision_tier: Severity | None = None
+
+            if is_command:
+                # Artisan console commands naturally coordinate sequential CLI tasks
+                if structure.executable_statement_count <= 25 and structure.cognitive <= 8 and structure.loop_count <= 1:
                     continue
-                findings.append(self._create_finding(method, max_lines))
+                elif structure.executable_statement_count <= 45 and structure.cognitive <= 12:
+                    decision_tier = Severity.LOW
+                else:
+                    decision_tier = Severity.HIGH
+
+            elif is_form_request:
+                # FormRequest validation rules/hook
+                if structure.active_expression_count <= 12 and structure.cognitive <= 6:
+                    continue
+                elif structure.active_expression_count <= 22 and structure.cognitive <= 8:
+                    decision_tier = Severity.LOW
+                else:
+                    decision_tier = Severity.HIGH
+
+            else:
+                # 3. General Methods Exhaustive Decision Ladder
+                # a. Borderline simple methods (up to max_lines + 25) with low active density
+                if (
+                    structure.physical_loc <= int(max_lines) + 25
+                    and structure.executable_statement_count <= 20
+                    and structure.collaborator_count <= 3
+                    and structure.cognitive <= 5
+                    and structure.loop_count <= 1
+                ):
+                    continue
+
+                # b. Dense procedural workflows (many active statements, collaborators, or mutations)
+                if (
+                    structure.executable_statement_count > 45
+                    or structure.collaborator_count >= 7
+                    or structure.side_effect_count >= 5
+                    or structure.cognitive >= 14
+                ):
+                    decision_tier = Severity.HIGH
+
+                # c. Moderate procedural methods
+                elif structure.executable_statement_count > 25 or structure.physical_loc > int(max_lines) + 35:
+                    decision_tier = Severity.MEDIUM
+
+                # d. Borderline methods exceeding threshold
+                elif structure.physical_loc > int(max_lines):
+                    decision_tier = Severity.LOW
+
+            if decision_tier is not None:
+                findings.append(self._create_finding(method, max_lines, decision_tier, structure.evidence))
 
         return findings
 
-    @staticmethod
-    def _is_mildly_over_threshold_but_still_simple(
+    def _create_finding(
+        self,
         method: MethodInfo,
         threshold: int,
-        metrics: dict[str, MethodMetrics],
-    ) -> bool:
-        if int(method.loc) >= int(threshold) + 20:
-            return False
-
-        mm = metrics.get(method.method_fqn)
-        if not mm:
-            return False
-
-        cyclomatic = int(getattr(mm, "cyclomatic_complexity", 0) or 0)
-        cognitive = int(getattr(mm, "cognitive_complexity", 0) or 0)
-        conditionals = int(getattr(mm, "conditional_count", 0) or 0)
-        loops = int(getattr(mm, "loop_count", 0) or 0)
-        queries = int(getattr(mm, "query_count", 0) or 0)
-        validations = int(getattr(mm, "validation_count", 0) or 0)
-        business_signal = bool(getattr(mm, "has_business_logic", False))
-
-        return (
-            cyclomatic <= 4
-            and cognitive <= 5
-            and conditionals <= 2
-            and loops == 0
-            and queries <= 1
-            and validations <= 1
-            and not business_signal
-        )
-
-    def _create_finding(self, method: MethodInfo, threshold: int) -> Finding:
-        """Create finding for long method."""
-        # Score impact is proportional to how far over the threshold the method is (bounded 1..10).
+        severity: Severity,
+        evidence: dict,
+    ) -> Finding:
+        """Create finding for long method with structural evidence."""
         exceed = int(method.loc) - int(threshold)
         impact = max(1, min(10, (exceed + 9) // 10))
+
+        exec_statements = evidence.get("executable_statement_count", "N/A")
+        collaborators = evidence.get("collaborator_count", 0)
 
         finding = self.create_finding(
             title="Methods should be short and focused",
@@ -112,43 +158,24 @@ class LongMethodRule(Rule):
             line_start=method.line_start,
             line_end=method.line_end,
             description=(
-                f"Method `{method.name}` has {method.loc} lines "
-                f"(recommended max: {threshold}). Consider breaking it down."
+                f"Method `{method.name}` has {method.loc} lines ({exec_statements} executable statements, "
+                f"{collaborators} collaborators; recommended max: {threshold}). Consider breaking it down."
             ),
             why_it_matters=(
                 "Long methods are harder to read, test, and maintain. "
-                "They typically do too many things, violating the Single Responsibility Principle. "
-                "Shorter methods are more reusable and easier to name descriptively."
+                "They typically perform too many distinct operations, violating the Single Responsibility Principle. "
+                "Extracting cohesive sections into focused private methods or actions improves testability."
             ),
             suggested_fix=(
-                "1. Identify logical sections within the method\n"
-                "2. Extract each section into a well-named private method\n"
-                "3. The main method should read like a high-level summary\n"
-                "4. Each extracted method should do one thing"
+                "1. Identify logical phases within the method\n"
+                "2. Extract distinct sub-tasks into dedicated private methods or Action classes\n"
+                "3. Keep the main method reading as a concise, high-level orchestration\n"
+                "4. Add unit tests covering the extracted units"
             ),
-            code_example=self._generate_example(method.name),
-            tags=["srp", "refactor", "readability"],
+            tags=["srp", "refactor", "readability", "maintainability"],
+            severity=severity,
         )
 
-        finding.score_impact = int(impact)
+        finding.score_impact = impact
+        finding.metadata["evidence"] = evidence
         return finding
-
-    def _generate_example(self, method_name: str) -> str:
-        """Generate refactoring example."""
-        return f"""// Before (50+ lines)
-public function {method_name}()
-{{
-    // validate input (10 lines)
-    // fetch data (15 lines)
-    // process data (20 lines)
-    // save results (10 lines)
-}}
-
-// After (clear structure)
-public function {method_name}()
-{{
-    $input = $this->validateInput();
-    $data = $this->fetchData($input);
-    $result = $this->processData($data);
-    return $this->saveResults($result);
-}}"""

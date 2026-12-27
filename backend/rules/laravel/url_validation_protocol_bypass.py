@@ -42,6 +42,10 @@ class UrlValidationProtocolBypassRule(Rule):
     tags = {"domain": "laravel", "type": "security", "concern": "url-validation"}
 
     _FIELD_RE = re.compile(r"['\"](?P<field>[A-Za-z0-9_]+)['\"]\s*=>\s*\[", re.MULTILINE)
+    _FIELD_STR_RE = re.compile(
+        r"['\"](?P<field>[A-Za-z0-9_]+)['\"]\s*=>\s*['\"](?P<rules>[^'\"\n]*)['\"]",
+        re.MULTILINE,
+    )
     _SENSITIVE_FIELDS = {
         "url",
         "redirect",
@@ -84,8 +88,28 @@ class UrlValidationProtocolBypassRule(Rule):
             if self._SAFE_RULE_RE.search(rule_block):
                 continue
             line = content.count("\n", 0, match.start()) + 1
-            findings.append(
-                self.create_finding(
+            findings.append(self._finding(file_path, line, field))
+        for match in self._FIELD_STR_RE.finditer(content):
+            field = match.group("field")
+            if field not in self._SENSITIVE_FIELDS or field in self._MEDIA_FIELDS:
+                continue
+            segments = [seg.strip().lower() for seg in match.group("rules").split("|")]
+            if "url" not in segments:
+                continue
+            if self._SAFE_RULE_RE.search(match.group("rules")):
+                continue
+            line = content.count("\n", 0, match.start()) + 1
+            # Avoid double-reporting fields already caught in array form.
+            if any(
+                f.line_start == line and f.context == field
+                for f in findings
+            ):
+                continue
+            findings.append(self._finding(file_path, line, field))
+        return findings
+
+    def _finding(self, file_path: str, line: int, field: str) -> Finding:
+        return self.create_finding(
                     title="URL validation allows unsafe protocols",
                     file=file_path,
                     line_start=line,
@@ -101,9 +125,7 @@ class UrlValidationProtocolBypassRule(Rule):
                     suggested_fix=self.fix_suggestion,
                     tags=["laravel", "security", "redirect", "validation"],
                     confidence=0.9,
-                ),
-            )
-        return findings
+                )
 
     @staticmethod
     def _array_block(content: str, start: int) -> str:

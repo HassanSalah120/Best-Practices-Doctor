@@ -113,6 +113,11 @@ class SqlInjectionRiskRule(Rule):
                                 m,
                                 first,
                                 source=method_source,
+                            ) or self._is_proven_static_subquery_construction(
+                                facts,
+                                m,
+                                first,
+                                source=method_source,
                             ):
                                 continue
                             risky.append(f"DB::{dm.group(1).lower()}(...)")
@@ -141,6 +146,11 @@ class SqlInjectionRiskRule(Rule):
                         continue
 
                     if self._has_proven_numeric_sql_construction(
+                        facts,
+                        m,
+                        first,
+                        source=method_source,
+                    ) or self._is_proven_static_subquery_construction(
                         facts,
                         m,
                         first,
@@ -220,6 +230,112 @@ class SqlInjectionRiskRule(Rule):
         if len(assignments) != 1 or not assignments[0]:
             return argument
         return assignments[0]
+
+    def _is_proven_static_subquery_construction(
+        self,
+        facts: Facts,
+        method,
+        sink_expression: str = "",
+        *,
+        source: str | None = None,
+    ) -> bool:
+        """Suppress raw SQL expressions where every interpolated variable is statically proven to be an internal compile-time subquery or constant.
+
+        Recognizes internal query helper methods (e.g. $this->unallocatedExpression())
+        that return constant subquery SQL fragments without dynamic parameters.
+        """
+        if not sink_expression:
+            return False
+        if _REQUESTISH.search(sink_expression):
+            return False
+
+        variables = set(re.findall(r"\$([A-Za-z_]\w*)", sink_expression))
+        if not variables:
+            return False
+
+        if source is None:
+            source = self._method_source(facts, method)
+        if not source:
+            return False
+
+        rel = str(getattr(method, "file_path", "") or "").replace("\\", "/")
+        file_text = ""
+        if rel:
+            path = Path(getattr(facts, "project_path", "") or ".") / rel
+            file_text = read_text_cached(path) or ""
+
+        for var_name in variables:
+            escaped = re.escape(var_name)
+            assignments = [
+                str(match.group("expr") or "").strip()
+                for match in re.finditer(
+                    rf"(?<![\w$])\${escaped}\s*=(?!=)\s*(?P<expr>.*?);",
+                    source,
+                    re.DOTALL,
+                )
+            ]
+            if not assignments:
+                return False
+
+            var_proven_static = False
+            for expr in assignments:
+                clean_expr = expr.strip()
+                # 1. Direct static string literal
+                if (
+                    (clean_expr.startswith("'") and clean_expr.endswith("'"))
+                    or (clean_expr.startswith('"') and clean_expr.endswith('"') and "$" not in clean_expr)
+                ):
+                    var_proven_static = True
+                    break
+
+                # 2. Call to private/protected zero-argument helper method: $this->fn() or self::fn()
+                call_match = re.fullmatch(
+                    r"(?:\$this\s*->|(?:self|static)\s*::)\s*(?P<fn>[A-Za-z_]\w*)\s*\(\s*\)",
+                    clean_expr,
+                    re.IGNORECASE,
+                )
+                if call_match and file_text:
+                    fn_name = re.escape(call_match.group("fn"))
+                    fn_match = re.search(
+                        rf"function\s+{fn_name}\s*\(\s*\)(?:\s*:\s*[^{{]+)?\s*\{{(?P<body>.*?)\}}",
+                        file_text,
+                        re.IGNORECASE | re.DOTALL,
+                    )
+                    if fn_match:
+                        body = fn_match.group("body").strip()
+                        ret_match = re.search(
+                            r"return\s+(?P<ret>['\"][^;]*['\"])\s*;",
+                            body,
+                            re.IGNORECASE | re.DOTALL,
+                        )
+                        if ret_match:
+                            ret_val = ret_match.group("ret").strip()
+                            if (
+                                (ret_val.startswith("'") and ret_val.endswith("'"))
+                                or (ret_val.startswith('"') and ret_val.endswith('"') and "$" not in ret_val)
+                            ):
+                                var_proven_static = True
+                                break
+
+                # 3. Class constant: self::CONST or static::CONST or Class::CONST
+                const_match = re.fullmatch(
+                    r"(?:[A-Za-z_]\w*|self|static)\s*::\s*(?P<const>[A-Za-z_]\w*)",
+                    clean_expr,
+                )
+                if const_match and file_text:
+                    const_name = re.escape(const_match.group("const"))
+                    if re.search(
+                        rf"const\s+{const_name}\s*=\s*['\"][^$\"']*['\"]\s*;",
+                        file_text,
+                        re.IGNORECASE,
+                    ):
+                        var_proven_static = True
+                        break
+
+            if not var_proven_static:
+                return False
+
+        return True
 
     def _has_proven_numeric_sql_construction(
         self,

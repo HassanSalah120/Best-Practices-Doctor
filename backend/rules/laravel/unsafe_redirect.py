@@ -61,6 +61,8 @@ class UnsafeRedirectRule(Rule):
 
         normalized: list[Finding] = []
         seen: set[str] = set()
+        by_sink: dict[tuple[str, int], Finding] = {}
+        sink_order: list[tuple[str, int]] = []
         min_confidence = float(self.get_threshold("min_confidence", 0.0) or 0.0)
         for finding in findings:
             confidence = float(getattr(finding, "confidence", 0.0) or 0.0)
@@ -83,7 +85,38 @@ class UnsafeRedirectRule(Rule):
             if fp in seen:
                 continue
             seen.add(fp)
-            normalized.append(updated.model_copy(update={"fingerprint": fp, "id": f"finding_{fp}"}))
+            # One tainted sink yields one public finding: collapse internal
+            # sources that share (file, line), preserving provenance.
+            sink_key = (str(updated.file or ""), int(updated.line_start or 0))
+            existing = by_sink.get(sink_key)
+            if existing is None:
+                by_sink[sink_key] = updated
+                sink_order.append(sink_key)
+                continue
+            sources = sorted(
+                set(existing.metadata.get("source_rule_ids") or [])
+                | {str(existing.metadata.get("source_rule_id") or "")}
+                | {str(updated.metadata.get("source_rule_id") or "")} - {""}
+            )
+            merged_meta = dict(existing.metadata)
+            merged_meta["source_rule_ids"] = sources
+            if confidence > float(getattr(existing, "confidence", 0.0) or 0.0):
+                merged_meta["source_rule_id"] = updated.metadata.get("source_rule_id")
+                by_sink[sink_key] = existing.model_copy(
+                    update={"confidence": confidence, "metadata": merged_meta}
+                )
+            else:
+                by_sink[sink_key] = existing.model_copy(update={"metadata": merged_meta})
+        for sink_key in sink_order:
+            merged = by_sink[sink_key]
+            if "source_rule_ids" not in merged.metadata:
+                merged_meta = dict(merged.metadata)
+                merged_meta["source_rule_ids"] = sorted(
+                    {str(merged_meta.get("source_rule_id") or "")} - {""}
+                )
+                merged = merged.model_copy(update={"metadata": merged_meta})
+            merged_fp = merged.compute_fingerprint()
+            normalized.append(merged.model_copy(update={"fingerprint": merged_fp, "id": f"finding_{merged_fp}"}))
         return normalized
 
     def _detect_self_approving_redirect_allowlist(self, file_path: str, content: str) -> list[Finding]:

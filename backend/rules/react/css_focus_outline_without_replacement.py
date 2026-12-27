@@ -1,4 +1,4 @@
-﻿"""Compatibility module for CssFocusOutlineWithoutReplacementRule."""
+"""Compatibility module for CssFocusOutlineWithoutReplacementRule."""
 
 from .css_tailwind_accessibility_rules import CssFocusOutlineWithoutReplacementRule
 

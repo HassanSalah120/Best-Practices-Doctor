@@ -1,0 +1,621 @@
+# Corpus: top-up batch 2a (backend quality rules to 5/5/3).
+- case_id: tenancy-account-models-tp
+  family: tenancy
+  rules: [tenant-global-scope-missing]
+  label: TP
+  files:
+    app/Providers/AppServiceProvider.php: |
+      <?php
+      class AppServiceProvider {
+        public function register() {
+        }
+      }
+    app/Models/Doc.php: |
+      <?php
+      class Doc extends Model {
+        protected $fillable = ['account_id', 'title'];
+      }
+    app/Models/Note.php: |
+      <?php
+      class Note extends Model {
+        protected $fillable = ['account_id', 'body'];
+      }
+  overlay:
+    files_list: [app/Providers/AppServiceProvider.php]
+    models:
+      - {name: Doc, file_path: app/Models/Doc.php}
+      - {name: Note, file_path: app/Models/Note.php}
+    context:
+      tenant_mode: tenant
+      capabilities: {multi_tenant: {enabled: true, confidence: 0.9, source: corpus}}
+  expected: {tenant-global-scope-missing: 1}
+  rationale: account_id column variant.
+  scope: app/Providers/AppServiceProvider.php
+- case_id: tenancy-import-scope-tn
+  family: tenancy
+  rules: [tenant-global-scope-missing]
+  label: TN
+  files:
+    app/Providers/AppServiceProvider.php: |
+      <?php
+      use App\Models\Scopes\TenantScope;
+      class AppServiceProvider {
+        public function boot() {
+          Invoice::addGlobalScope(new TenantScope);
+        }
+      }
+    app/Models/Invoice.php: |
+      <?php
+      class Invoice extends Model {
+        protected $fillable = ['clinic_id', 'name'];
+      }
+    app/Models/Patient.php: |
+      <?php
+      class Patient extends Model {
+        protected $fillable = ['clinic_id', 'name'];
+      }
+  overlay:
+    files_list: [app/Providers/AppServiceProvider.php]
+    models:
+      - {name: Invoice, file_path: app/Models/Invoice.php}
+      - {name: Patient, file_path: app/Models/Patient.php}
+    context:
+      tenant_mode: tenant
+      capabilities: {multi_tenant: {enabled: true, confidence: 0.9, source: corpus}}
+  expected: {tenant-global-scope-missing: 0}
+  rationale: Imported TenantScope registration variant.
+  scope: app/Providers/AppServiceProvider.php
+- case_id: tenancy-no-models-near
+  family: tenancy
+  rules: [tenant-global-scope-missing]
+  label: NEAR_MISS
+  files:
+    app/Providers/AppServiceProvider.php: |
+      <?php
+      class AppServiceProvider {
+        public function register() {
+        }
+      }
+  overlay:
+    files_list: [app/Providers/AppServiceProvider.php]
+    context:
+      tenant_mode: tenant
+      capabilities: {multi_tenant: {enabled: true, confidence: 0.9, source: corpus}}
+  expected: {tenant-global-scope-missing: 0}
+  rationale: No models indexed at all — nothing to scope; documents empty-project boundary.
+  scope: app/Providers/AppServiceProvider.php
+- case_id: arrunpack-nested-tp
+  rules: [array-unpacking-in-loop]
+  label: TP
+  files:
+    app/S2.php: |
+      <?php
+      $all = [];
+      foreach ($groups as $g) {
+        foreach ($g as $r) { $all = [...$all, ...$r]; }
+      }
+  expected: {array-unpacking-in-loop: 1}
+  rationale: Nested-loop variant.
+  scope: app/S2.php loop
+- case_id: arrunpack-keyval-tp
+  rules: [array-unpacking-in-loop]
+  label: TP
+  files:
+    app/S3.php: |
+      <?php
+      $all = [];
+      foreach ($rows as $k => $r) { $all = [...$all, $k => $r]; }
+  expected: {array-unpacking-in-loop: 1}
+  rationale: Key-preserving unpack variant.
+  scope: app/S3.php loop
+- case_id: arrunpack-spread-arg-tn
+  rules: [array-unpacking-in-loop]
+  label: TN
+  files:
+    app/S4.php: |
+      <?php
+      function total(...$nums) {
+        return array_sum($nums);
+      }
+      $x = total(...$a);
+  expected: {array-unpacking-in-loop: 0}
+  rationale: Argument unpacking is not copy-accumulation.
+  scope: app/S4.php
+- case_id: arrunpack-return-tn
+  rules: [array-unpacking-in-loop]
+  label: TN
+  files:
+    app/S5.php: |
+      <?php
+      function merged($a, $b) {
+        return [...$a, ...$b];
+      }
+  expected: {array-unpacking-in-loop: 0}
+  rationale: Return-site unpack outside loop.
+  scope: merged
+- case_id: arrunpack-dowhile-tp
+  rules: [array-unpacking-in-loop]
+  label: TP
+  files:
+    app/S6.php: |
+      <?php
+      $all = [];
+      do { $row = next($it); $all = [...$all, ...$row]; } while ($row);
+  expected: {array-unpacking-in-loop: 1}
+  rationale: do-while variant matched via the do-block pattern.
+  scope: app/S6.php loop
+- case_id: blogic-statement-tp
+  rules: [business-logic-in-migration]
+  label: TP
+  files:
+    database/migrations/2024_02_02_fix.php: |
+      <?php
+      class Fix extends Migration {
+        public function up() {
+          DB::statement("UPDATE users SET a = 1");
+        }
+      }
+  expected: {business-logic-in-migration: 1}
+  rationale: Raw statement variant.
+  scope: Fix::up
+- case_id: blogic-delete-tp
+  rules: [business-logic-in-migration]
+  label: TP
+  files:
+    database/migrations/2024_03_03_clean.php: |
+      <?php
+      class Clean extends Migration {
+        public function up() {
+          User::where('gone', 1)->delete();
+        }
+      }
+  expected: {business-logic-in-migration: 1}
+  rationale: Delete variant.
+  scope: Clean::up
+- case_id: blogic-insert-tp
+  rules: [business-logic-in-migration]
+  label: TP
+  files:
+    database/migrations/2024_04_04_seed.php: |
+      <?php
+      class Seed extends Migration {
+        public function up() {
+          DB::table('settings')->insert(['k' => 'v']);
+        }
+      }
+  expected: {business-logic-in-migration: 1}
+  rationale: Insert variant.
+  scope: Seed::up
+- case_id: blogic-down-only-tn
+  rules: [business-logic-in-migration]
+  label: TN
+  files:
+    database/migrations/2024_05_05_drop.php: |
+      <?php
+      class Drop extends Migration {
+        public function up() {
+          Schema::dropIfExists('tmp');
+        }
+        public function down() {
+          Schema::create('tmp', function ($t) { $t->id(); });
+        }
+      }
+  expected: {business-logic-in-migration: 0}
+  rationale: Schema-only both directions.
+  scope: Drop migration
+- case_id: blogic-readonly-select-tp
+  rules: [business-logic-in-migration]
+  label: TP
+  files:
+    database/migrations/2024_06_06_check.php: |
+      <?php
+      class Check extends Migration {
+        public function up() {
+          $n = DB::table('users')->count();
+          if ($n > 0) { Schema::table('users', function ($t) { $t->string('x')->nullable(); }); }
+        }
+      }
+  expected: {business-logic-in-migration: 1}
+  rationale: Read queries in migrations are also flagged (data access in migration scope, not just writes).
+  scope: Check::up
+- case_id: blogic-guard-clause-near
+  rules: [business-logic-in-migration]
+  label: NEAR_MISS
+  files:
+    database/migrations/2024_07_07_cond.php: |
+      <?php
+      class Cond extends Migration {
+        public function up() {
+          if (Schema::hasTable('users')) { return; }
+          Schema::create('users', function ($t) { $t->id(); });
+        }
+      }
+  expected: {business-logic-in-migration: 0}
+  rationale: Conditional schema guard, no model writes.
+  scope: Cond::up
+- case_id: blogic-tn-comment-near
+  rules: [business-logic-in-migration]
+  label: NEAR_MISS
+  files:
+    database/migrations/2024_08_08_note.php: |
+      <?php
+      // User::where('a', 1)->update(['b' => 2]); moved to seeder
+      class Note extends Migration {
+        public function up() {
+          Schema::create('t', function ($t) { $t->id(); });
+        }
+      }
+  expected: {business-logic-in-migration: 0}
+  rationale: Commented-out model write must stay silent.
+  scope: Note::up
+- case_id: stampede-forever-tp
+  family: cache-behavior
+  rules: [cache-stampede-risk]
+  label: TP
+  files:
+    app/Services/FeedService.php: |
+      <?php
+      $feed = Cache::rememberForever('feed', fn() => buildFeed());
+  expected: {cache-stampede-risk: 1}
+  rationale: Remember-forever without lock is the same herd risk.
+  scope: FeedService remember call
+- case_id: stampede-flexible-tn
+  family: cache-behavior
+  rules: [cache-stampede-risk]
+  label: TN
+  files:
+    app/Services/FeedService.php: |
+      <?php
+      $feed = Cache::flexible('feed', [60, 3600], fn() => buildFeed());
+  expected: {cache-stampede-risk: 0}
+  rationale: Flexible-cache primitive is itself a stampede mitigation; documents primitive boundary.
+  scope: FeedService flexible call
+- case_id: stampede-get-tn
+  family: cache-behavior
+  rules: [cache-stampede-risk]
+  label: TN
+  files:
+    app/Services/FeedService.php: |
+      <?php
+      $feed = Cache::get('feed', []);
+  expected: {cache-stampede-risk: 0}
+  rationale: Plain get is outside the remember scope.
+  scope: FeedService get call
+- case_id: stampede-test-path-tn
+  family: cache-behavior
+  rules: [cache-stampede-risk]
+  label: TN
+  files:
+    tests/Feature/CacheTest.php: |
+      <?php
+      $value = Cache::remember('report', 3600, fn() => heavyQuery());
+  expected: {cache-stampede-risk: 0}
+  rationale: Test paths are excluded from request-scope performance rules.
+  scope: tests/Feature/CacheTest.php
+- case_id: stampede-seeder-tn
+  family: cache-behavior
+  rules: [cache-stampede-risk]
+  label: TN
+  files:
+    database/seeders/WarmCache.php: |
+      <?php
+      $value = Cache::remember('report', 3600, fn() => heavyQuery());
+  expected: {cache-stampede-risk: 0}
+  rationale: Seeder warming paths are excluded from request-scope performance rules.
+  scope: database/seeders/WarmCache.php
+- case_id: exc-nested-tp
+  rules: [exception-swallowing]
+  label: TP
+  files:
+    app/S2.php: |
+      <?php
+      try {
+        try {
+          doRisky();
+        } catch (InnerException $e) {
+        }
+      } catch (Exception $e) {
+        log($e);
+      }
+  expected: {exception-swallowing: 1}
+  rationale: Nested empty catch variant.
+  scope: app/S2.php catch
+- case_id: exc-multi-catch-tp
+  rules: [exception-swallowing]
+  label: TP
+  files:
+    app/S3.php: |
+      <?php
+      try {
+        doRisky();
+      } catch (NetworkException $e) {
+      } catch (Exception $e) {
+        report($e);
+      }
+  expected: {exception-swallowing: 1}
+  rationale: First empty catch in multi-catch.
+  scope: app/S3.php catch
+- case_id: exc-finally-tp
+  rules: [exception-swallowing]
+  label: TP
+  files:
+    app/S4.php: |
+      <?php
+      try {
+        doRisky();
+      } catch (Exception $e) {
+      } finally {
+        cleanup();
+      }
+  expected: {exception-swallowing: 1}
+  rationale: Empty catch with finally still swallows.
+  scope: app/S4.php catch
+- case_id: exc-abort-tn
+  rules: [exception-swallowing]
+  label: TN
+  files:
+    app/S5.php: |
+      <?php
+      try {
+        doRisky();
+      } catch (Exception $e) {
+        abort(500);
+      }
+  expected: {exception-swallowing: 0}
+  rationale: Abort converts to HTTP error response.
+  scope: app/S5.php catch
+- case_id: exc-wrap-tn
+  rules: [exception-swallowing]
+  label: TN
+  files:
+    app/S6.php: |
+      <?php
+      try {
+        doRisky();
+      } catch (Exception $e) {
+        throw new DomainException('failed', 0, $e);
+      }
+  expected: {exception-swallowing: 0}
+  rationale: Wrapped rethrow preserves the chain.
+  scope: app/S6.php catch
+- case_id: exc-todo-comment-near
+  rules: [exception-swallowing]
+  label: NEAR_MISS
+  files:
+    app/S7.php: |
+      <?php
+      try {
+        doRisky();
+      } catch (Exception $e) {
+        // TODO: handle gracefully
+      }
+  expected: {exception-swallowing: 1}
+  rationale: TODO comment still swallows today; flagged.
+  scope: app/S7.php catch
+- case_id: mutglobal-globals-tp
+  rules: [mutable-global-state]
+  label: TP
+  files:
+    app/S2.php: |
+      <?php
+      $GLOBALS['config']['x'] = 1;
+  expected: {mutable-global-state: 1}
+  rationale: Superglobal write variant.
+  scope: app/S2.php
+- case_id: mutglobal-static-tp
+  rules: [mutable-global-state]
+  label: TP
+  files:
+    app/S3.php: |
+      <?php
+      class Registry {
+        public static $items = [];
+      }
+      Registry::$items['x'] = 1;
+  expected: {mutable-global-state: 1}
+  rationale: Static property write is flagged as shared mutable state.
+  scope: app/S3.php
+- case_id: mutglobal-env-tn
+  rules: [mutable-global-state]
+  label: TN
+  files:
+    app/S4.php: |
+      <?php
+      $dsn = getenv('DB_DSN');
+  expected: {mutable-global-state: 0}
+  rationale: Env read is not global mutation.
+  scope: app/S4.php
+- case_id: mutglobal-const-tn
+  rules: [mutable-global-state]
+  label: TN
+  files:
+    app/S5.php: |
+      <?php
+      define('APP_NAME', 'doc');
+  expected: {mutable-global-state: 0}
+  rationale: Constant definition is immutable by design.
+  scope: app/S5.php
+- case_id: mutglobal-unset-near
+  rules: [mutable-global-state]
+  label: NEAR_MISS
+  files:
+    app/S6.php: |
+      <?php
+      global $config;
+      unset($config['x']);
+  expected: {mutable-global-state: 1}
+  rationale: Unset mutates global shape; flagged.
+  scope: app/S6.php
+- case_id: mutglobal-conditional-near
+  rules: [mutable-global-state]
+  label: NEAR_MISS
+  files:
+    app/S7.php: |
+      <?php
+      global $config;
+      $config['x'] = $config['x'] ?? 'd';
+  expected: {mutable-global-state: 1}
+  rationale: Default-fill still writes; flagged.
+  scope: app/S7.php
+- case_id: spboot-http-near
+  rules: [service-provider-heavy-boot]
+  label: NEAR_MISS
+  files:
+    app/Providers/AppServiceProvider2.php: |
+      <?php
+      class AppServiceProvider2 {
+        public function boot(): void {
+          $ping = Http::get('https://example.com/ping');
+        }
+      }
+  expected: {service-provider-heavy-boot: 0}
+  rationale: KNOWN GAP — network call in boot is heavy but outside the DB-query pattern. Fix phase 08.
+  scope: AppServiceProvider2::boot
+  fix_phase: '08'
+- case_id: spboot-listener-near
+  rules: [service-provider-heavy-boot]
+  label: NEAR_MISS
+  files:
+    app/Providers/AppServiceProvider3.php: |
+      <?php
+      class AppServiceProvider3 {
+        public function boot(): void {
+          $rows = DB::table('jobs')->count();
+          foreach ($rows as $r) { dispatch(new Sync($r)); }
+        }
+      }
+  expected: {service-provider-heavy-boot: 0}
+  rationale: KNOWN GAP — query+dispatch fan-out in boot is heavy but unmatched. Fix phase 08.
+  scope: AppServiceProvider3::boot
+  fix_phase: '08'
+- case_id: spboot-routes-tn
+  rules: [service-provider-heavy-boot]
+  label: TN
+  files:
+    app/Providers/AppServiceProvider4.php: |
+      <?php
+      class AppServiceProvider4 {
+        public function boot(): void {
+          $this->loadRoutesFrom(__DIR__ . '/routes.php');
+        }
+      }
+  expected: {service-provider-heavy-boot: 0}
+  rationale: Route registration is lightweight boot work.
+  scope: AppServiceProvider4::boot
+- case_id: spboot-config-tn
+  rules: [service-provider-heavy-boot]
+  label: TN
+  files:
+    app/Providers/AppServiceProvider5.php: |
+      <?php
+      class AppServiceProvider5 {
+        public function boot(): void {
+          config(['app.alias' => 'doc']);
+        }
+      }
+  expected: {service-provider-heavy-boot: 0}
+  rationale: Config merge is lightweight.
+  scope: AppServiceProvider5::boot
+- case_id: spboot-empty-near
+  rules: [service-provider-heavy-boot]
+  label: NEAR_MISS
+  files:
+    app/Providers/AppServiceProvider6.php: |
+      <?php
+      class AppServiceProvider6 {
+        public function boot(): void {
+        }
+      }
+  expected: {service-provider-heavy-boot: 0}
+  rationale: Empty boot is trivially fine.
+  scope: AppServiceProvider6::boot
+- case_id: spboot-comment-near
+  rules: [service-provider-heavy-boot]
+  label: NEAR_MISS
+  files:
+    app/Providers/AppServiceProvider7.php: |
+      <?php
+      class AppServiceProvider7 {
+        public function boot(): void {
+          // warmed via scheduler
+        }
+      }
+  expected: {service-provider-heavy-boot: 0}
+  rationale: Comment-only boot stays silent.
+  scope: AppServiceProvider7::boot
+- case_id: strcat-while-append-tp
+  rules: [string-concat-in-loop]
+  label: TP
+  files:
+    app/S2.php: |
+      <?php
+      $s = '';
+      while ($row = next($it)) { $s .= $row; }
+  expected: {string-concat-in-loop: 1}
+  rationale: While-loop append matched via balanced parens.
+  scope: app/S2.php loop
+- case_id: strcat-for-append-tp
+  rules: [string-concat-in-loop]
+  label: TP
+  files:
+    app/S3.php: |
+      <?php
+      $s = '';
+      for ($i = 0; $i < $n; $i++) { $s .= $rows[$i]; }
+  expected: {string-concat-in-loop: 1}
+  rationale: For-loop append variant.
+  scope: app/S3.php loop
+- case_id: strcat-foreach-two-tp
+  rules: [string-concat-in-loop]
+  label: TP
+  files:
+    app/S4.php: |
+      <?php
+      $s = '';
+      foreach ($rows as $r) { $s .= $r->a . $r->b; }
+  expected: {string-concat-in-loop: 1}
+  rationale: Compound right-hand side variant.
+  scope: app/S4.php loop
+- case_id: strcat-implode-tn
+  rules: [string-concat-in-loop]
+  label: TN
+  files:
+    app/S5.php: |
+      <?php
+      $s = implode('', $rows);
+  expected: {string-concat-in-loop: 0}
+  rationale: Implode is the recommended bulk idiom.
+  scope: app/S5.php
+- case_id: strcat-sprintf-tn
+  rules: [string-concat-in-loop]
+  label: TN
+  files:
+    app/S6.php: |
+      <?php
+      foreach ($rows as $r) { $out[] = sprintf('%s!', $r); }
+  expected: {string-concat-in-loop: 0}
+  rationale: Sprintf into array, no accumulation.
+  scope: app/S6.php loop
+- case_id: strcat-collect-tn
+  rules: [string-concat-in-loop]
+  label: TN
+  files:
+    app/S7.php: |
+      <?php
+      $s = collect($rows)->implode('');
+  expected: {string-concat-in-loop: 0}
+  rationale: Collection implode variant.
+  scope: app/S7.php
+- case_id: strcat-nested-near
+  rules: [string-concat-in-loop]
+  label: NEAR_MISS
+  files:
+    app/S8.php: |
+      <?php
+      $s = '';
+      foreach ($groups as $g) {
+        foreach ($g as $r) { $s .= $r; }
+      }
+  expected: {string-concat-in-loop: 1}
+  rationale: Nested-loop accumulation still flagged once.
+  scope: app/S8.php loop

@@ -24,8 +24,8 @@ def _route(uri: str) -> RouteInfo:
     return RouteInfo(method="GET", uri=uri, file_path="routes/web.php", line_number=10)
 
 
-def _model(name: str, *, extends: str | None = "Model", abstract: bool = False) -> ClassInfo:
-    return ClassInfo(name=name, fqcn=f"App\\Models\\{name}", file_path=f"app/Models/{name}.php", file_hash="fixture", extends=extends, is_abstract=abstract, line_start=5)
+def _model(name: str, *, extends: str | None = "Model", abstract: bool = False, traits: list[str] | None = None) -> ClassInfo:
+    return ClassInfo(name=name, fqcn=f"App\\Models\\{name}", file_path=f"app/Models/{name}.php", file_hash="fixture", extends=extends, is_abstract=abstract, line_start=5, traits=traits or [])
 
 
 def test_cache_stampede_risk_valid_invalid_fp_guard():
@@ -140,13 +140,15 @@ def test_missing_health_check_endpoint_accepts_express_health_route(tmp_path):
 
 def test_missing_model_factory_valid_invalid_fp_guard():
     rule = MissingModelFactoryRule()
-    valid = _facts(); valid.models = [_model("Product")]; valid.files = ["database/factories/ProductFactory.php"]
-    invalid = _facts(); invalid.models = [_model("Product")]; invalid.files = []
+    valid = _facts(); valid.models = [_model("Product", traits=["HasFactory"])]; valid.files = ["database/factories/ProductFactory.php"]
+    invalid = _facts(); invalid.models = [_model("Product", traits=["HasFactory"])]; invalid.files = []
     fp_guard = _facts(); fp_guard.models = [_model("RoleUser", extends="Pivot")]; fp_guard.files = []
+    fp_no_intent = _facts(); fp_no_intent.models = [_model("Setting")]; fp_no_intent.files = []
 
     assert rule.analyze(valid) == []
     assert len(rule.analyze(invalid)) == 1
     assert rule.analyze(fp_guard) == []
+    assert rule.analyze(fp_no_intent) == []
 
 
 def test_test_no_database_trait_valid_invalid_fp_guard():
@@ -223,10 +225,10 @@ def test_hardcoded_magic_strings_valid_invalid_fp_guard():
 
 def test_date_format_missing_cast_valid_invalid_fp_guard():
     rule = DateFormatMissingCastRule()
-    valid = "<?php\nprotected $casts = ['ordered_at' => 'datetime'];\npublic function label() { return $this->ordered_at->format('Y-m-d'); }"
-    invalid = "{{ Carbon::createFromFormat('Y-d-m', $order->ordered_at)->toDateString() }}"
-    fp_guard = "<?php\nprotected $casts = ['published_at' => 'datetime'];"
+    valid = "<?php\nnamespace App\\Models;\nclass Order extends Model {\n    protected $casts = ['ordered_at' => 'datetime'];\n    public function label() { return Carbon::parse($this->attributes['ordered_at']); }\n}"
+    invalid = "<?php\nnamespace App\\Models;\nclass Order extends Model {\n    public function label() { return Carbon::parse($this->attributes['ordered_at']); }\n}"
+    fp_guard = "<?php\nnamespace App\\Models;\nclass Order extends Model {\n    protected $casts = ['ordered_at' => 'datetime'];\n}"
 
     assert rule.analyze_regex("app/Models/Order.php", valid, _facts()) == []
-    assert len(rule.analyze_regex("resources/views/orders/show.blade.php", invalid, _facts())) == 1
-    assert rule.analyze_regex("app/Models/Post.php", fp_guard, _facts()) == []
+    assert len(rule.analyze_regex("app/Models/Order.php", invalid, _facts())) == 1
+    assert rule.analyze_regex("app/Models/Order.php", fp_guard, _facts()) == []

@@ -36,7 +36,7 @@ class HighPrivilegeActionMissingAuthorizationRule(Rule):
     group = "Access Control"
     applies_to = ["service", "controller"]
     references = ["OWASP A01:2021 - Broken Access Control", "CWE-269 Improper Privilege Management"]
-    related_rules = ["forced-login-without-authorization", "authorization-bypass-risk", "missing-policy-on-mutations"]
+    related_rules = ["forced-login-without-authorization", "authorization-bypass-risk", "policy-coverage-on-mutations"]
     false_positive_notes = (
         "Medium confidence because middleware or parent class may handle authorization. Verify the full request lifecycle "
         "before dismissing."
@@ -83,7 +83,11 @@ class HighPrivilegeActionMissingAuthorizationRule(Rule):
                 continue
             body = (content or "")[scope.body_start : scope.end]
             signal = self._HIGH_PRIVILEGE_RE.search(body)
-            if not signal or self._AUTHZ_RE.search(body):
+            if not signal:
+                continue
+            # Only a gate that precedes the primitive protects it; a post-hoc
+            # authorization check does not undo the executed operation.
+            if self._AUTHZ_RE.search(body[:signal.start()]):
                 continue
             if route_has_explicit_authorization(facts, file_path, method_name):
                 continue

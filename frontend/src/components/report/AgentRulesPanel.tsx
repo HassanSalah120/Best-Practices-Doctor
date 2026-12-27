@@ -17,6 +17,7 @@ interface AgentRulesPanelProps {
 
 export function AgentRulesPanel({ jobId, autoStatus, defaultCollapsed = false }: AgentRulesPanelProps) {
   const [preview, setPreview] = useState<AgentRulesPreview | AgentRulesWriteResult | null>(null);
+  const [includeCatalog, setIncludeCatalog] = useState(false);
   const [collapsed, setCollapsed] = useState(defaultCollapsed);
   const [loading, setLoading] = useState(true);
   const [writing, setWriting] = useState(false);
@@ -33,13 +34,13 @@ export function AgentRulesPanel({ jobId, autoStatus, defaultCollapsed = false }:
     let cancelled = false;
     setLoading(true);
     setError(null);
-    ApiClient.getAgentRules(jobId)
+    ApiClient.getAgentRules(jobId, { includeCatalog })
       .then((data) => {
         if (!cancelled) setPreview(data);
         if (!cancelled) setDryRun(null);
       })
       .catch((err) => {
-        if (!cancelled) setError(err instanceof Error ? err.message : "Failed to load AI agent rules");
+        if (!cancelled) setError(err instanceof Error ? err.message : "Failed to load AI agent context");
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
@@ -47,7 +48,7 @@ export function AgentRulesPanel({ jobId, autoStatus, defaultCollapsed = false }:
     return () => {
       cancelled = true;
     };
-  }, [jobId]);
+  }, [jobId, includeCatalog]);
 
   const generatedFiles = preview?.files ?? [];
   const failures = "failed" in (preview ?? {}) ? (preview as AgentRulesWriteResult).failed ?? [] : [];
@@ -77,11 +78,11 @@ export function AgentRulesPanel({ jobId, autoStatus, defaultCollapsed = false }:
     setWriting(true);
     setError(null);
     try {
-      const result = await ApiClient.writeAgentRules(jobId);
+      const result = await ApiClient.writeAgentRules(jobId, { includeCatalog });
       setPreview(result);
       setDryRun(null);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to regenerate AI agent rules");
+      setError(err instanceof Error ? err.message : "Failed to regenerate AI agent context");
     } finally {
       setWriting(false);
     }
@@ -91,10 +92,10 @@ export function AgentRulesPanel({ jobId, autoStatus, defaultCollapsed = false }:
     setPreviewing(true);
     setError(null);
     try {
-      const result = await ApiClient.writeAgentRules(jobId, { dryRun: true });
+      const result = await ApiClient.writeAgentRules(jobId, { dryRun: true, includeCatalog });
       setDryRun(result);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to preview AI agent rule changes");
+      setError(err instanceof Error ? err.message : "Failed to preview AI agent context changes");
     } finally {
       setPreviewing(false);
     }
@@ -102,7 +103,7 @@ export function AgentRulesPanel({ jobId, autoStatus, defaultCollapsed = false }:
 
   const copySingleFile = async (path: string) => {
     try {
-      const latest = await ApiClient.getAgentRules(jobId);
+      const latest = await ApiClient.getAgentRules(jobId, { includeCatalog });
       setPreview(latest);
       const file = latest.files.find((item) => item.path === path);
       if (!file) return;
@@ -128,7 +129,7 @@ export function AgentRulesPanel({ jobId, autoStatus, defaultCollapsed = false }:
 
   const downloadSingleFile = async (path: string) => {
     try {
-      const latest = await ApiClient.getAgentRules(jobId);
+      const latest = await ApiClient.getAgentRules(jobId, { includeCatalog });
       setPreview(latest);
       const file = latest.files.find((item) => item.path === path);
       if (!file) return;
@@ -143,11 +144,11 @@ export function AgentRulesPanel({ jobId, autoStatus, defaultCollapsed = false }:
   const downloadPack = async () => {
     if (!preview) return;
     try {
-      await ApiClient.downloadAgentRulesZip(jobId);
+      await ApiClient.downloadAgentRulesZip(jobId, { includeCatalog });
       setDownloadedPack(true);
       window.setTimeout(() => setDownloadedPack(false), 1400);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to download AI agent rules ZIP");
+      setError(err instanceof Error ? err.message : "Failed to download AI agent context ZIP");
     }
   };
 
@@ -160,7 +161,7 @@ export function AgentRulesPanel({ jobId, autoStatus, defaultCollapsed = false }:
     setError(null);
     try {
       await ApiClient.acceptAgentRulesBaseline(jobId);
-      setPreview(await ApiClient.getAgentRules(jobId));
+      setPreview(await ApiClient.getAgentRules(jobId, { includeCatalog }));
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to accept the guard baseline");
     } finally {
@@ -175,10 +176,10 @@ export function AgentRulesPanel({ jobId, autoStatus, defaultCollapsed = false }:
           <div>
             <CardTitle className="flex items-center gap-2 text-base">
               <Sparkles className="h-4 w-4 text-cyan-200" />
-              AI Agent Rules
+              AI Agent Context
             </CardTitle>
             <CardDescription>
-              Durable project instructions for Codex, Hermes, Cursor, Claude, Windsurf, and Copilot.
+              Durable project context and operating contract for AI coding agents.
             </CardDescription>
           </div>
           <div className="flex items-center gap-2">
@@ -236,6 +237,21 @@ export function AgentRulesPanel({ jobId, autoStatus, defaultCollapsed = false }:
                 ) : null}
               </div>
             ) : null}
+
+            <div className="flex items-center justify-between gap-2 rounded-lg border border-white/10 bg-slate-950/40 p-3">
+              <label className="flex items-center gap-2 text-xs text-white/80 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={includeCatalog}
+                  onChange={(e) => setIncludeCatalog(e.target.checked)}
+                  className="h-4 w-4 rounded border-white/20 bg-slate-900 text-cyan-500 focus:ring-cyan-500/20"
+                />
+                <span>Include optional Rule Catalog (<code className="font-mono text-[11px] text-cyan-200">RULE_CATALOG.md</code>)</span>
+              </label>
+              <span className="text-[11px] text-white/45 hidden sm:inline">
+                {includeCatalog ? "Catalog included in pack" : "Off by default to conserve agent context"}
+              </span>
+            </div>
 
             <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-3">
               {generatedFiles.map((file) => (
@@ -412,14 +428,18 @@ function Metric({ label, value, mono }: { label: string; value: string; mono?: b
 }
 
 function statusTone(status: string): string {
-  if (status === "written" || status === "unchanged") return "text-emerald-100";
-  if (status === "partial" || status === "failed") return "text-amber-100";
+  if (status === "clean" || status === "unchanged") return "text-emerald-100 border-emerald-400/20 bg-emerald-400/10";
+  if (status === "modified") return "text-amber-100 border-amber-400/20 bg-amber-400/10";
+  if (status === "partial" || status === "failed") return "text-red-100 border-red-400/20 bg-red-400/10";
+  if (status === "pending" || status === "written") return "text-cyan-100 border-cyan-400/20 bg-cyan-400/10";
   return "text-cyan-100";
 }
 
 function humanStatus(status: string): string {
+  if (status === "clean" || status === "unchanged") return "Clean";
+  if (status === "modified") return "Modified";
+  if (status === "pending") return "Pending";
   if (status === "written") return "Written";
-  if (status === "unchanged") return "Up to date";
   if (status === "partial") return "Needs attention";
   if (status === "failed") return "Write failed";
   return "Preview";

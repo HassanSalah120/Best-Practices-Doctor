@@ -40,11 +40,10 @@ class MissingModelObserverRegistrationRule(Rule):
     _OBSERVER_METHODS = ("created", "updated", "deleted", "saving", "saved", "creating", "deleting")
 
     def analyze(self, facts: Facts, metrics: dict[str, MethodMetrics] | None = None) -> list[Finding]:
-        project_sources = self._project_php_sources(facts)
-        observers = self._observer_files(facts, project_sources)
+        observers = self._find_observer_candidates(facts)
         if not observers:
             return []
-        registration_text = "\n".join(text for _, text in project_sources)
+        registration_text = self._gather_registration_text(facts)
         findings: list[Finding] = []
         for path, class_name, line in observers:
             if self._is_registered(class_name, registration_text):
@@ -66,41 +65,58 @@ class MissingModelObserverRegistrationRule(Rule):
             )
         return findings
 
-    def _project_php_sources(self, facts: Facts) -> list[tuple[Path, str]]:
-        out: list[tuple[Path, str]] = []
-        for path in iter_project_files(facts, "*.php"):
-            text = read_text_cached(path)
-            if text:
-                out.append((path, text))
-        return out
-
-    def _observer_files(
-        self,
-        facts: Facts,
-        project_sources: list[tuple[Path, str]],
-    ) -> list[tuple[Path, str, int]]:
-        out: list[tuple[Path, str, int]] = []
-        class_paths = {
-            str(getattr(cls, "file_path", "") or "").replace("\\", "/").lower(): str(getattr(cls, "name", "") or "")
-            for cls in (facts.classes or [])
-        }
+    def _find_observer_candidates(self, facts: Facts) -> list[tuple[Path, str, int]]:
         root = Path(getattr(facts, "project_path", "") or ".")
-        for path, text in project_sources:
+        candidates: list[tuple[Path, str, int]] = []
+        seen_names: set[str] = set()
+
+        # Check facts.classes / facts.observers
+        candidate_classes = [
+            cls for cls in (getattr(facts, "classes", []) or [])
+            if str(cls.name or "").lower().endswith("observer") or "/observers/" in str(cls.file_path or "").replace("\\", "/").lower()
+        ]
+        for cls in candidate_classes:
+            rel = str(cls.file_path or "")
+            if not rel or cls.name in seen_names:
+                continue
+            path = root / rel
+            text = read_text_cached(path)
+            if not text:
+                continue
             if not any(re.search(rf"\bfunction\s+{name}\s*\(", text) for name in self._OBSERVER_METHODS):
                 continue
-            match = re.search(r"\bclass\s+([A-Za-z0-9_]+)", text)
-            if not match:
+            seen_names.add(cls.name)
+            candidates.append((path, cls.name, cls.line_start or 1))
+
+        # Check for unindexed observer files if any
+        if not candidates:
+            for p in (getattr(facts, "files", []) or []):
+                p_str = str(p or "").replace("\\", "/")
+                if p_str.lower().endswith("observer.php"):
+                    path = root / p_str
+                    text = read_text_cached(path)
+                    if not text:
+                        continue
+                    if not any(re.search(rf"\bfunction\s+{name}\s*\(", text) for name in self._OBSERVER_METHODS):
+                        continue
+                    match = re.search(r"\bclass\s+([A-Za-z0-9_]+)", text)
+                    if match and match.group(1) not in seen_names:
+                        seen_names.add(match.group(1))
+                        candidates.append((path, match.group(1), text.count("\n", 0, match.start()) + 1))
+        return candidates
+
+    def _gather_registration_text(self, facts: Facts) -> str:
+        root = Path(getattr(facts, "project_path", "") or ".")
+        texts: list[str] = []
+        for p in (getattr(facts, "files", []) or []):
+            p_str = str(p or "").replace("\\", "/").lower()
+            if not p_str.endswith(".php"):
                 continue
-            class_name = match.group(1)
-            try:
-                relative = path.relative_to(root).as_posix().lower()
-            except ValueError:
-                relative = path.as_posix().lower()
-            fact_name = class_paths.get(relative, "")
-            if not class_name.lower().endswith("observer") and not fact_name.lower().endswith("observer"):
-                continue
-            out.append((path, class_name, text.count("\n", 0, match.start()) + 1))
-        return out
+            if any(part in p_str for part in ("/providers/", "/provider/", "/models/", "/model/", "bootstrap/")):
+                text = read_text_cached(root / str(p))
+                if text and any(token in text for token in ("::observe", "ObservedBy", "$observers")):
+                    texts.append(text)
+        return "\n".join(texts)
 
     def _is_registered(self, class_name: str, project_text: str) -> bool:
         if not project_text:

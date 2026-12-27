@@ -1,4 +1,4 @@
-﻿"""Compatibility module for APGComboboxContractRule."""
+"""Compatibility module for APGComboboxContractRule."""
 
 from .wcag_apg_ast_rules import APGComboboxContractRule
 

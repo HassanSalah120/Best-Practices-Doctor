@@ -1,0 +1,626 @@
+# Corpus: unfamilied HIGH security rules, entry coverage (TP+TN).
+- case_id: unf-eval-bad-tp
+  rules: [unsafe-eval]
+  label: TP
+  files:
+    app/C.php: |
+      <?php
+      class C {
+        public function run() {
+          eval($code);
+        }
+      }
+  expected: {unsafe-eval: 1}
+  rationale: Variable eval.
+  scope: App\C::run
+- case_id: unf-eval-literal-tn
+  rules: [unsafe-eval]
+  label: TN
+  files:
+    app/C.php: |
+      <?php
+      class C {
+        public function run() {
+          return $x + 1;
+        }
+      }
+  expected: {unsafe-eval: 0}
+  rationale: No eval-family calls at all.
+  scope: App\C::run
+- case_id: unf-unserialize-bad-tp
+  rules: [unsafe-unserialize]
+  label: TP
+  files:
+    app/C.php: |
+      <?php
+      class C {
+        public function bad() {
+          $o = unserialize($request->input('p'));
+        }
+      }
+  overlay:
+    methods:
+      - {name: bad, class: C, fqcn: App\C, file: app/C.php, calls: ["unserialize($request->input('p'))"]}
+  expected: {unsafe-unserialize: 1}
+  rationale: Unserialize of request input without allowed_classes.
+  scope: App\C::bad
+- case_id: unf-unserialize-safe-tn
+  rules: [unsafe-unserialize]
+  label: TN
+  files:
+    app/C.php: |
+      <?php
+      class C {
+        public function good() {
+          $o = unserialize($payload, ['allowed_classes' => false]);
+        }
+      }
+  overlay:
+    methods:
+      - {name: good, class: C, fqcn: App\C, file: app/C.php, calls: ["unserialize($payload, ['allowed_classes' => false])"]}
+  expected: {unsafe-unserialize: 0}
+  rationale: Classes disallowed.
+  scope: App\C::good
+- case_id: unf-cmdinject-var-tp
+  rules: [command-injection-risk]
+  label: TP
+  files:
+    app/C.php: |
+      <?php
+      class C {
+        public function bad() {
+          exec($cmd);
+        }
+      }
+  overlay:
+    methods:
+      - {name: bad, class: C, fqcn: App\C, file: app/C.php, calls: ['exec($cmd)']}
+  expected: {command-injection-risk: 1}
+  rationale: Variable command execution.
+  scope: App\C::bad
+- case_id: unf-cmdinject-literal-tn
+  rules: [command-injection-risk]
+  label: TN
+  files:
+    app/C.php: |
+      <?php
+      class C {
+        public function good() {
+          exec('ls');
+        }
+      }
+  overlay:
+    methods:
+      - {name: good, class: C, fqcn: App\C, file: app/C.php, calls: ["exec('ls')"]}
+  expected: {command-injection-risk: 0}
+  rationale: Static literal command.
+  scope: App\C::good
+- case_id: unf-hardcoded-live-tp
+  rules: [hardcoded-secrets]
+  label: TP
+  files:
+    app/Services/BillingService.php: |
+      <?php
+      $apiKey = 'sk-live-1234567890abcdefghijklmnopqrstuvwxyz';
+  expected: {hardcoded-secrets: 1}
+  rationale: Live key literal.
+  scope: app/Services/BillingService.php
+- case_id: unf-hardcoded-demo-tn
+  rules: [hardcoded-secrets]
+  label: TN
+  files:
+    app/Services/BillingService.php: |
+      <?php
+      $token = 'demo-token-example';
+  expected: {hardcoded-secrets: 0}
+  rationale: Example token stays silent.
+  scope: app/Services/BillingService.php
+- case_id: unf-ssrf-bad-tp
+  rules: [ssrf-risk-http-client]
+  label: TP
+  files:
+    app/Services/SyncService.php: |
+      <?php
+      $url = $request->input('url'); Http::get($url);
+  overlay:
+    context:
+      capabilities: {external_integrations_heavy: {enabled: true, confidence: 1.0, source: corpus}}
+  thresholds:
+    ssrf-risk-http-client: {require_external_integrations_capability: true, min_confidence: 0.8}
+  expected: {ssrf-risk-http-client: 1}
+  rationale: Request URL into HTTP client.
+  scope: app/Services/SyncService.php
+- case_id: unf-ssrf-config-tn
+  rules: [ssrf-risk-http-client]
+  label: TN
+  files:
+    app/Services/SyncService.php: |
+      <?php
+      Http::get(config('services.crm.url').'/status');
+  overlay:
+    context:
+      capabilities: {external_integrations_heavy: {enabled: true, confidence: 1.0, source: corpus}}
+  thresholds:
+    ssrf-risk-http-client: {require_external_integrations_capability: true, min_confidence: 0.8}
+  expected: {ssrf-risk-http-client: 0}
+  rationale: Config-based URL.
+  scope: app/Services/SyncService.php
+- case_id: unf-sessionfix-tp
+  rules: [session-fixation-regenerate-missing]
+  label: TP
+  files:
+    app/Http/Controllers/AuthController.php: |
+      <?php
+      class AuthController {
+        public function login($u) {
+          Auth::login($u);
+          return redirect('/');
+        }
+      }
+  thresholds:
+    session-fixation-regenerate-missing: {min_confidence: 0.75}
+  expected: {session-fixation-regenerate-missing: 1}
+  rationale: Login without session regeneration.
+  scope: AuthController::login
+- case_id: unf-sessionfix-tn
+  rules: [session-fixation-regenerate-missing]
+  label: TN
+  files:
+    app/Http/Controllers/AuthController.php: |
+      <?php
+      class AuthController {
+        public function login($u) {
+          Auth::login($u);
+          $request->session()->regenerate();
+          return redirect('/');
+        }
+      }
+  thresholds:
+    session-fixation-regenerate-missing: {min_confidence: 0.75}
+  expected: {session-fixation-regenerate-missing: 0}
+  rationale: Session regenerated after login.
+  scope: AuthController::login
+- case_id: unf-timing-loose-tp
+  rules: [timing-attack-token-comparison]
+  label: TP
+  files:
+    app/S.php: |
+      <?php
+      if ($userToken == $a) { ok(); }
+  expected: {timing-attack-token-comparison: 1}
+  rationale: Loose token comparison.
+  scope: app/S.php
+- case_id: unf-timing-hash-tn
+  rules: [timing-attack-token-comparison]
+  label: TN
+  files:
+    app/S.php: |
+      <?php
+      if (hash_equals($a, $token)) { ok(); }
+  expected: {timing-attack-token-comparison: 0}
+  rationale: Constant-time comparison.
+  scope: app/S.php
+- case_id: unf-tokenls-bad-tp
+  rules: [token-storage-insecure-localstorage]
+  label: TP
+  files:
+    frontend/src/pages/Login.tsx: |
+      localStorage.setItem('session_id', response.session_id);
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  overlay:
+    context:
+      capabilities: {mixed_public_dashboard: {enabled: true, confidence: 1.0, source: corpus}}
+  thresholds:
+    token-storage-insecure-localstorage: {require_public_surface_capability: true, min_confidence: 0.8}
+  expected: {token-storage-insecure-localstorage: 1}
+  rationale: Session id in localStorage.
+  scope: frontend/src/pages/Login.tsx
+- case_id: unf-tokenls-pref-tn
+  rules: [token-storage-insecure-localstorage]
+  label: TN
+  files:
+    frontend/src/pages/Login.tsx: |
+      localStorage.setItem('theme', 'dark');
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  overlay:
+    context:
+      capabilities: {mixed_public_dashboard: {enabled: true, confidence: 1.0, source: corpus}}
+  thresholds:
+    token-storage-insecure-localstorage: {require_public_surface_capability: true, min_confidence: 0.8}
+  expected: {token-storage-insecure-localstorage: 0}
+  rationale: Non-sensitive preference value.
+  scope: frontend/src/pages/Login.tsx
+- case_id: unf-xxe-bad-tp
+  rules: [xml-xxe-risk]
+  label: TP
+  files:
+    app/S.php: |
+      <?php
+      class S {
+        public function parse($data) {
+          return simplexml_load_string($data);
+        }
+      }
+  overlay:
+    methods:
+      - {name: parse, class: S, fqcn: App\S, file: app/S.php, calls: ['simplexml_load_string($data)']}
+  expected: {xml-xxe-risk: 1}
+  rationale: XML parse without entity-loader hardening.
+  scope: app/S.php
+- case_id: unf-xxe-disabled-tn
+  rules: [xml-xxe-risk]
+  label: TN
+  files:
+    app/S.php: |
+      <?php
+      class S {
+        public function parse($data) {
+          return simplexml_load_string($data, 'SimpleXMLElement', LIBXML_NONET);
+        }
+      }
+  overlay:
+    methods:
+      - {name: parse, class: S, fqcn: App\S, file: app/S.php, calls: ["simplexml_load_string($data, 'SimpleXMLElement', LIBXML_NONET)"]}
+  expected: {xml-xxe-risk: 0}
+  rationale: Network-disabled parse flag.
+  scope: app/S.php
+- case_id: unf-csrf-wildcard-tp
+  rules: [csrf-exception-wildcard-risk]
+  label: TP
+  files:
+    app/Http/Middleware/VerifyCsrfToken.php: |
+      <?php
+      class VerifyCsrfToken {
+        public function boot() {
+          validateCsrfTokens(except: ['api/*']);
+        }
+      }
+  expected: {csrf-exception-wildcard-risk: 1}
+  rationale: Wildcard CSRF exception.
+  scope: VerifyCsrfToken
+- case_id: unf-csrf-specific-tn
+  rules: [csrf-exception-wildcard-risk]
+  label: TN
+  files:
+    app/Http/Middleware/VerifyCsrfToken.php: |
+      <?php
+      class VerifyCsrfToken {
+        public function boot() {
+          validateCsrfTokens(except: ['webhooks/stripe']);
+        }
+      }
+  expected: {csrf-exception-wildcard-risk: 0}
+  rationale: Single explicit exception.
+  scope: VerifyCsrfToken
+- case_id: unf-hostheader-bad-tp
+  rules: [host-header-poisoning-risk]
+  label: TP
+  files:
+    app/S.php: |
+      <?php
+      class S {
+        public function link() {
+          $h = $request->getHost();
+          return redirect()->to('https://' . $h . '/x');
+        }
+      }
+  overlay:
+    methods:
+      - {name: link, class: S, fqcn: App\S, file: app/S.php, calls: ['$request->getHost()', "redirect()->to('https://' . $h . '/x')"]}
+  expected: {host-header-poisoning-risk: 1}
+  rationale: Host header interpolated into URL.
+  scope: app/S.php
+- case_id: unf-hostheader-static-tn
+  rules: [host-header-poisoning-risk]
+  label: TN
+  files:
+    app/S.php: |
+      <?php
+      class S {
+        public function link() {
+          return redirect()->to(config('app.url') . '/x');
+        }
+      }
+  overlay:
+    methods:
+      - {name: link, class: S, fqcn: App\S, file: app/S.php, calls: ["redirect()->to(config('app.url') . '/x')"]}
+  expected: {host-header-poisoning-risk: 0}
+  rationale: Config-based host.
+  scope: app/S.php
+- case_id: unf-appdebug-true-tp
+  rules: [app-debug-not-false-in-production]
+  label: TP
+  files:
+    config/app.php: |
+      <?php
+      return ['debug' => true, 'name' => 'app'];
+    composer.json: '{"name":"acme/app","require":{"laravel/framework":"^11.0"}}'
+  overlay:
+    files_list: [config/app.php, composer.json]
+  expected: {app-debug-not-false-in-production: 1}
+  rationale: Debug literal true in app config.
+  scope: config/app.php
+- case_id: unf-appdebug-false-tn
+  rules: [app-debug-not-false-in-production]
+  label: TN
+  files:
+    config/app.php: |
+      <?php
+      return ['debug' => env('APP_DEBUG', false), 'name' => 'app'];
+    composer.json: '{"name":"acme/app","require":{"laravel/framework":"^11.0"}}'
+  overlay:
+    files_list: [config/app.php, composer.json]
+  expected: {app-debug-not-false-in-production: 0}
+  rationale: Env-defaulted debug flag.
+  scope: config/app.php
+- case_id: unf-destroymigration-bad-tp
+  rules: [destructive-migration-without-safety-guard]
+  label: TP
+  files:
+    database/migrations/2024_01_01_drop.php: |
+      <?php
+      class Drop extends Migration {
+        public function up() {
+          Schema::dropIfExists('legacy');
+        }
+      }
+  expected: {destructive-migration-without-safety-guard: 1}
+  rationale: Unguarded destructive migration.
+  scope: Drop::up
+- case_id: unf-destroymigration-guarded-tn
+  rules: [destructive-migration-without-safety-guard]
+  label: TN
+  files:
+    database/migrations/2024_01_01_drop.php: |
+      <?php
+      class Drop extends Migration {
+        public function up() {
+          if (Schema::hasTable('legacy')) { Schema::dropIfExists('legacy'); }
+        }
+      }
+  expected: {destructive-migration-without-safety-guard: 0}
+  rationale: Guarded destructive migration.
+  scope: Drop::up
+- case_id: unf-duproute-dup-tp
+  rules: [duplicate-route-definition]
+  label: TP
+  files:
+    routes/web.php: |
+      <?php
+      Route::get('/a', [C::class, 'i']);
+      Route::get('/a', [C::class, 'i']);
+  overlay:
+    routes:
+      - {method: GET, uri: a, middleware: [], file_path: routes/web.php, line_number: 2}
+      - {method: GET, uri: a, middleware: [], file_path: routes/web.php, line_number: 3}
+  expected: {duplicate-route-definition: 1}
+  rationale: Identical route registered twice.
+  scope: routes/web.php
+- case_id: unf-duproute-unique-tn
+  rules: [duplicate-route-definition]
+  label: TN
+  files:
+    routes/web.php: |
+      <?php
+      Route::get('/a', [C::class, 'i']);
+      Route::get('/b', [C::class, 'i']);
+  overlay:
+    routes:
+      - {method: GET, uri: a, middleware: [], file_path: routes/web.php, line_number: 2}
+      - {method: GET, uri: b, middleware: [], file_path: routes/web.php, line_number: 3}
+  expected: {duplicate-route-definition: 0}
+  rationale: Distinct URIs.
+  scope: routes/web.php
+- case_id: unf-missingcsrf-open-tp
+  rules: [missing-csrf-token-verification]
+  label: TP
+  files:
+    routes/custom.php: |
+      <?php
+      Route::post('/submit', [S::class, 'go']);
+  overlay:
+    routes:
+      - {method: POST, uri: submit, middleware: [auth], file_path: routes/custom.php, line_number: 2}
+  expected: {missing-csrf-token-verification: 1}
+  rationale: Session-authenticated POST outside the web stack without CSRF.
+  scope: POST submit
+- case_id: unf-missingcsrf-protected-tn
+  rules: [missing-csrf-token-verification]
+  label: TN
+  files:
+    routes/web.php: |
+      <?php
+      Route::post('/submit', [S::class, 'go'])->middleware('web');
+  overlay:
+    routes:
+      - {method: POST, uri: submit, middleware: [web], file_path: routes/web.php, line_number: 2}
+  expected: {missing-csrf-token-verification: 0}
+  rationale: Web middleware group includes CSRF.
+  scope: POST submit
+- case_id: unf-modelhidden-open-tp
+  rules: [model-hidden-sensitive-attributes-missing]
+  label: TP
+  files:
+    app/Models/U.php: |
+      <?php
+      class U extends Model {
+        protected $fillable = ['password', 'name'];
+      }
+  overlay:
+    model_attributes:
+      - {file_path: app/Models/U.php, line_number: 4, model_name: U, property_name: fillable, values: [password, name]}
+  expected: {model-hidden-sensitive-attributes-missing: 1}
+  rationale: Sensitive fillable without hidden.
+  scope: app/Models/U.php
+- case_id: unf-modelhidden-hidden-tn
+  rules: [model-hidden-sensitive-attributes-missing]
+  label: TN
+  files:
+    app/Models/U.php: |
+      <?php
+      class U extends Model {
+        protected $fillable = ['password', 'name'];
+        protected $hidden = ['password'];
+      }
+  overlay:
+    model_attributes:
+      - {file_path: app/Models/U.php, line_number: 4, model_name: U, property_name: fillable, values: [password, name]}
+      - {file_path: app/Models/U.php, line_number: 5, model_name: U, property_name: hidden, values: [password]}
+  expected: {model-hidden-sensitive-attributes-missing: 0}
+  rationale: Password hidden from serialization.
+  scope: app/Models/U.php
+- case_id: unf-sensappend-open-tp
+  rules: [sensitive-model-appends-risk]
+  label: TP
+  files:
+    app/Models/U.php: |
+      <?php
+      class U extends Model {
+        protected $appends = ['token'];
+      }
+  overlay:
+    models:
+      - {name: U, file_path: app/Models/U.php}
+  expected: {sensitive-model-appends-risk: 1}
+  rationale: Sensitive appended attribute.
+  scope: app/Models/U.php
+- case_id: unf-sensappend-clean-tn
+  rules: [sensitive-model-appends-risk]
+  label: TN
+  files:
+    app/Models/U.php: |
+      <?php
+      class U extends Model {
+        protected $appends = ['full_name'];
+      }
+  overlay:
+    models:
+      - {name: U, file_path: app/Models/U.php}
+  expected: {sensitive-model-appends-risk: 0}
+  rationale: Benign appended attribute.
+  scope: app/Models/U.php
+- case_id: unf-storagegit-open-tp
+  rules: [storage-paths-not-in-gitignore]
+  label: TP
+  files:
+    .gitignore: |
+      vendor/
+    storage/logs/.keep: ''
+    composer.json: '{"name":"acme/app","require":{"laravel/framework":"^11.0"}}'
+  overlay:
+    files_list: [.gitignore, storage/logs/.keep, composer.json]
+  expected: {storage-paths-not-in-gitignore: 1}
+  rationale: Storage paths committable.
+  scope: .gitignore
+- case_id: unf-storagegit-ignored-tn
+  rules: [storage-paths-not-in-gitignore]
+  label: TN
+  files:
+    .gitignore: |
+      vendor/
+      /storage/*.key
+      storage/
+  overlay:
+    files_list: [.gitignore]
+  expected: {storage-paths-not-in-gitignore: 0}
+  rationale: Storage ignored.
+  scope: .gitignore
+- case_id: unf-webhookreplay-open-tp
+  rules: [webhook-replay-protection-missing]
+  label: TP
+  files:
+    app/Http/Controllers/W.php: |
+      <?php
+      class W {
+        public function handle($payload, $sig) {
+          $this->validateSignature($payload, $sig);
+          process($payload);
+        }
+      }
+  overlay:
+    routes:
+      - {method: POST, uri: webhooks/stripe, middleware: [api], file_path: routes/api.php, line_number: 5, controller: W, action: handle}
+    methods:
+      - {name: handle, class: W, file: app/Http/Controllers/W.php, calls: ['$this->validateSignature($payload, $sig)', '$invoice->save()']}
+  expected: {webhook-replay-protection-missing: 1}
+  rationale: Signature validated but no replay guard for a state-changing handler.
+  scope: W::handle
+- case_id: unf-webhookreplay-guarded-tn
+  rules: [webhook-replay-protection-missing]
+  label: TN
+  files:
+    app/Http/Controllers/W.php: |
+      <?php
+      class W {
+        public function handle($payload, $sig, $ts) {
+          verify($sig, $ts);
+          process($payload);
+        }
+      }
+  overlay:
+    routes:
+      - {method: POST, uri: webhooks/stripe, middleware: [api, verify.webhook], file_path: routes/api.php, line_number: 5, controller: W, action: handle}
+    methods:
+      - {name: handle, class: W, file: app/Http/Controllers/W.php, calls: ['verify($sig, $ts)', 'process($payload)']}
+  expected: {webhook-replay-protection-missing: 0}
+  rationale: Signature verification middleware present.
+  scope: W::handle
+- case_id: unf-webhooksig-open-tp
+  rules: [webhook-signature-missing]
+  label: TP
+  files:
+    app/Http/Controllers/W.php: |
+      <?php
+      class W {
+        public function handle($payload) {
+          process($payload);
+        }
+      }
+  overlay:
+    routes:
+      - {method: POST, uri: webhooks/twilio, middleware: [api], file_path: routes/api.php, line_number: 5, controller: W, action: handle}
+    methods:
+      - {name: handle, class: W, file: app/Http/Controllers/W.php, calls: ['process($payload)']}
+  expected: {webhook-signature-missing: 1}
+  rationale: Webhook handler without signature verification.
+  scope: W::handle
+- case_id: unf-webhooksig-verified-tn
+  rules: [webhook-signature-missing]
+  label: TN
+  files:
+    app/Http/Controllers/W.php: |
+      <?php
+      class W {
+        public function handle($payload, $hmac) {
+          validate($payload, $hmac);
+          process($payload);
+        }
+      }
+  overlay:
+    routes:
+      - {method: POST, uri: webhooks/paymob, middleware: [api], file_path: routes/api.php, line_number: 5, controller: W, action: handle}
+    methods:
+      - {name: handle, class: W, file: app/Http/Controllers/W.php, calls: ['validate($payload, $hmac)', 'process($payload)']}
+  expected: {webhook-signature-missing: 0}
+  rationale: HMAC validation present.
+  scope: W::handle
+- case_id: unf-safetarget-bad-tp
+  rules: [safe-target-blank]
+  label: TP
+  files:
+    src/A.tsx: |
+      export const A = () => <a href={u} target='_blank'>x</a>;
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {safe-target-blank: 1}
+  rationale: New tab link without noopener.
+  scope: src/A.tsx
+- case_id: unf-safetarget-good-tn
+  rules: [safe-target-blank]
+  label: TN
+  files:
+    src/A.tsx: |
+      export const A = () => <a href={u} target='_blank' rel='noopener noreferrer'>x</a>;
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {safe-target-blank: 0}
+  rationale: Full noopener+noreferrer pair present.
+  scope: src/A.tsx

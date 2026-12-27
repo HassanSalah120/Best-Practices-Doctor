@@ -60,7 +60,15 @@ class MissingHealthCheckEndpointRule(Rule):
             low = rel_path.replace("\\", "/").lower()
             if not low.endswith((".js", ".cjs", ".mjs", ".ts", ".php")):
                 continue
-            if not any(marker in low for marker in ("route", "server", "app", "index", "health")):
+            name = Path(low).name
+            is_candidate = (
+                "/routes/" in f"/{low}"
+                or "bootstrap/app.php" in low
+                or "health" in low
+                or "probe" in low
+                or name in ("server.js", "server.ts", "app.js", "app.ts", "index.js", "index.ts")
+            )
+            if not is_candidate:
                 continue
             path = root / rel_path
             content = read_text_cached(path)

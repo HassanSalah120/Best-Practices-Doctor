@@ -125,14 +125,29 @@ def is_react_page_source(file_path: str, content: str, facts: Facts) -> bool:
     return False
 
 
-def is_explicit_inertia_page_source(file_path: str, facts: Facts) -> bool:
-    """Return true when PHP source explicitly renders this Inertia page module."""
-    path = normalized_path(file_path)
+def explicit_inertia_page_files(facts: Facts) -> set[str]:
+    """Return set of Inertia page files explicitly rendered in PHP."""
+    cache = getattr(facts, "_explicit_inertia_page_set", None)
+    if cache is not None:
+        return cache
     project_path = str(getattr(facts, "project_path", "") or "")
     candidates = tuple(sorted(normalized_path(str(item or "")) for item in (getattr(facts, "files", []) or [])))
     hashes = getattr(facts, "file_hashes", {}) or {}
     signature = tuple((item, str(hashes.get(item, "") or "")) for item in candidates)
-    return path in set(_explicit_inertia_page_files_cached(project_path, signature))
+    res = set(_explicit_inertia_page_files_cached(project_path, signature))
+    try:
+        object.__setattr__(facts, "_explicit_inertia_page_set", res)
+    except Exception:
+        try:
+            facts._explicit_inertia_page_set = res
+        except Exception:
+            pass
+    return res
+
+
+def is_explicit_inertia_page_source(file_path: str, facts: Facts) -> bool:
+    """Return true when PHP source explicitly renders this Inertia page module."""
+    return normalized_path(file_path) in explicit_inertia_page_files(facts)
 
 
 def is_blade_component_source(file_path: str, content: str, facts: Facts) -> bool:

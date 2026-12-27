@@ -55,7 +55,34 @@ _PUBLIC_LAYOUT_MARKERS = (
     "LandingLayout",
 )
 
+_NON_INDEXABLE_PRIVATE_FLOW_MARKERS = (
+    "invitation",
+    "invitations",
+    "invite",
+    "accept",
+    "oauth",
+    "authorize",
+    "consent",
+    "fhir",
+    "callback",
+    "onboarding",
+    "wizard",
+    "reset-password",
+    "forgot-password",
+    "confirm-password",
+    "verify-email",
+    "verification",
+    "appointmentconfirmation",
+    "documentdelivery",
+    "queuedisplay",
+    "confirmation",
+    "delivery",
+    "receipt",
+    "checkout",
+)
+
 _CHILD_COMPONENT_PATH_MARKERS = ("components", "fragments", "partials", "utils", "hooks", "services")
+
 
 # Suffixes that suggest a file is a sub-component/section, not a full page
 _CHILD_COMPONENT_NAME_HINTS = (
@@ -277,6 +304,9 @@ class _SeoRuleBase(Rule):
         if "auth" in segments:
             return True
 
+        if any(marker in segments for marker in ("onboarding", "wizard", "fhir", "oauth", "authorize")):
+            return True
+
         # Portal/patient-portal pages are public-facing, not internal.
         # They may contain markers like "dashboard" or "patients" as child pages,
         # but the top-level "portal" routing indicates a public surface.
@@ -284,6 +314,15 @@ class _SeoRuleBase(Rule):
             return False
 
         return any(marker in segments for marker in _INTERNAL_APP_PATH_MARKERS)
+
+    def _is_non_indexable_private_flow(self, file_path: str) -> bool:
+        segments = self._get_path_segments(file_path)
+        stem = Path(file_path or "").stem.lower()
+        for marker in _NON_INDEXABLE_PRIVATE_FLOW_MARKERS:
+            if marker in segments or stem == marker or marker in stem:
+                return True
+        return False
+
 
     def _is_thin_wrapper_module(self, content: str) -> bool:
         text = content or ""
@@ -354,11 +393,14 @@ class _SeoRuleBase(Rule):
         """
         text = content or ""
 
-        # 1. Hard exclusions (Non-indexable templates, shell templates, non-render modules)
+        # 1. Hard exclusions (Non-indexable templates, shell templates, non-render modules, private flows)
         if self._is_non_indexable_template(file_path) or self._is_inertia_shell_template(file_path, text):
             return False
         if not self._looks_like_render_module(file_path, text):
             return False
+        if self._is_non_indexable_private_flow(file_path):
+            return False
+
 
         # 2. Explicit layout signals (Strongest indicators of intent)
         # If it uses a layout, it's definitely a page.
@@ -649,6 +691,17 @@ class RobotsDirectiveRiskRule(_SeoRuleBase):
             return []
         if not self._project_is_public_surface(facts):
             return []
+
+        # If the page itself is not intended to be an indexable public page,
+        # having noindex/nofollow is expected and safe (e.g. appointment confirmation, checkout,
+        # prescription/document delivery, waiting room display screens, auth/setup pages).
+        if not self._is_probably_indexable_page(file_path, text, facts):
+            return []
+
+        # Intentional privacy compliance safeguard (e.g. HIPAA / GDPR / ephemeral transactions)
+        if "noarchive" in value:
+            return []
+
 
         line = self._line_for_offset(text, match.start())
         return [
@@ -1013,6 +1066,12 @@ class H1SingletonViolationRule(_SeoRuleBase):
         text = content or ""
         if self._is_non_indexable_template(file_path) or self._is_inertia_shell_template(file_path, text):
             return []
+        if self._is_non_indexable_private_flow(file_path):
+            return []
+
+        robots_match = self._ROBOTS.search(text)
+        if robots_match and any(directive in (robots_match.group("value") or "").lower() for directive in ("noindex", "none")):
+            return []
 
         if not self._is_page_like(file_path) and not self._looks_like_render_module(file_path, text):
             return []
@@ -1028,6 +1087,11 @@ class H1SingletonViolationRule(_SeoRuleBase):
         h1_count = len(list(self._H1.finditer(text)))
 
         if h1_count > 1:
+            # Check if all H1s are conditionally rendered in mutually exclusive branches
+            conditional_branches = len(re.findall(r"\{\s*[A-Za-z0-9_.]+\s*===.*?&&", text))
+            ternary_h1s = len(re.findall(r"[?:].*?<h1\b", text, re.DOTALL))
+            if conditional_branches >= h1_count or ternary_h1s >= h1_count:
+                return []
             return [
                 self.create_finding(
                     title="Page heading structure should contain exactly one H1",

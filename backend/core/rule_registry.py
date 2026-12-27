@@ -58,6 +58,7 @@ from rules.laravel import (
     CsrfExceptionWildcardRiskRule,
     CustomExceptionSuggestionRule,
     DateFormatMissingCastRule,
+    ManualDateParsingInViewRule,
     DebugExposureRiskRule,
     DestructiveMigrationWithoutSafetyGuardRule,
     DtoSuggestionRule,
@@ -378,8 +379,11 @@ class EngineResult:
     findings: list[Finding] = field(default_factory=list)
     rules_run: int = 0
     rules_skipped: int = 0
+    rules_abstained: int = 0
     suppressed_count: int = 0
     deduped_overlap_count: int = 0
+    deduped_exact_count: int = 0
+    deduped_overlap_findings: int = 0
     filtered_by_confidence: int = 0
     differential_filtered: int = 0
     execution_time_ms: float = 0.0
@@ -544,6 +548,7 @@ ALL_RULES: dict[str, type[Rule]] = {
     "laravel-naming-conventions": LaravelNamingConventionsRule,
     "hardcoded-magic-strings": HardcodedMagicStringsRule,
     "date-format-missing-cast": DateFormatMissingCastRule,
+    "manual-date-parsing-in-view": ManualDateParsingInViewRule,
     "missing-null-guard-after-relation-load": MissingNullGuardAfterRelationLoadRule,
     "missing-api-rate-limit-headers": MissingApiRateLimitHeadersRule,
     "eloquent-raw-where-string": EloquentRawWhereStringRule,

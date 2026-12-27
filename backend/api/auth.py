@@ -6,6 +6,11 @@ from fastapi import HTTPException, Request
 from config import settings
 
 
+def is_auth_required() -> bool:
+    """Return True if auth is explicitly enabled or if host binds beyond loopback (S5.1)."""
+    return bool(settings.require_auth or not settings.is_loopback)
+
+
 async def verify_token(request: Request):
     """
     Middleware to verify the security token.
@@ -19,8 +24,8 @@ async def verify_token(request: Request):
     if request.method == "OPTIONS":
         return
 
-    # Local/dev mode: auth can be disabled explicitly.
-    if not settings.require_auth:
+    # Auth is required if explicitly enabled or if host binds beyond loopback (S5.1).
+    if not is_auth_required():
         return
 
     # Get token from environment (set by main.py)

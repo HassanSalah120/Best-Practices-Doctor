@@ -1,0 +1,589 @@
+# Corpus: familied HIGH rules entry coverage (TP+TN), mirroring proven shapes.
+- case_id: fam-bypass-open-tp
+  family: authorization-ownership
+  rules: [authorization-bypass-risk]
+  label: TP
+  files:
+    app/Http/Controllers/OrderController.php: |
+      <?php
+      class OrderController {
+        public function update() {
+          $o = Order::findOrFail(1);
+          $o->update(request()->all());
+        }
+      }
+  overlay:
+    controllers:
+      - {name: OrderController, file_path: app/Http/Controllers/OrderController.php}
+    methods:
+      - {name: update, class: OrderController, file: app/Http/Controllers/OrderController.php, calls: []}
+    queries:
+      - {file_path: app/Http/Controllers/OrderController.php, line_number: 22, method_name: update, model: Order, method_chain: findOrFail}
+      - {file_path: app/Http/Controllers/OrderController.php, line_number: 27, method_name: update, model: Order, method_chain: update}
+  expected: {authorization-bypass-risk: 1}
+  rationale: Model read+write with no authorization signal.
+  scope: OrderController::update
+- case_id: fam-bypass-gated-tn
+  family: authorization-ownership
+  rules: [authorization-bypass-risk]
+  label: TN
+  files:
+    app/Http/Controllers/OrderController.php: |
+      <?php
+      class OrderController {
+        public function update() {
+          Gate::authorize('update', $order);
+          $o = Order::findOrFail(1);
+          $o->update(request()->all());
+        }
+      }
+  overlay:
+    controllers:
+      - {name: OrderController, file_path: app/Http/Controllers/OrderController.php}
+    methods:
+      - {name: update, class: OrderController, file: app/Http/Controllers/OrderController.php, calls: ["Gate::authorize('update', $order)"]}
+    queries:
+      - {file_path: app/Http/Controllers/OrderController.php, line_number: 22, method_name: update, model: Order, method_chain: findOrFail}
+      - {file_path: app/Http/Controllers/OrderController.php, line_number: 27, method_name: update, model: Order, method_chain: update}
+  expected: {authorization-bypass-risk: 0}
+  rationale: Gate-protected method.
+  scope: OrderController::update
+- case_id: fam-idor-open-tp
+  family: authorization-ownership
+  rules: [idor-risk-missing-ownership-check]
+  label: TP
+  files:
+    app/Http/Controllers/InvoicesController.php: |
+      <?php
+      class InvoicesController {
+        public function showUnsafe() {
+          return Invoice::findOrFail(1);
+        }
+      }
+  overlay:
+    routes:
+      - {method: GET, uri: 'portal/invoices/{invoice}', middleware: [web, auth], file_path: routes/web.php, line_number: 40, controller: InvoicesController, action: showUnsafe}
+    methods:
+      - {name: showUnsafe, class: InvoicesController, file: app/Http/Controllers/InvoicesController.php, calls: []}
+    queries:
+      - {file_path: app/Http/Controllers/InvoicesController.php, line_number: 40, method_name: showUnsafe, model: Invoice, method_chain: findOrFail}
+    context:
+      capabilities: {multi_role_portal: {enabled: true, confidence: 1.0, source: corpus}}
+  thresholds:
+    idor-risk-missing-ownership-check: {require_multi_role_portal_capability: true, min_confidence: 0.75}
+  expected: {idor-risk-missing-ownership-check: 1}
+  rationale: Unscoped findOrFail on a portal route.
+  scope: InvoicesController::showUnsafe
+- case_id: fam-idor-owned-tn
+  family: authorization-ownership
+  rules: [idor-risk-missing-ownership-check]
+  label: TN
+  files:
+    app/Http/Controllers/InvoicesController.php: |
+      <?php
+      class InvoicesController {
+        public function showSafe() {
+          $this->authorize('view', $invoice);
+          return Invoice::findOrFail(1);
+        }
+      }
+  overlay:
+    routes:
+      - {method: GET, uri: 'portal/invoices/{invoice}', middleware: [web, auth], file_path: routes/web.php, line_number: 20, controller: InvoicesController, action: showSafe}
+    methods:
+      - {name: showSafe, class: InvoicesController, file: app/Http/Controllers/InvoicesController.php, calls: ["$this->authorize('view', $invoice)"]}
+    queries:
+      - {file_path: app/Http/Controllers/InvoicesController.php, line_number: 20, method_name: showSafe, model: Invoice, method_chain: findOrFail}
+    context:
+      capabilities: {multi_role_portal: {enabled: true, confidence: 1.0, source: corpus}}
+  thresholds:
+    idor-risk-missing-ownership-check: {require_multi_role_portal_capability: true, min_confidence: 0.75}
+  expected: {idor-risk-missing-ownership-check: 0}
+  rationale: Authorized read.
+  scope: InvoicesController::showSafe
+- case_id: fam-upmime-bad-tp
+  family: file-upload-archive
+  rules: [upload-mime-extension-mismatch]
+  label: TP
+  files:
+    app/Http/Controllers/MediaController.php: |
+      <?php
+      $request->validate(['file' => 'required|file|mimes:jpg,png']);
+      $ext = $request->file('file')->getClientOriginalExtension();
+  overlay:
+    context:
+      capabilities: {file_upload_storage_heavy: {enabled: true, confidence: 1.0, source: corpus}}
+  thresholds:
+    upload-mime-extension-mismatch: {require_upload_capability: true, min_confidence: 0.75}
+  expected: {upload-mime-extension-mismatch: 1}
+  rationale: Client extension trusted without mimetypes check.
+  scope: app/Http/Controllers/MediaController.php
+- case_id: fam-upmime-good-tn
+  family: file-upload-archive
+  rules: [upload-mime-extension-mismatch]
+  label: TN
+  files:
+    app/Http/Controllers/MediaController.php: |
+      <?php
+      $request->validate(['file' => 'required|file|mimes:jpg,png|mimetypes:image/jpeg,image/png']);
+  overlay:
+    context:
+      capabilities: {file_upload_storage_heavy: {enabled: true, confidence: 1.0, source: corpus}}
+  thresholds:
+    upload-mime-extension-mismatch: {require_upload_capability: true, min_confidence: 0.75}
+  expected: {upload-mime-extension-mismatch: 0}
+  rationale: Mimetypes verification present.
+  scope: app/Http/Controllers/MediaController.php
+- case_id: fam-pathtraversal-bad-tp
+  family: file-upload-archive
+  rules: [path-traversal-file-access]
+  label: TP
+  files:
+    app/Services/ReportService.php: |
+      <?php
+      $path = $request->input('path'); file_get_contents($path);
+  thresholds:
+    path-traversal-file-access: {min_confidence: 0.8}
+  expected: {path-traversal-file-access: 1}
+  rationale: Raw request path into file read.
+  scope: app/Services/ReportService.php
+- case_id: fam-pathtraversal-good-tn
+  family: file-upload-archive
+  rules: [path-traversal-file-access]
+  label: TN
+  files:
+    app/Services/ReportService.php: |
+      <?php
+      $path = storage_path('reports/final.csv'); file_get_contents($path);
+  thresholds:
+    path-traversal-file-access: {min_confidence: 0.8}
+  expected: {path-traversal-file-access: 0}
+  rationale: Pinned storage path.
+  scope: app/Services/ReportService.php
+- case_id: fam-download-bad-tp
+  family: file-upload-archive
+  rules: [insecure-file-download-response]
+  label: TP
+  files:
+    app/Http/Controllers/InvoiceController.php: |
+      <?php
+      $path = $request->input('path'); return response()->download($path);
+  thresholds:
+    insecure-file-download-response: {require_auth_or_ownership_guard: true, min_confidence: 0.8}
+  expected: {insecure-file-download-response: 1}
+  rationale: Unguarded user path into download response.
+  scope: app/Http/Controllers/InvoiceController.php
+- case_id: fam-download-good-tn
+  family: file-upload-archive
+  rules: [insecure-file-download-response]
+  label: TN
+  files:
+    app/Http/Controllers/InvoiceController.php: |
+      <?php
+      $path = storage_path('exports/report.pdf'); return response()->download($path);
+  thresholds:
+    insecure-file-download-response: {require_auth_or_ownership_guard: true, min_confidence: 0.8}
+  expected: {insecure-file-download-response: 0}
+  rationale: Pinned storage path download.
+  scope: app/Http/Controllers/InvoiceController.php
+- case_id: fam-csp-owner-tp
+  family: security-headers-csp
+  rules: [missing-content-security-policy]
+  label: TP
+  files:
+    src/Platform/BrowserProtection.php: |
+      <?php
+      $response->headers->set('X-Frame-Options', 'DENY');
+      $response->headers->set('Referrer-Policy', 'strict-origin-when-cross-origin');
+  overlay:
+    files_list: [src/Platform/BrowserProtection.php, framework/start.php]
+  expected: {missing-content-security-policy: 1}
+  rationale: Header-owning file without CSP.
+  scope: src/Platform/BrowserProtection.php
+- case_id: fam-csp-owned-tn
+  family: security-headers-csp
+  rules: [missing-content-security-policy]
+  label: TN
+  files:
+    app/Http/Middleware/SecurityHeadersMiddleware.php: |
+      <?php
+      $response->headers->set('Content-Security-Policy', "default-src 'self'");
+    app/Http/Kernel.php: |
+      <?php
+      class Kernel { protected $middleware = ['auth']; }
+  overlay:
+    files_list: [app/Http/Kernel.php, app/Http/Middleware/SecurityHeadersMiddleware.php]
+  expected: {missing-content-security-policy: 0}
+  rationale: CSP owned by security middleware.
+  scope: app/Http/Kernel.php
+- case_id: fam-hsts-owner-tp
+  family: security-headers-csp
+  rules: [missing-hsts-header]
+  label: TP
+  files:
+    src/Platform/BrowserProtection.php: |
+      <?php
+      $response->headers->set('Content-Security-Policy', "default-src 'self'");
+      $response->headers->set('X-Content-Type-Options', 'nosniff');
+  overlay:
+    files_list: [src/Platform/BrowserProtection.php]
+  expected: {missing-hsts-header: 1}
+  rationale: Header owner without HSTS.
+  scope: src/Platform/BrowserProtection.php
+- case_id: fam-hsts-owned-tn
+  family: security-headers-csp
+  rules: [missing-hsts-header]
+  label: TN
+  files:
+    app/Http/Middleware/SecurityHeadersMiddleware.php: |
+      <?php
+      $response->headers->set('Strict-Transport-Security', 'max-age=31536000');
+    app/Http/Kernel.php: |
+      <?php
+      class Kernel { protected $middleware = ['auth']; }
+  overlay:
+    files_list: [app/Http/Kernel.php, app/Http/Middleware/SecurityHeadersMiddleware.php]
+  expected: {missing-hsts-header: 0}
+  rationale: HSTS owned by security middleware.
+  scope: app/Http/Kernel.php
+- case_id: fam-https-missing-tp
+  family: security-headers-csp
+  rules: [missing-https-enforcement]
+  label: TP
+  files:
+    .env.production: |
+      APP_URL=http://example.com
+    app/Providers/RouteServiceProvider.php: |
+      <?php
+      class RouteServiceProvider {
+        public function boot() {
+          Route::get('/login', [A::class, 'b']);
+        }
+      }
+  overlay:
+    files_list: [.env.production, app/Providers/RouteServiceProvider.php]
+  expected: {missing-https-enforcement: 1}
+  rationale: Insecure production URL is direct evidence.
+  scope: .env.production APP_URL
+- case_id: fam-https-forced-tn
+  family: security-headers-csp
+  rules: [missing-https-enforcement]
+  label: TN
+  files:
+    .env.production: |
+      APP_URL=https://example.com
+    app/Providers/RouteServiceProvider.php: |
+      <?php
+      class RouteServiceProvider {
+        public function boot() {
+          URL::forceScheme('https');
+          Route::get('/login', [A::class, 'b']);
+        }
+      }
+  overlay:
+    files_list: [.env.production, app/Providers/RouteServiceProvider.php]
+  expected: {missing-https-enforcement: 0}
+  rationale: Secure production URL plus forced scheme.
+  scope: .env.production APP_URL
+- case_id: fam-console-unscoped-tp
+  family: tenancy
+  rules: [console-command-missing-tenant-scope]
+  label: TP
+  files:
+    app/Console/Commands/SendInvoiceRemindersCommand.php: |
+      <?php
+      class SendInvoiceRemindersCommand extends Command
+      {
+          public function handle(): void
+          {
+              Invoice::whereIn('status', ['overdue'])->whereDate('due_date', '<=', now())->get();
+          }
+      }
+  overlay:
+    context:
+      tenant_mode: tenant
+  expected: {console-command-missing-tenant-scope: 1}
+  rationale: Tenant model queried without scope in a console command.
+  scope: SendInvoiceRemindersCommand::handle
+- case_id: fam-console-scoped-tn
+  family: tenancy
+  rules: [console-command-missing-tenant-scope]
+  label: TN
+  files:
+    app/Console/Commands/SendInvoiceRemindersCommand.php: |
+      <?php
+      class SendInvoiceRemindersCommand extends Command
+      {
+          public function handle(): void
+          {
+              Invoice::where('clinic_id', $clinicId)->whereIn('status', ['overdue'])->get();
+          }
+      }
+  overlay:
+    context:
+      tenant_mode: tenant
+  expected: {console-command-missing-tenant-scope: 0}
+  rationale: Explicit tenant scope in the command.
+  scope: SendInvoiceRemindersCommand::handle
+- case_id: fam-tenancymw-missing-tp
+  family: tenancy
+  rules: [tenant-access-middleware-missing]
+  label: TP
+  files:
+    routes/web.php: |
+      <?php
+      Route::get('/clinic/reports', ['Clinic\ReportsController', 'index']);
+  overlay:
+    routes:
+      - {method: GET, uri: clinic/reports, middleware: [auth], file_path: routes/web.php, line_number: 2, controller: Clinic\ReportsController, action: index}
+    context:
+      tenant_mode: tenant
+      capabilities: {multi_tenant: {enabled: true, confidence: 0.9, source: corpus}}
+  thresholds:
+    tenant-access-middleware-missing: {min_project_signals: 5, min_confidence: 0.7, require_multi_tenant_capability: true}
+  expected: {tenant-access-middleware-missing: 1}
+  rationale: Tenant route without tenant middleware.
+  scope: GET clinic/reports
+- case_id: fam-tenancymw-present-tn
+  family: tenancy
+  rules: [tenant-access-middleware-missing]
+  label: TN
+  files:
+    routes/web.php: |
+      <?php
+      Route::get('/clinic/reports', ['Clinic\ReportsController', 'index'])->middleware(['auth', 'clinic_access']);
+  overlay:
+    routes:
+      - {method: GET, uri: clinic/reports, middleware: [auth, clinic_access], file_path: routes/web.php, line_number: 2, controller: Clinic\ReportsController, action: index}
+    context:
+      tenant_mode: tenant
+      capabilities: {multi_tenant: {enabled: true, confidence: 0.9, source: corpus}}
+  thresholds:
+    tenant-access-middleware-missing: {min_project_signals: 5, min_confidence: 0.7, require_multi_tenant_capability: true}
+  expected: {tenant-access-middleware-missing: 0}
+  rationale: Tenant access middleware present.
+  scope: GET clinic/reports
+- case_id: fam-tenantenforce-open-tp
+  family: tenancy
+  rules: [tenant-scope-enforcement]
+  label: TP
+  files:
+    app/Services/Clinic/ClinicReportsService.php: |
+      <?php
+      class ClinicReportsService {
+        public function index() {
+          return Report::query()->get();
+        }
+      }
+  overlay:
+    methods:
+      - {name: index, class: ClinicReportsService, fqcn: App\Services\Clinic\ClinicReportsService, file: app/Services/Clinic/ClinicReportsService.php, calls: ['return Report::query()->get()']}
+    queries:
+      - {file_path: app/Services/Clinic/ClinicReportsService.php, line_number: 26, method_name: index, model: Report, method_chain: query->get, query_type: select}
+    context:
+      tenant_mode: tenant
+      capabilities: {multi_tenant: {enabled: true, confidence: 0.9, source: corpus}}
+  thresholds:
+    tenant-scope-enforcement: {min_project_signals: 5, min_method_queries: 1, min_confidence: 0.7, require_multi_tenant_capability: true}
+  expected: {tenant-scope-enforcement: 1}
+  rationale: Unscoped tenant query.
+  scope: ClinicReportsService::index
+- case_id: fam-tenantenforce-scoped-tn
+  family: tenancy
+  rules: [tenant-scope-enforcement]
+  label: TN
+  files:
+    app/Services/Clinic/ClinicReportsService.php: |
+      <?php
+      class ClinicReportsService {
+        public function index() {
+          $clinicId = auth()->user()->clinic_id;
+          return Report::query()->where('clinic_id', $clinicId)->get();
+        }
+      }
+  overlay:
+    methods:
+      - {name: index, class: ClinicReportsService, fqcn: App\Services\Clinic\ClinicReportsService, file: app/Services/Clinic/ClinicReportsService.php, calls: ["$clinicId = auth()->user()->clinic_id", "return Report::query()->where('clinic_id', $clinicId)->get()"]}
+    queries:
+      - {file_path: app/Services/Clinic/ClinicReportsService.php, line_number: 24, method_name: index, model: Report, method_chain: query->where('clinic_id', $clinicId)->get, query_type: select}
+    context:
+      tenant_mode: tenant
+      capabilities: {multi_tenant: {enabled: true, confidence: 0.9, source: corpus}}
+  thresholds:
+    tenant-scope-enforcement: {min_project_signals: 5, min_method_queries: 1, min_confidence: 0.7, require_multi_tenant_capability: true}
+  expected: {tenant-scope-enforcement: 0}
+  rationale: Explicit clinic scope on the query.
+  scope: ClinicReportsService::index
+- case_id: fam-inertia-api-tp
+  family: inertia-api-boundary
+  rules: [inertia-api-route-returns-inertia]
+  label: TP
+  files:
+    app/Http/Controllers/UserController.php: |
+      <?php
+      public function index() { $users = User::all(); return Inertia::render('Users/Index', ['users' => $users]); }
+  overlay:
+    routes:
+      - {method: GET, uri: api/users, middleware: [], file_path: routes/api.php, line_number: 10, controller: UserController, action: index}
+  expected: {inertia-api-route-returns-inertia: 1}
+  rationale: Inertia response on an API route.
+  scope: GET api/users
+- case_id: fam-inertia-api-tn
+  family: inertia-api-boundary
+  rules: [inertia-api-route-returns-inertia]
+  label: TN
+  files:
+    app/Http/Controllers/UserController.php: |
+      <?php
+      public function index() { $users = User::all(); return response()->json($users); }
+  overlay:
+    routes:
+      - {method: GET, uri: api/users, middleware: [], file_path: routes/api.php, line_number: 10, controller: UserController, action: index}
+  expected: {inertia-api-route-returns-inertia: 0}
+  rationale: JSON response on an API route.
+  scope: GET api/users
+- case_id: fam-inertia-cond-tp
+  family: inertia-api-boundary
+  rules: [inertia-conditional-wants-json]
+  label: TP
+  files:
+    app/Http/Controllers/UserController.php: |
+      <?php
+      public function index(Request $request)
+      {
+          $users = User::all();
+          if ($request->wantsJson()) {
+              return response()->json($users);
+          }
+          return Inertia::render('Users/Index', ['users' => $users]);
+      }
+  expected: {inertia-conditional-wants-json: 1}
+  rationale: Dual-format conditional response.
+  scope: UserController::index
+- case_id: fam-inertia-cond-tn
+  family: inertia-api-boundary
+  rules: [inertia-conditional-wants-json]
+  label: TN
+  files:
+    app/Http/Controllers/UserController.php: |
+      <?php
+      public function index(Request $request)
+      {
+          $users = User::all();
+          return Inertia::render('Users/Index', ['users' => $users]);
+      }
+  expected: {inertia-conditional-wants-json: 0}
+  rationale: Pure Inertia response.
+  scope: UserController::index
+- case_id: fam-inertia-post-tp
+  family: inertia-api-boundary
+  rules: [inertia-post-returns-render]
+  label: TP
+  files:
+    app/Http/Controllers/UserController.php: |
+      <?php
+      public function store(Request $request)
+      {
+          $u = User::create($request->all());
+          return Inertia::render('Users/Show', ['user' => $u]);
+      }
+  overlay:
+    routes:
+      - {method: POST, uri: users, middleware: [web], file_path: routes/web.php, line_number: 12, controller: UserController, action: store}
+    methods:
+      - {name: store, class: UserController, file: app/Http/Controllers/UserController.php, line_start: 1, line_end: 8, calls: ["User::create($request->all())", "Inertia::render('Users/Show')"]}
+    context:
+      project_type: laravel_inertia_react
+  expected: {inertia-post-returns-render: 1}
+  rationale: POST handler rendering instead of redirecting.
+  scope: POST users
+- case_id: fam-inertia-post-tn
+  family: inertia-api-boundary
+  rules: [inertia-post-returns-render]
+  label: TN
+  files:
+    app/Http/Controllers/UserController.php: |
+      <?php
+      public function store(Request $request)
+      {
+          $u = User::create($request->all());
+          return redirect()->route('users.show', $u);
+      }
+  overlay:
+    routes:
+      - {method: POST, uri: users, middleware: [web], file_path: routes/web.php, line_number: 12, controller: UserController, action: store}
+    methods:
+      - {name: store, class: UserController, file: app/Http/Controllers/UserController.php, calls: ["User::create($request->all())", "redirect()->route('users.show')"]}
+  expected: {inertia-post-returns-render: 0}
+  rationale: POST-redirect-GET idiom.
+  scope: POST users
+- case_id: fam-clientredirect-bad-tp
+  family: redirect-safety
+  rules: [client-open-redirect-unvalidated-navigation]
+  label: TP
+  files:
+    resources/js/pages/Auth/Login.tsx: |
+      const next = new URLSearchParams(window.location.search).get('next');
+      router.visit(next);
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  overlay:
+    context:
+      capabilities: {mixed_public_dashboard: {enabled: true, confidence: 0.9, source: corpus}}
+  thresholds:
+    client-open-redirect-unvalidated-navigation: {require_public_surface_capability: true, min_confidence: 0.8}
+  expected: {client-open-redirect-unvalidated-navigation: 1}
+  rationale: Unvalidated navigation target.
+  scope: resources/js/pages/Auth/Login.tsx
+- case_id: fam-clientredirect-good-tn
+  family: redirect-safety
+  rules: [client-open-redirect-unvalidated-navigation]
+  label: TN
+  files:
+    resources/js/pages/Auth/Login.tsx: |
+      const next = new URLSearchParams(window.location.search).get('next');
+      if (next && next.startsWith('/')) {
+        router.visit(next);
+      }
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  overlay:
+    context:
+      capabilities: {mixed_public_dashboard: {enabled: true, confidence: 0.9, source: corpus}}
+  thresholds:
+    client-open-redirect-unvalidated-navigation: {require_public_surface_capability: true, min_confidence: 0.8}
+  expected: {client-open-redirect-unvalidated-navigation: 0}
+  rationale: Same-origin validated navigation.
+  scope: resources/js/pages/Auth/Login.tsx
+- case_id: fam-exhaustive-missing-tp
+  family: memoization-hooks
+  rules: [exhaustive-deps-ast, react-useeffect-deps]
+  label: TP
+  files:
+    src/L2.tsx: |
+      import { useEffect } from 'react';
+      export const L2 = ({id}) => {
+        useEffect(() => { load(id); });
+        return <div/>;
+      };
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected:
+    exhaustive-deps-ast: 0
+    react-useeffect-deps: 1
+  rationale: Missing dep fires the regex rule; AST variant needs fuller dataflow (documented gap, stays unreviewed-adjacent).
+  scope: L2 effect
+- case_id: fam-exhaustive-ok-tn
+  family: memoization-hooks
+  rules: [exhaustive-deps-ast, react-useeffect-deps]
+  label: TN
+  files:
+    src/L3.tsx: |
+      import { useEffect } from 'react';
+      export const L3 = ({id}) => {
+        useEffect(() => { load(id); }, [id]);
+        return <div/>;
+      };
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected:
+    exhaustive-deps-ast: 0
+    react-useeffect-deps: 0
+  rationale: Complete dep array.
+  scope: L3 effect

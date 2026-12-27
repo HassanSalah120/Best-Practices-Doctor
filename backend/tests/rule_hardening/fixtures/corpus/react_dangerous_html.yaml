@@ -1,0 +1,126 @@
+# Corpus: react-dangerous-html (family C). Shared fixtures for both detectors.
+- case_id: dangerous-html-unsanitized-sink
+  family: react-dangerous-html
+  rules: [dangerous-html-sink-without-sanitizer, no-dangerously-set-inner-html]
+  label: TP
+  files:
+    src/Bio.tsx: |
+      import React from 'react';
+      export const Bio = ({ html }) => {
+        return <div dangerouslySetInnerHTML={{ __html: html }} />;
+      };
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected:
+    dangerous-html-sink-without-sanitizer: 1
+    no-dangerously-set-inner-html: 1
+  expected_public: [dangerous-html-sink-without-sanitizer]
+  engine: true
+  rationale: One unsanitized sink is one public finding; the specific detector owns it, generic provenance in suppressed_overlap_rules (Phase 04).
+  scope: src/Bio.tsx JSX sink
+- case_id: dangerous-html-dompurify-sanitized
+  family: react-dangerous-html
+  rules: [dangerous-html-sink-without-sanitizer, no-dangerously-set-inner-html]
+  label: TN
+  files:
+    src/Bio.tsx: |
+      import React from 'react';
+      import DOMPurify from 'dompurify';
+      export const Bio = ({ html }) => {
+        const clean = DOMPurify.sanitize(html);
+        return <div dangerouslySetInnerHTML={{ __html: clean }} />;
+      };
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected:
+    dangerous-html-sink-without-sanitizer: 0
+    no-dangerously-set-inner-html: 0
+  rationale: Trusted sanitizer adjacent to the sink silences both detectors.
+  scope: src/Bio.tsx JSX sink
+- case_id: dangerous-html-generic-sanitize
+  family: react-dangerous-html
+  rules: [dangerous-html-sink-without-sanitizer, no-dangerously-set-inner-html]
+  label: TN
+  files:
+    src/Bio.tsx: |
+      import React from 'react';
+      export const Bio = ({ html }) => {
+        const clean = sanitize(html);
+        return <div dangerouslySetInnerHTML={{ __html: clean }} />;
+      };
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected:
+    dangerous-html-sink-without-sanitizer: 0
+    no-dangerously-set-inner-html: 0
+  rationale: Generic sanitize() safe signal currently accepted by both detectors.
+  scope: src/Bio.tsx JSX sink
+- case_id: dangerous-html-comment-only
+  family: react-dangerous-html
+  rules: [dangerous-html-sink-without-sanitizer, no-dangerously-set-inner-html]
+  label: TN
+  files:
+    src/Safe.tsx: |
+      import React from 'react';
+      // We avoid dangerouslySetInnerHTML here for safety
+      export const Safe = () => <div>hello</div>;
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected:
+    dangerous-html-sink-without-sanitizer: 0
+    no-dangerously-set-inner-html: 0
+  rationale: Comment-only mention must never flag.
+  scope: src/Safe.tsx
+- case_id: dangerous-html-multi-sink
+  family: react-dangerous-html
+  rules: [dangerous-html-sink-without-sanitizer, no-dangerously-set-inner-html]
+  label: TP
+  files:
+    src/Multi.tsx: |
+      import React from 'react';
+      export const Multi = ({ a, b }) => (
+        <>
+          <div dangerouslySetInnerHTML={{ __html: a }} />
+          <span dangerouslySetInnerHTML={{ __html: b }} />
+        </>
+      );
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected:
+    dangerous-html-sink-without-sanitizer: 1
+    no-dangerously-set-inner-html: 2
+  rationale: Granularity differs by design (first-only vs per-line); Phase 04 must scope ownership.
+  scope: src/Multi.tsx JSX sinks
+- case_id: dangerous-html-style-tag
+  family: react-dangerous-html
+  rules: [dangerous-html-sink-without-sanitizer, no-dangerously-set-inner-html]
+  label: TP
+  files:
+    src/S.tsx: |
+      import React from 'react';
+      export const S = ({ css }) => (
+        <style dangerouslySetInnerHTML={{ __html: css }} />
+      );
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected:
+    dangerous-html-sink-without-sanitizer: 1
+    no-dangerously-set-inner-html: 1
+  rationale: Style-tag sink fires both; confidence stays 0.9 (dead style branch recorded).
+  scope: src/S.tsx style sink
+- case_id: dangerous-html-mixed-safe-unsafe
+  family: react-dangerous-html
+  rules: [dangerous-html-sink-without-sanitizer, no-dangerously-set-inner-html]
+  label: TP
+  files:
+    src/Mixed.tsx: |
+      import React from 'react';
+      import DOMPurify from 'dompurify';
+      export const Mixed = ({ ok, bad }) => (
+        <>
+          <div dangerouslySetInnerHTML={{ __html: DOMPurify.sanitize(ok) }} />
+          <div dangerouslySetInnerHTML={{ __html: bad }} />
+        </>
+      );
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected:
+    dangerous-html-sink-without-sanitizer: 1
+    no-dangerously-set-inner-html: 0
+  expected_public: [dangerous-html-sink-without-sanitizer]
+  engine: true
+  rationale: Per-sink segments — the unsafe sink fires under A (owner); B's line-window still bleeds from the adjacent safe sink (documented residual, A owns).
+  scope: src/Mixed.tsx second sink

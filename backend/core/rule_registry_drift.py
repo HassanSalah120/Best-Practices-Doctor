@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from core.rule_engine import (
+from core.rule_registry import (
     ALL_RULES,
     DISCOVERED_RULES,
     LEGACY_RULE_ALIASES,

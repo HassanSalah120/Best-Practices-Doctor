@@ -92,6 +92,12 @@ rules:
     thresholds:
       root_namespaces:
       - "App\\"
+  missing-model-factory:
+    category: maintainability
+    enabled: true
+    severity: medium
+    thresholds:
+      require_factory_intent: true
     version: 1
   tests-missing:
     category: maintainability
@@ -533,29 +539,29 @@ rules:
     version: 1
   tailwind-arbitrary-value-overuse:
     category: react_best_practice
-    enabled: true
-    severity: medium
+    enabled: false
+    severity: low
     thresholds:
       max_findings_per_file: 3
       min_arbitrary_count: 3
     version: 1
   tailwind-arbitrary-text-size:
     category: react_best_practice
-    enabled: true
-    severity: medium
+    enabled: false
+    severity: low
     thresholds:
       max_findings_per_file: 3
     version: 1
   tailwind-arbitrary-spacing:
     category: react_best_practice
-    enabled: true
-    severity: medium
+    enabled: false
+    severity: low
     thresholds:
       max_findings_per_file: 3
     version: 1
   tailwind-arbitrary-layout-size:
     category: react_best_practice
-    enabled: true
+    enabled: false
     severity: low
     thresholds:
       max_findings_per_file: 3
@@ -563,7 +569,7 @@ rules:
     version: 1
   tailwind-arbitrary-radius-shadow:
     category: react_best_practice
-    enabled: true
+    enabled: false
     severity: low
     thresholds:
       max_findings_per_file: 3

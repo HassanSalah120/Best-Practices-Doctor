@@ -1599,7 +1599,7 @@ def _build_fallback_rule_info(rule_id: str, rule_class: Any) -> RuleInfo:
 
 def _rule_class_map() -> dict[str, Any]:
     try:
-        from core.rule_engine import ALL_RULES
+        from core.rule_registry import ALL_RULES
 
         return dict(ALL_RULES)
     except Exception:
@@ -1715,14 +1715,25 @@ def _effective_rule_metadata() -> list[RuleInfo]:
 
     try:
         # Lazy import to avoid loading the full rule graph unless metadata is requested.
-        from core.rule_engine import ALL_RULES
+        from core.rule_registry import ALL_RULES
     except Exception:
         return list(merged.values())
 
     for rule_id, rule_class in ALL_RULES.items():
-        if rule_id in merged:
-            continue
-        merged[rule_id] = _build_fallback_rule_info(rule_id, rule_class)
+        if rule_id not in merged:
+            merged[rule_id] = _build_fallback_rule_info(rule_id, rule_class)
+        else:
+            # Sync authoritative metadata from the runtime Rule class to eliminate drift
+            existing = merged[rule_id]
+            class_name = str(getattr(rule_class, "name", "") or "").strip()
+            if class_name and class_name != "Base Rule":
+                existing.name = class_name
+            class_desc = str(getattr(rule_class, "description", "") or "").strip()
+            if class_desc and class_desc != "Base rule description":
+                existing.description = class_desc
+            class_sev = getattr(rule_class, "default_severity", None)
+            if class_sev:
+                existing.severity = str(getattr(class_sev, "value", class_sev)).strip().lower()
 
     return list(merged.values())
 
@@ -1862,7 +1873,7 @@ def get_rules_grouped_for_ui() -> dict:
         "score": zero_score,
     }
     try:
-        from core.rule_engine import DISCOVERED_RULES, INTERNAL_RULE_WRAPPERS, RUNTIME_RULES
+        from core.rule_registry import DISCOVERED_RULES, INTERNAL_RULE_WRAPPERS, RUNTIME_RULES
 
         metadata_by_id = {rule.id: rule for rule in rules}
         aliases = [

@@ -38,7 +38,25 @@ class AnimationNoPauseControlRule(Rule):
         findings=[]
         for m in self._ANIM.finditer(content):
             snippet=content[m.start():m.start()+120]
-            if 'animate-once' in snippet or 'animate-fade-in' in snippet or re.search(r"duration-(?:75|100|150)\b", snippet): continue
+            if (
+                'animate-once' in snippet
+                or 'animate-fade-in' in snippet
+                or 'animate-in' in snippet
+                or 'animate-out' in snippet
+                or re.search(r"duration-(?:75|100|150|200)\b", snippet)
+            ):
+                continue
             line=content.count('\n',0,m.start())+1
-            findings.append(self.create_finding("Animation lacks reduced-motion or pause control", file_path, line, "An animation class/style is used without reduced-motion handling.", "Users with vestibular disorders need motion reduced or stoppable for non-essential animation.", self.fix_suggestion, context=f"{file_path}:{line}", confidence=0.7, tags=["react", "accessibility", "motion"]))
+            findings.append(self.create_finding(
+                "Animation lacks reduced-motion or pause control",
+                file_path,
+                line,
+                "An animation class/style is used without reduced-motion handling.",
+                "Users with vestibular disorders need motion reduced or stoppable for non-essential animation.",
+                self.fix_suggestion,
+                context=f"{file_path}:{line}",
+                confidence=0.7,
+                tags=["react", "accessibility", "motion"],
+                metadata={"overlap_group": "accessibility-motion", "overlap_scope": f"{file_path}:{line}", "overlap_rank": 50},
+            ))
         return findings

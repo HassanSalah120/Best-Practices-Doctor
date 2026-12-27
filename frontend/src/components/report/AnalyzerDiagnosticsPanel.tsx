@@ -1,4 +1,4 @@
-import { AlertTriangle, CheckCircle2, Database, Gauge, Timer, Wrench } from "lucide-react";
+import { AlertTriangle, CheckCircle2, Database, Gauge, ShieldCheck, Timer, Wrench } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -54,6 +54,11 @@ export function AnalyzerDiagnosticsPanel({ analysisDebug, durationMs = 0 }: Anal
   const processingErrorSamples = Array.isArray(facts.processing_error_samples)
     ? facts.processing_error_samples.slice(0, 10).map((value) => String(value))
     : [];
+
+  const ruleExecutions = Array.isArray(analysisDebug?.rule_execution) ? analysisDebug.rule_execution : [];
+  const abstainedRules = ruleExecutions.filter(
+    (item) => item.abstained === true || item.status === "abstained",
+  );
 
   const filesSelected = numeric(facts.files_selected);
   const filesProcessed = numeric(facts.files_processed);
@@ -174,6 +179,33 @@ export function AnalyzerDiagnosticsPanel({ analysisDebug, durationMs = 0 }: Anal
               {processingErrorSamples.map((sample, index) => (
                 <li key={`${sample}-${index}`} className="rounded-lg bg-black/20 p-2 text-xs text-amber-100/70">
                   {sample}
+                </li>
+              ))}
+            </ul>
+          </div>
+        ) : null}
+
+        {abstainedRules.length > 0 ? (
+          <div className="rounded-xl border border-sky-400/20 bg-sky-500/[0.07] p-4 text-sm text-sky-50">
+            <div className="flex items-center justify-between">
+              <div className="font-semibold flex items-center gap-2 text-sky-200">
+                <ShieldCheck className="h-4 w-4 text-sky-300" />
+                Abstained rules ({abstainedRules.length})
+              </div>
+              <Badge variant="outline" className="border-sky-400/30 text-sky-200 text-xs">
+                Safely abstained
+              </Badge>
+            </div>
+            <p className="mt-1 text-xs text-sky-100/70">
+              These rules verified that their required preconditions or evidence were absent/unmet, and abstained cleanly to prevent false positives.
+            </p>
+            <ul className="mt-3 space-y-2">
+              {abstainedRules.map((rule) => (
+                <li key={rule.id} className="rounded-lg bg-black/20 p-2.5">
+                  <div className="font-mono text-xs text-sky-200 font-medium">{rule.id}</div>
+                  {rule.abstention_reason ? (
+                    <div className="mt-1 text-xs text-sky-100/75">{rule.abstention_reason}</div>
+                  ) : null}
                 </li>
               ))}
             </ul>

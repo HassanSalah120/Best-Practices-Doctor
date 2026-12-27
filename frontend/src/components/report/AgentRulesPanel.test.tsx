@@ -27,22 +27,22 @@ const preview: AgentRulesPreview = {
   scan_id: "scan_1",
   generated_at: "2026-04-27T00:00:00Z",
   manifest_hash: "abcdef123456",
-  write_status: "written",
+  write_status: "clean",
   warnings: [],
   signals: { is_multitenant: true },
   false_positive_count: 2,
   files: [
     {
-      path: "AGENTS.md",
-      absolute_path: "G:/Example/AGENTS.md",
+      path: ".bpdoctor/agent/RULES.md",
+      absolute_path: "G:/Example/.bpdoctor/agent/RULES.md",
       sha256: "111",
       size: 24,
       exists: true,
       managed: true,
-      owned: false,
-      kind: "adapter",
+      owned: true,
+      kind: "canonical",
       status: "unchanged",
-      content: "# Agents\n\nFollow BPD rules.",
+      content: "# RULES\n\nFollow BPD rules.",
     },
     {
       path: ".bpdoctor/agent/manifest.json",
@@ -97,13 +97,13 @@ describe("AgentRulesPanel", () => {
     render(<AgentRulesPanel jobId="scan_1" />);
 
     await waitFor(() => {
-      expect(screen.getByText(/AI Agent Rules/i)).toBeInTheDocument();
+      expect(screen.getByText(/AI Agent Context/i)).toBeInTheDocument();
     });
 
-    fireEvent.click(await screen.findByRole("button", { name: "Download AGENTS.md" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Download .bpdoctor/agent/RULES.md" }));
 
     await waitFor(() => {
-      expect(downloadedNames).toContain("bpd-agent-rules__AGENTS.md");
+      expect(downloadedNames).toContain("bpd-agent-rules__.bpdoctor__agent__RULES.md");
     });
   });
 
@@ -111,7 +111,7 @@ describe("AgentRulesPanel", () => {
     render(<AgentRulesPanel jobId="scan_1" defaultCollapsed />);
 
     await waitFor(() => {
-      expect(screen.getByText(/AI Agent Rules/i)).toBeInTheDocument();
+      expect(screen.getByText(/AI Agent Context/i)).toBeInTheDocument();
     });
 
     expect(screen.queryByRole("button", { name: /Download ZIP/i })).not.toBeInTheDocument();
@@ -127,13 +127,13 @@ describe("AgentRulesPanel", () => {
     render(<AgentRulesPanel jobId="scan_1" />);
 
     await waitFor(() => {
-      expect(screen.getByText(/AI Agent Rules/i)).toBeInTheDocument();
+      expect(screen.getByText(/AI Agent Context/i)).toBeInTheDocument();
     });
 
     fireEvent.click(await screen.findByRole("button", { name: /Download ZIP/i }));
 
     await waitFor(() => {
-      expect(downloadAgentRulesZipMock).toHaveBeenCalledWith("scan_1");
+      expect(downloadAgentRulesZipMock).toHaveBeenCalledWith("scan_1", { includeCatalog: false });
     });
   });
 

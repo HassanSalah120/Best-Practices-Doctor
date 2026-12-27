@@ -1,0 +1,210 @@
+# Corpus: review-first frontend rules (table-headers, fieldset-legend, unthrottled-scroll).
+- case_id: table-td-header-tp
+  rules: [table-missing-headers]
+  label: TP
+  files:
+    src/T.tsx: |
+      export const T = () => (
+        <table>
+          <tbody>
+            <tr><td>Name</td><td>Age</td></tr>
+            <tr><td>Ana</td><td>3</td></tr>
+          </tbody>
+        </table>
+      );
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {table-missing-headers: 1}
+  rationale: Header-like first row uses td cells.
+  scope: T table
+- case_id: table-th-tn
+  rules: [table-missing-headers]
+  label: TN
+  files:
+    src/T.tsx: |
+      export const T = () => (
+        <table>
+          <thead><tr><th>Name</th></tr></thead>
+          <tbody><tr><td>Ana</td></tr></tbody>
+        </table>
+      );
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {table-missing-headers: 0}
+  rationale: Proper th header row.
+  scope: T table
+- case_id: table-lowercase-tn
+  rules: [table-missing-headers]
+  label: TN
+  files:
+    src/T.tsx: |
+      export const T = () => (
+        <table>
+          <tbody>
+            <tr><td>ana</td><td>3</td></tr>
+          </tbody>
+        </table>
+      );
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {table-missing-headers: 0}
+  rationale: Lowercase data cells are not header-like.
+  scope: T table
+- case_id: table-no-table-tn
+  rules: [table-missing-headers]
+  label: TN
+  files:
+    src/T.tsx: |
+      export const T = () => (
+        <ul>
+          <li>Ana</li>
+        </ul>
+      );
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {table-missing-headers: 0}
+  rationale: No table element at all.
+  scope: T list
+- case_id: table-single-cell-near
+  rules: [table-missing-headers]
+  label: NEAR_MISS
+  files:
+    src/T.tsx: |
+      export const T = () => (
+        <table>
+          <tbody>
+            <tr><td>Total</td></tr>
+          </tbody>
+        </table>
+      );
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {table-missing-headers: 1}
+  rationale: Single header-like cell still flagged; documents single-row boundary.
+  scope: T table
+- case_id: fieldset-group-no-wrapper-tp
+  rules: [missing-fieldset-legend]
+  label: TP
+  files:
+    src/F.tsx: |
+      export const F = () => (
+        <form>
+          <input type='radio' name='a' value='1' />
+          <input type='radio' name='a' value='2' />
+        </form>
+      );
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {missing-fieldset-legend: 1}
+  rationale: Radio group without fieldset/legend.
+  scope: F form
+- case_id: fieldset-wrapped-tn
+  rules: [missing-fieldset-legend]
+  label: TN
+  files:
+    src/F.tsx: |
+      export const F = () => (
+        <form>
+          <fieldset><legend>Pick</legend>
+            <input type='radio' name='a' value='1' />
+            <input type='radio' name='a' value='2' />
+          </fieldset>
+        </form>
+      );
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {missing-fieldset-legend: 0}
+  rationale: Grouped with legend.
+  scope: F form
+- case_id: fieldset-single-input-tn
+  rules: [missing-fieldset-legend]
+  label: TN
+  files:
+    src/F.tsx: |
+      export const F = () => (
+        <form>
+          <input type='text' name='a' />
+        </form>
+      );
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {missing-fieldset-legend: 0}
+  rationale: Single input needs no group wrapper.
+  scope: F form
+- case_id: fieldset-unrelated-inputs-near
+  rules: [missing-fieldset-legend]
+  label: NEAR_MISS
+  files:
+    src/F.tsx: |
+      export const F = () => (
+        <form>
+          <input type='text' name='name' />
+          <input type='email' name='email' />
+        </form>
+      );
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {missing-fieldset-legend: 0}
+  rationale: Only choice controls (radio/checkbox) group; text/email inputs are type-excluded. Documents type boundary.
+  scope: F form
+- case_id: scroll-raw-tp
+  rules: [unthrottled-scroll-resize-handler]
+  label: TP
+  files:
+    src/W.tsx: |
+      import { useEffect } from 'react';
+      export const W = () => {
+        useEffect(() => { window.addEventListener('scroll', () => load()); }, []);
+        return <div />;
+      };
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {unthrottled-scroll-resize-handler: 1}
+  rationale: Raw scroll listener fires on every pixel.
+  scope: W scroll listener
+- case_id: scroll-throttled-tn
+  rules: [unthrottled-scroll-resize-handler]
+  label: TN
+  files:
+    src/W.tsx: |
+      import { useEffect } from 'react';
+      export const W = () => {
+        useEffect(() => { const h = throttle(() => load(), 200); window.addEventListener('scroll', h); }, []);
+        return <div />;
+      };
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {unthrottled-scroll-resize-handler: 0}
+  rationale: Throttled handler.
+  scope: W scroll listener
+- case_id: scroll-resize-tp
+  rules: [unthrottled-scroll-resize-handler]
+  label: TP
+  files:
+    src/W.tsx: |
+      import { useEffect } from 'react';
+      export const W = () => {
+        useEffect(() => { window.addEventListener('resize', () => layout()); }, []);
+        return <div />;
+      };
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {unthrottled-scroll-resize-handler: 1}
+  rationale: Resize variant.
+  scope: W resize listener
+- case_id: scroll-no-listener-tn
+  rules: [unthrottled-scroll-resize-handler]
+  label: TN
+  files:
+    src/W.tsx: |
+      import { useEffect } from 'react';
+      export const W = () => {
+        useEffect(() => { load(); }, []);
+        return <div />;
+      };
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {unthrottled-scroll-resize-handler: 0}
+  rationale: No scroll/resize listener at all.
+  scope: W effect
+- case_id: scroll-once-tn
+  rules: [unthrottled-scroll-resize-handler]
+  label: TN
+  files:
+    src/W.tsx: |
+      import { useEffect } from 'react';
+      export const W = () => {
+        useEffect(() => { window.addEventListener('scroll', () => load(), { once: true }); }, []);
+        return <div />;
+      };
+    package.json: '{"dependencies":{"react":"19.0.0"}}'
+  expected: {unthrottled-scroll-resize-handler: 0}
+  rationale: Once-only listener cannot flood.
+  scope: W scroll listener

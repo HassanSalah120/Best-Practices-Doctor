@@ -21,6 +21,12 @@ from core.path_utils import normalize_rel_path
 from core.project_inventory import DEFAULT_MAX_FILES, discover_project_files, inventory_paths
 from core.source_store import read_text_cached
 from core.test_detection import is_test_like_path
+from analysis.collectors import (
+    BladeCollector,
+    JsCollector,
+    PhpCollector,
+    SidecarCollector,
+)
 from schemas.facts import (
     AssocArrayLiteral,
     BladeQuery,
@@ -31,7 +37,9 @@ from schemas.facts import (
     ConfigUsage,
     DuplicateBlock,
     EnvUsage,
+    FactEvidence,
     Facts,
+    FactStatus,
     FqcnReference,
     MethodInfo,
     MigrationForeignKeyDefinition,
@@ -144,6 +152,8 @@ class FactsBuilder:
             "public/build/**",
             "public/dist/assets/**",
             ".git/**",
+            "**/.bpdoctor/**",
+            "**/.agents/**",
             "*.min.js",
             "*.min.css",
             # Laravel seeders are often intentionally imperative/noisy and aren't representative
@@ -224,6 +234,12 @@ class FactsBuilder:
         self._dup_method_file: dict[str, str] = {}          # method_key -> file_path
         self._dup_chunk_size: int = 50
         self._dup_step: int = 25
+
+        # Language collectors
+        self.blade_collector = BladeCollector(self)
+        self.js_collector = JsCollector(self)
+        self.sidecar_collector = SidecarCollector(self)
+        self.php_collector = PhpCollector(self)
 
     def _count_test_files(self) -> int:
         """Count test files across backend and frontend test conventions."""
@@ -459,6 +475,8 @@ class FactsBuilder:
             },
         )
 
+        self._record_fact_statuses()
+
         logger.info(
             f"Built facts: {len(self._facts.classes)} classes, "
             f"{len(self._facts.methods)} methods, "
@@ -466,6 +484,72 @@ class FactsBuilder:
         )
 
         return self._facts
+
+    def _record_fact_statuses(self) -> None:
+        """Initialize domain fact statuses and record parser errors (Q4.5)."""
+        route_parse_errors = [e for e in self.progress.errors if "routes" in e.lower()]
+        if route_parse_errors:
+            self._facts.set_fact_status(
+                "routes",
+                FactStatus.PARSER_ERROR,
+                location="routes",
+                details=f"Route parsing encountered errors: {len(route_parse_errors)}",
+                parser_error="; ".join(route_parse_errors[:3]),
+            )
+        elif self._facts.routes:
+            self._facts.set_fact_status(
+                "routes",
+                FactStatus.PRESENT,
+                location="routes",
+                details=f"{len(self._facts.routes)} routes detected",
+            )
+        else:
+            self._facts.set_fact_status("routes", FactStatus.ABSENT, location="routes")
+
+        if self._facts.controllers:
+            self._facts.set_fact_status(
+                "controllers",
+                FactStatus.PRESENT,
+                details=f"{len(self._facts.controllers)} controllers detected",
+            )
+        else:
+            self._facts.set_fact_status("controllers", FactStatus.ABSENT)
+
+        if self._facts.models:
+            self._facts.set_fact_status(
+                "models",
+                FactStatus.PRESENT,
+                details=f"{len(self._facts.models)} models detected",
+            )
+        else:
+            self._facts.set_fact_status("models", FactStatus.ABSENT)
+
+        if self._facts.services:
+            self._facts.set_fact_status(
+                "services",
+                FactStatus.PRESENT,
+                details=f"{len(self._facts.services)} services detected",
+            )
+        else:
+            self._facts.set_fact_status("services", FactStatus.ABSENT)
+
+        if self._facts.config_usages:
+            self._facts.set_fact_status(
+                "config_usages",
+                FactStatus.PRESENT,
+                details=f"{len(self._facts.config_usages)} config usages detected",
+            )
+        else:
+            self._facts.set_fact_status("config_usages", FactStatus.ABSENT)
+
+        if self._facts.migration_table_changes or self._facts.migration_indexes:
+            self._facts.set_fact_status("migrations", FactStatus.PRESENT, details="Migrations detected")
+        else:
+            self._facts.set_fact_status("migrations", FactStatus.ABSENT)
+
+        for err in self.progress.errors:
+            if err not in self._facts.parse_errors:
+                self._facts.parse_errors.append(err)
 
     def _find_files(self, pattern: str) -> Generator[Path, None, None]:
         """Find matching inventory files without another filesystem walk."""
@@ -638,842 +722,63 @@ class FactsBuilder:
         except Exception:
             return (None, None)
 
-    def _process_php_file(self, file_path: Path):
+    # ----------------------------------------------------------------------
+    # Language Collector Forwarders (Delegated to specialized collectors)
+    # ----------------------------------------------------------------------
+
+    def _process_php_file(self, file_path):
         """Process a PHP file and extract facts."""
-        try:
-            content = read_text_cached(
-                file_path,
-                max_size_bytes=self._max_scan_bytes(file_path),
-            )
-            file_hash = self._get_file_hash(content)
-            rel_path = normalize_rel_path(str(file_path.relative_to(self.project_path)))
-
-            # Track scanned files using relative paths for portability.
-            self._register_source_file(rel_path, file_hash)
-            if self._looks_like_migration_source(content):
-                with self._lock:
-                    self._migration_sources[rel_path] = content
-
-            # Detect direct env() usage (best practice: env() only in config files).
-            path_parts = {
-                part.lower()
-                for part in normalize_rel_path(rel_path).split("/")
-                if part
-            }
-            if "config" not in path_parts:
-                import re
-                env_pat = re.compile(r"\benv\s*\(")
-                env_hits = []
-                for i, line in enumerate(content.splitlines(), start=1):
-                    l = line.strip()
-                    if not l or l.startswith("//") or l.startswith("#"):
-                        continue
-                    if env_pat.search(line):
-                        env_hits.append(
-                            EnvUsage(
-                                file_path=rel_path,
-                                line_number=i,
-                                snippet=l[:200],
-                            ),
-                        )
-                if env_hits:
-                    with self._lock:
-                        self._facts.env_usages.extend(env_hits)
-
-            parsed = False
-            ts_had_errors = False
-
-            # Tree-sitter is the primary parser.
-            with _TREE_SITTER_NATIVE_LOCK:
-                # Initialization, parsing, and query traversal stay in one native
-                # critical section. Parsers remain thread-local for correctness.
-                self._init_treesitter()
-                if self._local.php_parser:
-                    try:
-                        ts_had_errors = self._parse_php_treesitter(rel_path, content, file_hash, rel_path, True)
-                        parsed = True
-                        self._increment_analysis_stat("php_ast_files")
-                        if ts_had_errors:
-                            self._increment_analysis_stat("php_ast_error_files")
-                            self._append_analysis_sample(
-                                "parse_error_samples",
-                                {"language": "php", "file": rel_path, "error": "tree-sitter reported syntax errors"},
-                            )
-                    except Exception as e:
-                        logger.error(f"Tree-sitter parsing failed for {rel_path}: {e}")
-                        self._increment_analysis_stat("php_ast_failures")
-                        self._append_analysis_sample(
-                            "parse_error_samples",
-                            {"language": "php", "file": rel_path, "error": str(e)},
-                        )
-
-            # Fallback to regex parsing only if Tree-sitter is unavailable/failed.
-            if not parsed:
-                self._increment_analysis_stat("php_regex_fallback_files")
-                self._parse_php_basic(rel_path, content, file_hash, rel_path)
-            elif ts_had_errors:
-                # Parse-error salvage: recover obvious class-scope members without
-                # duplicating routes/string-literal extraction or clean AST facts.
-                self._parse_php_basic(
-                    rel_path,
-                    content,
-                    file_hash,
-                    rel_path,
-                    include_shared_extracts=False,
-                    dedupe_existing=True,
-                )
-
-            # Supplemental heuristics (allowed) that don't compete with structural AST parsing.
-            # These run in both Tree-sitter and fallback mode.
-            if self._looks_like_route_source(rel_path, content):
-                self._extract_routes(rel_path, content)
-                if "broadcast::channel" in content.lower():
-                    self._extract_broadcast_channels(rel_path, content)
-            self._extract_model_attribute_configs(rel_path, content)
-            self._collect_string_literals(rel_path, content, content.split("\n"))
-
-        except Exception as e:
-            logger.warning(f"Error processing {file_path}: {e}")
-            with self._lock:
-                self.progress.errors.append(f"{file_path}: {e}")
+        self.php_collector.process_file(file_path)
 
     @staticmethod
     def _looks_like_route_source(file_path: str, content: str) -> bool:
-        """Recognize Laravel route declarations independently of their folder."""
-        normalized = normalize_rel_path(file_path).lower()
-        if "/routes/" in f"/{normalized}" or normalized.startswith("routes/"):
-            return True
-        low = (content or "").lower()
-        return bool(
-            "route::" in low
-            or "broadcast::channel" in low
-            or re.search(r"\$(?:router|route)\s*->\s*(?:get|post|put|patch|delete|match|any)\s*\(", low)
-        )
+        return SidecarCollector.looks_like_route_source(file_path, content)
 
     def _enrich_route_registration_context(self) -> None:
-        """Resolve custom route registration and CSRF-bearing middleware groups."""
-        registrations: dict[str, set[str]] = {"web": set(), "api": set()}
-        csrf_groups: set[str] = {"web"}
-        global_csrf = False
+        self.sidecar_collector.enrich_route_registration_context()
 
-        named_registration = re.compile(
-            r"\b(?P<role>web|api)\s*:\s*(?:(?P<base>base_path)\s*\(\s*)?"
-            r"(?:(?P<dir>__DIR__)\s*\.\s*)?['\"](?P<path>[^'\"]+\.php)['\"]",
-            re.IGNORECASE,
-        )
-        middleware_registration = re.compile(
-            r"Route::middleware\s*\((?P<middleware>.*?)\)\s*->\s*group\s*\(\s*"
-            r"(?:(?P<base>base_path)\s*\(\s*)?(?:(?P<dir>__DIR__)\s*\.\s*)?"
-            r"['\"](?P<path>[^'\"]+\.php)['\"]",
-            re.IGNORECASE | re.DOTALL,
-        )
-        legacy_registration = re.compile(
-            r"Route::group\s*\(\s*\[(?P<options>.*?)\]\s*,\s*"
-            r"(?:(?P<base>base_path)\s*\(\s*)?(?:(?P<dir>__DIR__)\s*\.\s*)?"
-            r"['\"](?P<path>[^'\"]+\.php)['\"]",
-            re.IGNORECASE | re.DOTALL,
-        )
+    def _parse_php_treesitter(
+        self,
+        file_path: str,
+        content: str,
+        file_hash: str,
+        rel_path: str,
+        is_ts: bool = False,
+    ) -> bool:
+        return self.php_collector.parse_php_treesitter(file_path, content, file_hash, rel_path, is_ts=is_ts)
 
-        def _registered_path(registrar: str, raw: str, dir_relative: bool) -> str:
-            cleaned = normalize_rel_path(raw).strip()
-            if dir_relative:
-                parent = posixpath.dirname(normalize_rel_path(registrar))
-                cleaned = posixpath.normpath(posixpath.join(parent, cleaned.lstrip("/")))
-            return normalize_rel_path(cleaned).lstrip("./").lower()
+    def _extract_calls_from_node(
+        self,
+        body_node,
+        content: str,
+    ):
+        return self.php_collector.extract_calls_from_node(body_node, content)
 
-        def _record(role: str, registrar: str, match) -> None:
-            raw = str(match.group("path") or "")
-            resolved = _registered_path(registrar, raw, bool(match.groupdict().get("dir")))
-            if resolved:
-                registrations[role].add(resolved)
+    def _extract_ts_function(
+        self,
+        fn_node,
+        namespace: str,
+        file_path: str,
+        file_hash: str,
+        content: str,
+    ) -> None:
+        self.php_collector.extract_ts_function(fn_node, namespace, file_path, file_hash, content)
 
-        for rel_path in getattr(self._facts, "files", []) or []:
-            if not str(rel_path or "").lower().endswith(".php"):
-                continue
-            content = self._read_project_file(str(rel_path))
-            low = content.lower()
-            for match in named_registration.finditer(content):
-                role = str(match.group("role") or "").lower()
-                _record(role, str(rel_path), match)
-            for match in middleware_registration.finditer(content):
-                middleware_values = {
-                    value.lower()
-                    for value in re.findall(r"['\"]([^'\"]+)['\"]", match.group("middleware") or "")
-                }
-                role = "api" if "api" in middleware_values else "web" if "web" in middleware_values else ""
-                if role:
-                    _record(role, str(rel_path), match)
-            for match in legacy_registration.finditer(content):
-                options = match.group("options") or ""
-                middleware_match = re.search(
-                    r"['\"]middleware['\"]\s*=>\s*(?:\[(?P<array>.*?)\]|['\"](?P<single>[^'\"]+)['\"])",
-                    options,
-                    re.IGNORECASE | re.DOTALL,
-                )
-                values = set()
-                if middleware_match:
-                    values = {
-                        value.lower()
-                        for value in re.findall(
-                            r"['\"]([^'\"]+)['\"]",
-                            middleware_match.group("array") or middleware_match.group("single") or "",
-                        )
-                    }
-                role = "api" if "api" in values else "web" if "web" in values else ""
-                if role:
-                    _record(role, str(rel_path), match)
-
-            # Custom middleware groups in Kernel.php or Laravel 11 bootstrap.
-            group_patterns = (
-                # Laravel 11: $middleware->group('browser', [...]).
-                r"->group\s*\(\s*['\"](?P<name>[A-Za-z0-9_.-]+)['\"]\s*,\s*\[(?P<body>.*?)\]",
-                # Legacy Kernel: protected $middlewareGroups = ['browser' => [...]].
-                r"['\"](?P<name>[A-Za-z0-9_.-]+)['\"]\s*=>\s*\[(?P<body>.*?)\]",
-            )
-            for group_pattern in group_patterns:
-                for group_match in re.finditer(group_pattern, content, re.IGNORECASE | re.DOTALL):
-                    if re.search(
-                        r"(?:Verify|Validate)CsrfToken\s*::\s*class",
-                        group_match.group("body") or "",
-                        re.IGNORECASE,
-                    ):
-                        csrf_groups.add(str(group_match.group("name") or "").lower())
-            if re.search(
-                r"\$middleware\s*->\s*(?:append|prepend)\s*\(\s*(?:Verify|Validate)CsrfToken\s*::\s*class",
-                content,
-                re.IGNORECASE,
-            ):
-                global_csrf = True
-            if "$middlewaregroups" not in low and re.search(
-                r"(?:protected|public)\s+\$middleware\s*=\s*\[[^;]*?(?:Verify|Validate)CsrfToken\s*::\s*class",
-                content,
-                re.IGNORECASE | re.DOTALL,
-            ):
-                global_csrf = True
-
-        for route in getattr(self._facts, "routes", []) or []:
-            route_path = normalize_rel_path(str(route.file_path or "")).lower()
-            for role, registered_paths in registrations.items():
-                if not any(
-                    route_path == candidate or route_path.endswith("/" + candidate)
-                    for candidate in registered_paths
-                ):
-                    continue
-                middleware = list(route.middleware or [])
-                if role not in {str(item or "").lower() for item in middleware}:
-                    middleware.append(role)
-                route.middleware = middleware
-            middleware = list(route.middleware or [])
-            middleware_names = {str(item or "").split(":", 1)[0].lower() for item in middleware}
-            if global_csrf or middleware_names.intersection(csrf_groups):
-                if "verifycsrftoken" not in {str(item or "").lower() for item in middleware}:
-                    middleware.append("verifycsrftoken")
-                route.middleware = middleware
-
-    def _parse_php_treesitter(self, file_path: str, content: str, file_hash: str, rel_path: str, is_ts: bool = False) -> bool:
-        """Parse PHP using Tree-sitter."""
-        import tree_sitter
-
-        content_bytes = bytes(content, "utf8")
-        tree = self._local.php_parser.parse(content_bytes)
-        root_node = tree.root_node
-        has_errors = bool(getattr(root_node, "has_error", False))
-
-        # --- 1. Basic Queries ---
-
-        # Namespace
-        ns_query = self._get_query(self._local.php_lang, "(namespace_definition (namespace_name) @ns)")
-        ns_cursor = tree_sitter.QueryCursor(ns_query)
-        raw_captures = ns_cursor.captures(root_node)
-        ns_caps = self._get_caps_dict(raw_captures)
-
-        namespace = ns_caps["ns"][0].text.decode("utf8") if "ns" in ns_caps else ""
-        try:
-            # Store per-file namespace (raw, no derived logic).
-            self._facts.php_namespaces[file_path] = namespace
-        except Exception:
-            pass
-
-        # --- 1.1 Imports + FQCN references (AST-only) ---
-        # These facts are consumed by rules; rules must not re-parse files or read the filesystem.
-        try:
-            def _has_ancestor(node, types: set[str]) -> bool:
-                cur = node
-                while cur is not None:
-                    if cur.type in types:
-                        return True
-                    cur = getattr(cur, "parent", None)
-                return False
-
-            # Extract top-level `use` imports (namespace imports, not trait `use` inside classes).
-            use_query = self._get_query(self._local.php_lang, "(namespace_use_declaration) @use_decl")
-            use_cursor = tree_sitter.QueryCursor(use_query)
-            use_caps = self._get_caps_dict(use_cursor.captures(root_node))
-
-            for use_node in use_caps.get("use_decl", []) or []:
-                use_line = use_node.start_point.row + 1
-
-                # Group use: `use App\\Foo\\{Bar, Baz as Qux};`
-                group_node = next((c for c in use_node.children if c.type == "namespace_use_group"), None)
-                if group_node is not None:
-                    prefix_node = next((c for c in use_node.children if c.type == "namespace_name"), None)
-                    prefix = prefix_node.text.decode("utf8").lstrip("\\") if prefix_node else ""
-                    for clause in group_node.children:
-                        if clause.type != "namespace_use_clause":
-                            continue
-                        names = [c for c in clause.children if c.type == "name"]
-                        if not names:
-                            continue
-                        sym = names[0].text.decode("utf8")
-                        alias = names[1].text.decode("utf8") if len(names) > 1 else None
-                        fqcn = f"{prefix}\\{sym}" if prefix else sym
-                        fqcn = fqcn.lstrip("\\")
-                        if not fqcn:
-                            continue
-                        self._facts.use_imports.append(
-                            UseImport(
-                                file_path=file_path,
-                                line_number=use_line,
-                                fqcn=fqcn,
-                                alias=alias,
-                                import_type="class",
-                            ),
-                        )
-                    continue
-
-                # Simple use: `use App\\Foo\\Bar;` or `use App\\Foo\\Bar as Baz;`
-                for clause in use_node.children:
-                    if clause.type != "namespace_use_clause":
-                        continue
-
-                    qn = next((c for c in clause.children if c.type == "qualified_name"), None)
-                    if qn is None:
-                        continue
-
-                    fqcn = qn.text.decode("utf8").lstrip("\\")
-                    if not fqcn:
-                        continue
-
-                    # Alias is a direct `name` child on the clause (outside the qualified_name).
-                    alias = None
-                    for ch in clause.children:
-                        if ch.type == "name" and ch.start_byte >= qn.end_byte:
-                            alias = ch.text.decode("utf8")
-
-                    self._facts.use_imports.append(
-                        UseImport(
-                            file_path=file_path,
-                            line_number=use_line,
-                            fqcn=fqcn,
-                            alias=alias,
-                            import_type="class",
-                        ),
-                    )
-
-            # Extract fully-qualified class references: any `qualified_name` starting with "\".
-            # We keep this broad and let rules apply namespace/root filters.
-            qn_query = self._get_query(self._local.php_lang, "(qualified_name) @qname")
-            qn_cursor = tree_sitter.QueryCursor(qn_query)
-            qn_caps = self._get_caps_dict(qn_cursor.captures(root_node))
-
-            interesting_parent_kinds: dict[str, str] = {
-                "object_creation_expression": "new",
-                "scoped_call_expression": "static_call",
-                "class_constant_access_expression": "class_const",
-                "named_type": "type",
-            }
-            snippet_parent_types: set[str] = set(interesting_parent_kinds.keys())
-
-            for qn in qn_caps.get("qname", []) or []:
-                raw = qn.text.decode("utf8")
-                if not raw.startswith("\\"):
-                    continue
-
-                # Skip fully qualified names in `use` import declarations.
-                if _has_ancestor(qn, {"namespace_use_declaration", "namespace_use_clause", "namespace_use_group"}):
-                    continue
-
-                fqcn = raw.lstrip("\\")
-                if not fqcn:
-                    continue
-
-                parent = getattr(qn, "parent", None)
-                kind = interesting_parent_kinds.get(getattr(parent, "type", ""), "other")
-
-                snippet_node = parent if parent is not None and parent.type in snippet_parent_types else qn
-                try:
-                    snippet = content_bytes[snippet_node.start_byte : snippet_node.end_byte].decode("utf8", errors="replace")
-                except Exception:
-                    snippet = raw
-                snippet = " ".join((snippet or "").strip().split())
-                if len(snippet) > 200:
-                    snippet = snippet[:197] + "..."
-
-                self._facts.fqcn_references.append(
-                    FqcnReference(
-                        file_path=file_path,
-                        line_number=qn.start_point.row + 1,
-                        fqcn=fqcn,
-                        raw=raw,
-                        kind=kind,
-                        snippet=snippet,
-                    ),
-                )
-        except Exception:
-            # Imports/FQCN references are "nice to have" for readability rules; keep core parsing resilient.
-            pass
-
-        # --- 1.2 Class constant access expressions (AST-only) ---
-        # Service provider binding maps often reference concrete classes only via `Foo::class`
-        # inside class constants/properties (outside of method bodies). This fact helps dead-code
-        # heuristics avoid false positives.
-        try:
-            cc_query = self._get_query(
-                self._local.php_lang,
-                "(class_constant_access_expression) @cc",
-            )
-            cc_cursor = tree_sitter.QueryCursor(cc_query)
-            cc_caps = self._get_caps_dict(cc_cursor.captures(root_node))
-            for node in cc_caps.get("cc", []) or []:
-                raw = node.text.decode("utf8", errors="replace")
-                s = " ".join((raw or "").strip().split())
-                # Keep only `::class` expressions (avoid noise from other constants).
-                if not s.endswith("::class"):
-                    continue
-                if len(s) > 200:
-                    s = s[:197] + "..."
-                self._facts.class_const_accesses.append(
-                    ClassConstAccess(
-                        file_path=file_path,
-                        line_number=node.start_point.row + 1,
-                        expression=s,
-                    ),
-                )
-        except Exception:
-            pass
-
-        # Classes
-        class_query = self._get_query(self._local.php_lang, """
-            (class_declaration
-                name: (name) @class_name
-                (base_clause (qualified_name) @parent)?
-                (class_interface_clause (qualified_name) @implements)?
-            )
-        """)
-
-        # Top-level functions (legacy / non-OO codebases)
-        func_query = self._get_query(
-            self._local.php_lang,
-            """
-            (function_definition
-              name: (name) @fn_name
-              parameters: (formal_parameters) @params
-            ) @fn_def
-            """,
-        )
-
-        # Methods
-        self._get_query(self._local.php_lang, """
-            (method_declaration
-                (visibility_modifier)? @visibility
-                name: (name) @method_name
-                parameters: (formal_parameters) @params
-            ) @method_def
-        """)
-
-        class_cursor = tree_sitter.QueryCursor(class_query)
-        raw_captures = class_cursor.captures(root_node)
-        class_caps = self._get_caps_dict(raw_captures)
-
-        if "class_name" in class_caps:
-            for name_node in class_caps["class_name"]:
-                node = name_node.parent # class_declaration
-                class_name = name_node.text.decode("utf8")
-
-                # Extract parent/implements from children manually
-                parent = ""
-                implements = []
-                is_abstract = False
-                is_final = False
-
-                # Scan children for base/interfaces/modifiers
-                for child in node.children:
-                    if child.type == "base_clause":
-                        # child 0 is 'extends', child 1 is the name
-                        if child.child_count > 1:
-                            parent = child.child(1).text.decode("utf8")
-                    elif child.type == "class_interface_clause":
-                        # implementations list - use 'name' nodes, not 'qualified_name'
-                        implements = [c.text.decode("utf8") for c in child.children if c.type == "name"]
-                    elif child.type == "abstract_modifier":
-                        is_abstract = True
-                    elif child.type == "final_modifier":
-                        is_final = True
-
-                fqcn = f"{namespace}\\{class_name}" if namespace else class_name
-                is_controller = "Controller" in class_name or "Controller" in parent
-                is_model = parent in ["Model", "Eloquent"] or "Model" in file_path
-
-                # Location (1-based line numbers)
-                cls_line_start = node.start_point.row + 1
-                cls_line_end = node.end_point.row + 1
-
-                class_info = ClassInfo(
-                    name=class_name,
-                    namespace=namespace,
-                    fqcn=fqcn,
-                    file_path=file_path,
-                    file_hash=file_hash,
-                    extends=parent,
-                    implements=implements,
-                    is_abstract=is_abstract,
-                    is_final=is_final,
-                    is_controller=is_controller,
-                    is_model=is_model,
-                    line_start=cls_line_start,
-                    line_end=cls_line_end,
-                )
-
-                self._register_class_info(class_info)
-
-                # Simplify: Iterate children of class body
-                class_body = next((c for c in node.children if c.type == "declaration_list"), None)
-                if class_body:
-                    for member in class_body.children:
-                        if member.type == "method_declaration":
-                             self._extract_ts_method(member, class_info, content)
-
-        # Extract top-level functions (not class methods).
-        try:
-            func_cursor = tree_sitter.QueryCursor(func_query)
-            func_caps = self._get_caps_dict(func_cursor.captures(root_node))
-            for fn_node in func_caps.get("fn_def", []):
-                self._extract_ts_function(fn_node, namespace, file_path, file_hash, content)
-        except Exception:
-            pass
-
-        # For legacy PHP projects, also treat top-level "script" code as a pseudo-method so
-        # we can compute complexity/LOC and produce actionable findings.
-        try:
-            pt = getattr(getattr(self.project_info, "project_type", None), "value", "")
-            if pt in {"native_php", "php_mvc"}:
-                self._extract_ts_script(root_node, namespace, file_path, file_hash, content)
-        except Exception:
-            pass
-        return has_errors
-
-    def _extract_calls_from_node(self, body_node, content: str) -> tuple[list[str], list[str], list[str]]:
-        """Extract call sites/instantiations/throws from a Tree-sitter node (body)."""
-        import tree_sitter
-
-        calls: list[str] = []
-        instantiations: list[str] = []
-        throws: list[str] = []
-
-        try:
-            call_query = self._get_query(
-                self._local.php_lang,
-                """
-                (member_call_expression) @member_call
-                (scoped_call_expression) @scoped_call
-                (function_call_expression) @function_call
-                (class_constant_access_expression (qualified_name) @class_const)
-                (class_constant_access_expression (name) @class_const_simple)
-                (object_creation_expression (qualified_name) @class)
-                (object_creation_expression (name) @class_simple)
-                (throw_expression (object_creation_expression (qualified_name) @exception))
-                (throw_expression (object_creation_expression (name) @exception_simple))
-                """,
-            )
-            call_cursor = tree_sitter.QueryCursor(call_query)
-            raw_captures = call_cursor.captures(body_node)
-            call_caps = self._get_caps_dict(raw_captures)
-
-            if "member_call" in call_caps:
-                calls.extend([n.text.decode("utf8") for n in call_caps["member_call"]])
-            if "scoped_call" in call_caps:
-                calls.extend([n.text.decode("utf8") for n in call_caps["scoped_call"]])
-            if "function_call" in call_caps:
-                calls.extend([n.text.decode("utf8") for n in call_caps["function_call"]])
-            # Capture `Foo::class` and other class constant access expressions, since container bindings
-            # and route/controller wiring often use these without an invocation. CallGraphIndex will
-            # mine `Class::` references from these strings.
-            if "class_const" in call_caps:
-                calls.extend([n.text.decode("utf8") for n in call_caps["class_const"]])
-            if "class_const_simple" in call_caps:
-                calls.extend([n.text.decode("utf8") for n in call_caps["class_const_simple"]])
-            if "class" in call_caps:
-                instantiations.extend([n.text.decode("utf8") for n in call_caps["class"]])
-            if "class_simple" in call_caps:
-                instantiations.extend([n.text.decode("utf8") for n in call_caps["class_simple"]])
-            if "exception" in call_caps:
-                throws.extend([n.text.decode("utf8") for n in call_caps["exception"]])
-            if "exception_simple" in call_caps:
-                throws.extend([n.text.decode("utf8") for n in call_caps["exception_simple"]])
-        except Exception:
-            return ([], [], [])
-
-        # Deduplicate deterministically.
-        def _uniq(xs: list[str]) -> list[str]:
-            seen: set[str] = set()
-            out: list[str] = []
-            for x in xs:
-                if x in seen:
-                    continue
-                seen.add(x)
-                out.append(x)
-            return out
-
-        return (_uniq(calls), _uniq(instantiations), _uniq(throws))
-
-    def _extract_ts_function(self, fn_node, namespace: str, file_path: str, file_hash: str, content: str) -> None:
-        """Extract a top-level function as a pseudo MethodInfo for legacy projects."""
-        name_node = fn_node.child_by_field_name("name")
-        if not name_node:
-            return
-
-        fn_name = name_node.text.decode("utf8")
-        params_node = fn_node.child_by_field_name("parameters")
-        params: list[str] = []
-        if params_node:
-            params = [p.text.decode("utf8") for p in params_node.children if "parameter" in p.type]
-
-        start_line = fn_node.start_point.row + 1
-        end_line = fn_node.end_point.row + 1
-        loc = max(0, end_line - start_line + 1)
-
-        body_node = fn_node.child_by_field_name("body")
-        calls, instantiations, throws = ([], [], [])
-        if body_node:
-            calls, instantiations, throws = self._extract_calls_from_node(body_node, content)
-
-        # Encode namespace into class_name so method_fqn is stable and disambiguated.
-        cls = f"{namespace}\\<function>" if namespace else "<function>"
-
-        self._facts.methods.append(
-            MethodInfo(
-                name=fn_name,
-                class_name=cls,
-                class_fqcn=None,
-                file_path=file_path,
-                file_hash=file_hash,
-                parameters=params,
-                visibility="public",
-                line_start=start_line,
-                line_end=end_line,
-                loc=loc,
-                call_sites=calls,
-                instantiations=instantiations,
-                throws=throws,
-            ),
-        )
-
-    def _extract_ts_script(self, root_node, namespace: str, file_path: str, file_hash: str, content: str) -> None:
-        """Extract top-level script statements as a pseudo MethodInfo (legacy PHP)."""
-        # Only consider named nodes that are not declarations.
-        skip = {
-            "php_tag",
-            "namespace_definition",
-            "use_declaration",
-            "class_declaration",
-            "interface_declaration",
-            "trait_declaration",
-            "function_definition",
-            "comment",
-        }
-
-        script_nodes = [c for c in root_node.children if c.is_named and c.type not in skip]
-        if not script_nodes:
-            return
-
-        start_line = min(n.start_point.row for n in script_nodes) + 1
-        end_line = max(n.end_point.row for n in script_nodes) + 1
-        loc = max(0, end_line - start_line + 1)
-
-        calls: list[str] = []
-        instantiations: list[str] = []
-        throws: list[str] = []
-        for n in script_nodes:
-            c, i, t = self._extract_calls_from_node(n, content)
-            calls.extend(c)
-            instantiations.extend(i)
-            throws.extend(t)
-
-        # De-dupe while preserving order.
-        def _uniq(xs: list[str]) -> list[str]:
-            seen: set[str] = set()
-            out: list[str] = []
-            for x in xs:
-                if x in seen:
-                    continue
-                seen.add(x)
-                out.append(x)
-            return out
-
-        calls = _uniq(calls)
-        instantiations = _uniq(instantiations)
-        throws = _uniq(throws)
-
-        # Use the file path as "class_name" so method_fqn uniquely identifies the script block.
-        self._facts.methods.append(
-            MethodInfo(
-                name="__script__",
-                class_name=file_path,
-                class_fqcn=None,
-                file_path=file_path,
-                file_hash=file_hash,
-                parameters=[],
-                visibility="public",
-                line_start=start_line,
-                line_end=end_line,
-                loc=loc,
-                call_sites=calls,
-                instantiations=instantiations,
-                throws=throws,
-            ),
-        )
+    def _extract_ts_script(
+        self,
+        root_node,
+        namespace: str,
+        file_path: str,
+        file_hash: str,
+        content: str,
+    ) -> None:
+        self.php_collector.extract_ts_script(root_node, namespace, file_path, file_hash, content)
 
     def _extract_ts_method(self, method_node, class_info, content):
-        """Extract method details from Tree-sitter node."""
-        import tree_sitter
+        self.php_collector.extract_ts_method(method_node, class_info, content)
 
-        name_node = method_node.child_by_field_name("name")
-        if not name_node: return
-
-        method_name = name_node.text.decode("utf8")
-
-        # Visibility
-        visibility = "public"
-        for child in method_node.children:
-            # Tree-sitter PHP represents visibility as a `visibility_modifier` node,
-            # not a direct "private"/"protected"/"public" child.
-            if child.type == "visibility_modifier":
-                vis = child.text.decode("utf8").strip().lower()
-                if "private" in vis:
-                    visibility = "private"
-                elif "protected" in vis:
-                    visibility = "protected"
-                elif "public" in vis:
-                    visibility = "public"
-                break
-
-        # Location
-        start_line = method_node.start_point.row + 1
-        end_line = method_node.end_point.row + 1
-
-        method_body_node = method_node.child_by_field_name("body")
-        method_body = method_body_node.text.decode("utf8") if method_body_node else ""
-
-        # Params (simplified)
-        params_node = method_node.child_by_field_name("parameters")
-        params = []
-        if params_node:
-            # child(0) is '(', last is ')', others are params separated by ','
-            params = [p.text.decode("utf8") for p in params_node.children if "parameter" in p.type]
-
-        # Call sites
-        calls = []
-        instantiations = []
-        throws = []
-
-        if method_body_node:
-            # Capture *expressions* (not just names) so downstream heuristics can match
-            # patterns like "->get(", "DB::table(", "$request->validate(", etc.
-            call_query = self._get_query(
-                self._local.php_lang,
-                """
-                (member_call_expression) @member_call
-                (scoped_call_expression) @scoped_call
-                (function_call_expression) @function_call
-                (object_creation_expression (qualified_name) @class)
-                (object_creation_expression (name) @class_simple)
-                (throw_expression (object_creation_expression (qualified_name) @exception))
-                (throw_expression (object_creation_expression (name) @exception_simple))
-                """,
-            )
-
-            call_cursor = tree_sitter.QueryCursor(call_query)
-            raw_captures = call_cursor.captures(method_body_node)
-            call_caps = self._get_caps_dict(raw_captures)
-
-            if "member_call" in call_caps:
-                calls.extend([n.text.decode("utf8") for n in call_caps["member_call"]])
-            if "scoped_call" in call_caps:
-                calls.extend([n.text.decode("utf8") for n in call_caps["scoped_call"]])
-            if "function_call" in call_caps:
-                calls.extend([n.text.decode("utf8") for n in call_caps["function_call"]])
-            if "class" in call_caps:
-                instantiations.extend([n.text.decode("utf8") for n in call_caps["class"]])
-            if "class_simple" in call_caps:
-                instantiations.extend([n.text.decode("utf8") for n in call_caps["class_simple"]])
-            if "exception" in call_caps:
-                throws.extend([n.text.decode("utf8") for n in call_caps["exception"]])
-            if "exception_simple" in call_caps:
-                throws.extend([n.text.decode("utf8") for n in call_caps["exception_simple"]])
-
-        imports_used = [
-            item.fqcn
-            for item in self._facts.use_imports
-            if item.file_path == class_info.file_path
-        ]
-
-        method_info = MethodInfo(
-            name=method_name,
-            class_name=class_info.name,
-            class_fqcn=class_info.fqcn,
-            file_path=class_info.file_path,
-            file_hash=class_info.file_hash,
-            visibility=visibility,
-            line_start=start_line,
-            line_end=end_line,
-            loc=end_line - start_line + 1,
-            parameters=params,
-            call_sites=calls,
-            instantiations=instantiations,
-            throws=throws,
-            imports_used=sorted(set(imports_used)),
-        )
-
-        self._facts.methods.append(method_info)
-
-        if method_body_node:
-            # Validation extraction is AST-first (regex is fallback only).
-            self._extract_validations_ts(class_info.file_path, method_name, method_body_node, content, start_line, class_info.fqcn)
-
-            # Query extraction (AST-first).
-            self._extract_queries_ts(class_info.file_path, method_name, method_body_node, content, start_line)
-
-            # N+1 relation access detection (AST-first).
-            self._extract_relation_accesses_ts(class_info.file_path, method_name, method_body_node, content, start_line, class_info.fqcn)
-
-            # Large associative arrays (AST-first; supports DTO suggestion).
-            self._extract_assoc_arrays_ts(class_info.file_path, method_name, method_body_node, content, start_line, class_info.fqcn)
-
-            # config() calls (performance smell when used inside loops).
-            self._extract_config_usages_ts(class_info.file_path, method_name, method_body_node, content, start_line, class_info.fqcn)
-
-            # Token-based duplicate candidate from AST.
-            self._collect_duplicate_candidate_ts(class_info.file_path, start_line, end_line, method_body_node, content)
-        elif method_body:
-            # Tree-sitter missing body node (rare). Fallback to regex extraction.
-            if "validate" in method_body:
-                self._extract_validation(class_info.file_path, method_name, method_body, start_line)
-
-    def _get_caps_dict(self, captures) -> dict[str, list]:
-        """Convert tree-sitter captures (list or dict) to a dictionary of lists."""
-        if isinstance(captures, dict):
-            return captures
-        caps = {}
-        for item in captures:
-            # Handle both (node, tag) and (node, tag_index, tag_name) formats
-            node = item[0]
-            tag = item[-1] # Usually tag name is last
-            if not isinstance(tag, str): # Fallback for index
-                tag = str(tag)
-            if tag not in caps:
-                caps[tag] = []
-            caps[tag].append(node)
-        return caps
+    def _get_caps_dict(self, captures):
+        return self.php_collector.get_caps_dict(captures)
 
     def _parse_php_basic(
         self,
@@ -1481,863 +786,88 @@ class FactsBuilder:
         content: str,
         file_hash: str,
         rel_path: str,
-        *,
-        include_shared_extracts: bool = True,
-        dedupe_existing: bool = False,
     ):
-        """Basic regex-based PHP parsing (fallback for Tree-sitter)."""
-        import re
+        self.php_collector.parse_php_basic(file_path, content, file_hash, rel_path)
 
-        lines = content.split("\n")
+    def _register_class_info(self, class_info, *, dedupe_existing: bool = False) -> None:
+        self.php_collector.register_class_info(class_info, dedupe_existing=dedupe_existing)
 
-        # Detect namespace
-        namespace_match = re.search(r"namespace\s+([\w\\]+);", content)
-        namespace = namespace_match.group(1) if namespace_match else ""
-
-        # Detect class
-        class_match = re.search(
-            r"class\s+(\w+)"
-            r"(?:\s+extends\s+(\\?[\w\\]+))?"
-            r"(?:\s+implements\s+([\\\w,\s]+))?",
-            content,
-        )
-
-        if class_match:
-            class_name = class_match.group(1)
-            parent = class_match.group(2) or ""
-            implements = class_match.group(3) or ""
-            interfaces = [i.strip() for i in implements.split(",")] if implements else []
-
-            # Determine class type
-            is_controller = "Controller" in class_name or "Controller" in parent
-            is_model = parent in ["Model", "Eloquent"] or "Model" in file_path
-
-            fqcn = f"{namespace}\\{class_name}" if namespace else class_name
-
-            # Approximate class location by matching braces.
-            cls_line_start = content[:class_match.start()].count("\n") + 1
-            cls_line_end = cls_line_start
-            open_brace = -1
-            end_idx = None
-            try:
-                open_brace = content.find("{", class_match.end())
-                if open_brace != -1:
-                    depth = 0
-                    for i in range(open_brace, len(content)):
-                        ch = content[i]
-                        if ch == "{":
-                            depth += 1
-                        elif ch == "}":
-                            depth -= 1
-                            if depth == 0:
-                                end_idx = i
-                                break
-                    if end_idx is not None:
-                        cls_line_end = content[: end_idx + 1].count("\n") + 1
-            except Exception:
-                pass
-
-            class_info = ClassInfo(
-                name=class_name,
-                namespace=namespace,
-                fqcn=fqcn,
-                file_path=file_path,
-                file_hash=file_hash,
-                extends=parent,
-                implements=interfaces,
-                is_controller=is_controller,
-                is_model=is_model,
-                line_start=cls_line_start,
-                line_end=cls_line_end,
-            )
-
-            self._register_class_info(class_info, dedupe_existing=dedupe_existing)
-
-            # Find methods
-            method_pattern = re.compile(
-                r"(public|protected|private)\s+function\s+(\w+)\s*\(([^)]*)\)",
-                re.MULTILINE,
-            )
-
-            for match in method_pattern.finditer(content):
-                visibility = match.group(1)
-                method_name = match.group(2)
-                params = match.group(3)
-                if open_brace != -1:
-                    if match.start() < open_brace or (end_idx is not None and match.start() > end_idx):
-                        continue
-                    if self._php_class_scope_depth(content, open_brace, match.start()) != 1:
-                        continue
-
-                # Find method location
-                method_start = content[:match.start()].count("\n") + 1
-
-                # Extract method body by matching braces from the first "{" after the signature.
-                sig_end = match.end()
-                open_brace = content.find("{", sig_end)
-                close_brace = None
-                if open_brace != -1:
-                    depth = 0
-                    for i in range(open_brace, len(content)):
-                        ch = content[i]
-                        if ch == "{":
-                            depth += 1
-                        elif ch == "}":
-                            depth -= 1
-                            if depth == 0:
-                                close_brace = i
-                                break
-                if close_brace is None:
-                    # Fallback: take a best-effort slice.
-                    close_brace = min(len(content) - 1, sig_end + 2000)
-
-                method_body = content[match.start() : close_brace + 1]
-                method_end = content[: close_brace + 1].count("\n") + 1
-
-                # Find call sites
-                # Matches: $var->method(, Class::method(, ->method(
-                call_pattern = re.compile(r"(?:\$\w+|(?:\w+::\w+)|->)\s*\w+\s*\(")
-                call_sites = [m.group(0).strip() for m in call_pattern.finditer(method_body)]
-
-                # Find imports used (simplified)
-                imports = []
-                use_pattern = re.compile(r"use\s+([\w\\]+);")
-                for use_match in use_pattern.finditer(content[:match.start()]):
-                    imports.append(use_match.group(1))
-
-                # Find instantiations (new ClassName)
-                instantiation_pattern = re.compile(r"new\s+([\w\\]+)")
-                instantiations = [m.group(1) for m in instantiation_pattern.finditer(method_body)]
-
-                # Find throw statements (throw new ClassName)
-                throw_pattern = re.compile(r"throw\s+new\s+([\w\\]+)")
-                throws = [m.group(1) for m in throw_pattern.finditer(method_body)]
-
-                class_fqcn = f"{namespace}\\{class_name}" if namespace else class_name
-                method_fqn = f"{class_fqcn}::{method_name}"
-
-                if dedupe_existing and self._has_existing_method_fact(file_path, method_fqn):
-                    continue
-
-                method_info = MethodInfo(
-                    name=method_name,
-                    class_name=class_name,
-                    class_fqcn=class_fqcn,
-                    file_path=file_path,
-                    file_hash=file_hash,
-                    visibility=visibility,
-                    line_start=method_start,
-                    line_end=method_end,
-                    loc=method_end - method_start + 1,
-                    parameters=[p.strip() for p in params.split(",") if p.strip()],
-                    return_type="",
-                    call_sites=call_sites,
-                    instantiations=instantiations,
-                    throws=throws,
-                    imports_used=sorted(set(imports)),
-                )
-
-                self._facts.methods.append(method_info)
-
-                # Detect validations
-                if "validate(" in method_body or "validated(" in method_body:
-                    self._extract_validation(file_path, method_name, method_body, method_start)
-
-                # Detect query patterns
-                if any(p in method_body for p in ["::where", "::find", "::all", "->get(", "->first("]):
-                    self._extract_queries(file_path, method_name, method_body, method_start)
-
-                self._collect_duplicate_candidate(file_path, method_start, method_end, method_body)
-
-        if include_shared_extracts:
-            # Check for routes file
-            if "routes/" in rel_path or "routes\\" in rel_path:
-                self._extract_routes(file_path, content)
-
-            # Collect string literals
-            self._collect_string_literals(file_path, content, lines)
-
-    def _register_class_info(self, class_info: ClassInfo, *, dedupe_existing: bool = False) -> None:
-        """Append a class fact and populate specialized Laravel buckets."""
-        if not dedupe_existing or not self._has_existing_class_fact(class_info.file_path, class_info.fqcn):
-            self._facts.classes.append(class_info)
-
-        for bucket in self._class_fact_buckets(class_info):
-            if dedupe_existing and self._has_existing_class_fact(class_info.file_path, class_info.fqcn, bucket=bucket):
-                continue
-            getattr(self._facts, bucket).append(class_info)
-
-    def _class_fact_buckets(self, class_info: ClassInfo) -> list[str]:
-        low_path = normalize_rel_path(str(getattr(class_info, "file_path", "") or "")).lower()
-        name = str(getattr(class_info, "name", "") or "").lower()
-        parent = str(getattr(class_info, "extends", "") or "").lower()
-        parent_base = parent.replace("/", "\\").split("\\")[-1]
-        implements = {str(item or "").lower() for item in (getattr(class_info, "implements", []) or [])}
-        implement_bases = {
-            item.replace("/", "\\").split("\\")[-1]
-            for item in implements
-        }
-
-        buckets: list[str] = []
-
-        def _add(bucket: str) -> None:
-            if bucket not in buckets and hasattr(self._facts, bucket):
-                buckets.append(bucket)
-
-        if name.endswith("controller") or parent_base.endswith("controller") or "/http/controllers/" in low_path:
-            _add("controllers")
-        if parent_base in {"model", "eloquent"} or "/models/" in low_path:
-            _add("models")
-        if "/services/" in low_path or name.endswith("service"):
-            _add("services")
-        if "/http/requests/" in low_path or parent_base == "formrequest":
-            _add("form_requests")
-        if "/repositories/" in low_path or "/repository/" in low_path or name.endswith("repository"):
-            _add("repositories")
-        if "/exceptions/" in low_path or name.endswith("exception"):
-            _add("exceptions")
-        if "/middleware/" in low_path or name.endswith("middleware"):
-            _add("middleware")
-        if "/jobs/" in low_path or ("shouldqueue" in implement_bases and "/listeners/" not in low_path and "/notifications/" not in low_path):
-            _add("jobs")
-        if "/events/" in low_path or name.endswith("event") or {"shouldbroadcast", "shouldbroadcastnow"} & implement_bases:
-            _add("events")
-        if "/listeners/" in low_path or name.endswith("listener"):
-            _add("listeners")
-        if "/notifications/" in low_path or parent_base.endswith("notification") or name.endswith("notification"):
-            _add("notifications")
-        if "/mail/" in low_path or "/mailables/" in low_path or parent_base.endswith("mailable") or name.endswith("mailable"):
-            _add("mailables")
-        if "/observers/" in low_path or name.endswith("observer"):
-            _add("observers")
-        if "/policies/" in low_path or name.endswith("policy"):
-            _add("policies")
-        if "/console/commands/" in low_path or "/commands/" in low_path or name.endswith("command"):
-            _add("commands")
-
-        return buckets
+    def _class_fact_buckets(self, class_info):
+        return self.php_collector.class_fact_buckets(class_info)
 
     def _process_laravel_sidecar_files(self) -> None:
-        migration_files: dict[str, tuple[Path, str]] = {
-            rel_path: (self.project_path / Path(rel_path), content)
-            for rel_path, content in self._migration_sources.items()
-        }
-        sidecar_reads = 0
-        skipped_by_cap = 0
-        for rel_path, candidate in inventory_paths(self.project_path, self._get_project_inventory()):
-            if candidate.suffix.lower() != ".php":
-                continue
-            normalized = normalize_rel_path(rel_path)
-            if normalized in self._registered_files:
-                continue
-            if normalized in self._capped_out_files:
-                skipped_by_cap += 1
-                continue
-            # The ordinary scan recognizes migrations semantically in any
-            # layout. This side pass exists only because conventional Laravel
-            # migration directories are deliberately excluded from generic
-            # regex rules; do not reread every other ignored PHP artifact.
-            if not self._is_conventional_migration_sidecar(normalized):
-                continue
-            try:
-                if candidate.stat().st_size > self.max_file_size_kb * 1024:
-                    continue
-                content = read_text_cached(
-                    candidate,
-                    max_size_bytes=self.max_file_size_kb * 1024,
-                )
-                sidecar_reads += 1
-            except OSError:
-                continue
-            if not self._looks_like_migration_source(content):
-                continue
-            migration_files[normalized] = (candidate, content)
-
-        self._facts.analysis_stats.update(
-            {
-                "migration_candidates": len(migration_files),
-                "migration_sidecar_reads": sidecar_reads,
-                "migration_primary_reuse": len(self._migration_sources),
-                "migration_sidecar_skipped_by_file_cap": skipped_by_cap,
-            },
-        )
-        for rel_path, (migration_file, content) in sorted(migration_files.items()):
-            if self._is_cancelled():
-                return
-            try:
-                self._extract_migration_facts(rel_path, content)
-            except Exception as exc:
-                logger.warning(f"Error processing migration sidecar {migration_file}: {exc}")
+        self.sidecar_collector.process_sidecars()
 
     @staticmethod
     def _looks_like_migration_source(content: str) -> bool:
-        """Recognize Laravel migrations by code shape, independent of location."""
-        low = (content or "").lower()
-        return bool(
-            "schema::" in low
-            and re.search(
-                r"\bextends\s+(?:\\?[\w\\]+\\)?Migration\b",
-                content or "",
-                re.IGNORECASE,
-            )
-        )
+        return SidecarCollector.looks_like_migration_source(content)
 
     @staticmethod
     def _is_conventional_migration_sidecar(file_path: str) -> bool:
-        """Identify only the framework directory excluded by the main scan."""
-        normalized = "/" + normalize_rel_path(file_path).lower().strip("/")
-        return "/database/migrations/" in normalized
+        return SidecarCollector.is_conventional_migration_sidecar(file_path)
 
     def _extract_migration_facts(self, file_path: str, content: str) -> None:
-        import re
+        self.sidecar_collector.extract_migration_facts(file_path, content)
 
-        scope_content, scope_offset = self._migration_up_scope(content)
-        low = scope_content.lower()
-        guard_signals: list[str] = []
-        if "schema::hascolumn" in low:
-            guard_signals.append("schema_has_column")
-        if "schema::hascolumns" in low:
-            guard_signals.append("schema_has_columns")
-        if "schema::hastable" in low:
-            guard_signals.append("schema_has_table")
-        if "db::transaction" in low:
-            guard_signals.append("wrapped_in_transaction")
-
-        body_call_re = re.compile(
-            r"Schema::(?P<op>create|table)\s*\(\s*['\"](?P<table>[^'\"]+)['\"]\s*,\s*function\s*\([^)]*\)\s*\{",
-            re.IGNORECASE,
-        )
-        drop_table_re = re.compile(r"Schema::dropIfExists\s*\(\s*['\"](?P<table>[^'\"]+)['\"]\s*\)", re.IGNORECASE)
-        rename_table_re = re.compile(
-            r"Schema::rename\s*\(\s*['\"](?P<from>[^'\"]+)['\"]\s*,\s*['\"](?P<to>[^'\"]+)['\"]\s*\)",
-            re.IGNORECASE,
-        )
-
-        for match in drop_table_re.finditer(scope_content):
-            self._facts.migration_table_changes.append(
-                MigrationTableChange(
-                    file_path=file_path,
-                    line_number=content.count("\n", 0, scope_offset + match.start()) + 1,
-                    table_name=str(match.group("table") or "").strip(),
-                    operation="drop_table",
-                    snippet=" ".join(match.group(0).split())[:240],
-                    guard_signals=list(guard_signals),
-                ),
-            )
-
-        for match in rename_table_re.finditer(scope_content):
-            self._facts.migration_table_changes.append(
-                MigrationTableChange(
-                    file_path=file_path,
-                    line_number=content.count("\n", 0, scope_offset + match.start()) + 1,
-                    table_name=str(match.group("from") or "").strip(),
-                    operation="rename_table",
-                    target_name=str(match.group("to") or "").strip(),
-                    snippet=" ".join(match.group(0).split())[:240],
-                    guard_signals=list(guard_signals),
-                ),
-            )
-
-        for match in body_call_re.finditer(scope_content):
-            op = str(match.group("op") or "").lower()
-            table_name = str(match.group("table") or "").strip()
-            open_brace = match.end() - 1
-            close_brace = self._find_matching_brace(scope_content, open_brace)
-            if close_brace < 0:
-                continue
-            body = scope_content[open_brace + 1 : close_brace]
-            line_number = content.count("\n", 0, scope_offset + match.start()) + 1
-            self._facts.migration_table_changes.append(
-                MigrationTableChange(
-                    file_path=file_path,
-                    line_number=line_number,
-                    table_name=table_name,
-                    operation="create_table" if op == "create" else "alter_table",
-                    snippet=f"Schema::{op}('{table_name}', ...)",
-                    guard_signals=list(guard_signals),
-                ),
-            )
-            self._extract_migration_body_facts(
-                file_path=file_path,
-                table_name=table_name,
-                body=body,
-                body_line_offset=content.count("\n", 0, scope_offset + open_brace + 1),
-                guard_signals=guard_signals,
-            )
-
-    def _migration_up_scope(self, content: str) -> tuple[str, int]:
-        import re
-
-        up_match = re.search(r"function\s+up\s*\([^)]*\)\s*(?::\s*[^{]+)?\{", content, re.IGNORECASE)
-        if not up_match:
-            return content, 0
-        open_brace = up_match.end() - 1
-        close_brace = self._find_matching_brace(content, open_brace)
-        if close_brace < 0:
-            return content[open_brace + 1 :], open_brace + 1
-        return content[open_brace + 1 : close_brace], open_brace + 1
+    def _migration_up_scope(self, content: str):
+        return self.sidecar_collector.migration_up_scope(content)
 
     def _extract_migration_body_facts(
         self,
-        *,
         file_path: str,
-        table_name: str,
-        body: str,
-        body_line_offset: int,
-        guard_signals: list[str],
+        migration_content: str,
+        offset: int,
     ) -> None:
-        import re
-
-        def _line_for(start: int) -> int:
-            return body_line_offset + body[:start].count("\n") + 1
-
-        column_re = re.compile(
-            r"\$table->(?P<method>foreignId|foreignUuid|foreignUlid|unsignedBigInteger|unsignedInteger|unsignedSmallInteger|unsignedTinyInteger|uuid|ulid|string)\s*\(\s*(?P<args>[^)]*)\)\s*(?P<chain>[^;]*);",
-            re.IGNORECASE | re.DOTALL,
-        )
-        foreign_for_re = re.compile(
-            r"\$table->foreignIdFor\(\s*(?P<model>[A-Za-z0-9_:\\]+)\s*(?:,\s*['\"](?P<column>[^'\"]+)['\"])?\s*\)\s*(?P<chain>[^;]*);",
-            re.IGNORECASE | re.DOTALL,
-        )
-        index_re = re.compile(
-            r"\$table->(?P<kind>index|unique|primary|fullText|spatialIndex)\s*\(\s*(?P<args>[^)]*)\)",
-            re.IGNORECASE | re.DOTALL,
-        )
-        foreign_re = re.compile(
-            r"\$table->foreign\s*\(\s*(?P<args>[^)]*)\)\s*(?P<chain>[^;]*);",
-            re.IGNORECASE | re.DOTALL,
-        )
-        rename_column_re = re.compile(
-            r"\$table->renameColumn\(\s*['\"](?P<from>[^'\"]+)['\"]\s*,\s*['\"](?P<to>[^'\"]+)['\"]\s*\)",
-            re.IGNORECASE,
-        )
-        drop_column_re = re.compile(
-            r"\$table->dropColumn\(\s*(?P<args>[^)]*)\)",
-            re.IGNORECASE | re.DOTALL,
-        )
-
-        for match in column_re.finditer(body):
-            method = str(match.group("method") or "").strip()
-            args = str(match.group("args") or "")
-            chain = str(match.group("chain") or "")
-            columns = self._parse_php_string_arguments(args)
-            if not columns:
-                continue
-            line_number = _line_for(match.start())
-            snippet = " ".join(match.group(0).split())[:240]
-            for column_name in columns[:1]:
-                self._facts.migration_table_changes.append(
-                    MigrationTableChange(
-                        file_path=file_path,
-                        line_number=line_number,
-                        table_name=table_name,
-                        operation="add_column",
-                        column_name=column_name,
-                        column_type=method,
-                        snippet=snippet,
-                        guard_signals=list(guard_signals),
-                    ),
-                )
-                if any(marker in chain.lower() for marker in ("->index(", "->unique(", "->primary(")):
-                    kind = "primary" if "->primary(" in chain.lower() else ("unique" if "->unique(" in chain.lower() else "index")
-                    self._facts.migration_indexes.append(
-                        MigrationIndexDefinition(
-                            file_path=file_path,
-                            line_number=line_number,
-                            table_name=table_name,
-                            columns=[column_name],
-                            kind=kind,
-                            snippet=snippet,
-                        ),
-                    )
-                if "->constrained(" in chain.lower() or "->references(" in chain.lower():
-                    self._facts.migration_foreign_keys.append(
-                        MigrationForeignKeyDefinition(
-                            file_path=file_path,
-                            line_number=line_number,
-                            table_name=table_name,
-                            columns=[column_name],
-                            referenced_table=self._referenced_table_for_column(column_name, chain),
-                            referenced_columns=["id"],
-                            via_constrained="->constrained(" in chain.lower(),
-                            snippet=snippet,
-                        ),
-                    )
-
-        for match in foreign_for_re.finditer(body):
-            model_ref = str(match.group("model") or "")
-            explicit_column = str(match.group("column") or "").strip()
-            model_name = model_ref.split("\\")[-1].split("::")[0]
-            derived_column = explicit_column or f"{self._to_snake_case(model_name)}_id"
-            line_number = _line_for(match.start())
-            snippet = " ".join(match.group(0).split())[:240]
-            self._facts.migration_table_changes.append(
-                MigrationTableChange(
-                    file_path=file_path,
-                    line_number=line_number,
-                    table_name=table_name,
-                    operation="add_column",
-                    column_name=derived_column,
-                    column_type="foreignIdFor",
-                    snippet=snippet,
-                    guard_signals=list(guard_signals),
-                ),
-            )
-            self._facts.migration_foreign_keys.append(
-                MigrationForeignKeyDefinition(
-                    file_path=file_path,
-                    line_number=line_number,
-                    table_name=table_name,
-                    columns=[derived_column],
-                    referenced_table=self._pluralize_table_name(self._to_snake_case(model_name)),
-                    referenced_columns=["id"],
-                    via_constrained=True,
-                    snippet=snippet,
-                ),
-            )
-
-        for match in index_re.finditer(body):
-            line_number = _line_for(match.start())
-            columns = self._parse_php_column_argument(str(match.group("args") or ""))
-            if not columns:
-                continue
-            self._facts.migration_indexes.append(
-                MigrationIndexDefinition(
-                    file_path=file_path,
-                    line_number=line_number,
-                    table_name=table_name,
-                    columns=columns,
-                    kind=str(match.group("kind") or "index").lower(),
-                    snippet=" ".join(match.group(0).split())[:240],
-                ),
-            )
-
-        for match in foreign_re.finditer(body):
-            line_number = _line_for(match.start())
-            args = str(match.group("args") or "")
-            chain = str(match.group("chain") or "")
-            columns = self._parse_php_column_argument(args)
-            if not columns:
-                continue
-            self._facts.migration_foreign_keys.append(
-                MigrationForeignKeyDefinition(
-                    file_path=file_path,
-                    line_number=line_number,
-                    table_name=table_name,
-                    columns=columns,
-                    referenced_table=self._referenced_table_for_column(columns[0], chain),
-                    referenced_columns=self._parse_referenced_columns(chain),
-                    via_constrained="->constrained(" in chain.lower(),
-                    snippet=" ".join(match.group(0).split())[:240],
-                ),
-            )
-
-        for match in rename_column_re.finditer(body):
-            self._facts.migration_table_changes.append(
-                MigrationTableChange(
-                    file_path=file_path,
-                    line_number=_line_for(match.start()),
-                    table_name=table_name,
-                    operation="rename_column",
-                    column_name=str(match.group("from") or "").strip(),
-                    target_name=str(match.group("to") or "").strip(),
-                    snippet=" ".join(match.group(0).split())[:240],
-                    guard_signals=list(guard_signals),
-                ),
-            )
-
-        for match in drop_column_re.finditer(body):
-            columns = self._parse_php_column_argument(str(match.group("args") or ""))
-            line_number = _line_for(match.start())
-            for column_name in columns or [None]:
-                self._facts.migration_table_changes.append(
-                    MigrationTableChange(
-                        file_path=file_path,
-                        line_number=line_number,
-                        table_name=table_name,
-                        operation="drop_column",
-                        column_name=column_name,
-                        snippet=" ".join(match.group(0).split())[:240],
-                        guard_signals=list(guard_signals),
-                    ),
-                )
+        self.sidecar_collector.extract_migration_body_facts(file_path, migration_content, offset)
 
     def _extract_model_attribute_configs(self, file_path: str, content: str) -> None:
-        import re
-
-        norm = normalize_rel_path(file_path).lower()
-        if "/models/" not in f"/{norm}" and "extends model" not in content.lower():
-            return
-
-        model_classes = [
-            cls
-            for cls in (getattr(self._facts, "models", []) or [])
-            if normalize_rel_path(str(getattr(cls, "file_path", "") or "")) == normalize_rel_path(file_path)
-        ]
-        model_name = str(model_classes[0].name) if model_classes else Path(file_path).stem
-        model_fqcn = str(model_classes[0].fqcn) if model_classes else None
-
-        prop_re = re.compile(
-            r"(?:public|protected|private)\s+\$(hidden|visible|appends|casts)\s*=\s*(\[[\s\S]*?\]);",
-            re.IGNORECASE,
-        )
-        for match in prop_re.finditer(content):
-            property_name = str(match.group(1) or "").lower()
-            raw_array = str(match.group(2) or "")
-            line_number = content.count("\n", 0, match.start()) + 1
-            values = self._parse_php_string_arguments(raw_array)
-            mapping = self._parse_php_assoc_mapping(raw_array) if property_name == "casts" else {}
-
-            record = ModelAttributeConfig(
-                file_path=file_path,
-                line_number=line_number,
-                model_name=model_name,
-                model_fqcn=model_fqcn,
-                property_name=property_name,
-                values=list(mapping.keys()) if property_name == "casts" else values,
-                mapping=mapping,
-                snippet=" ".join(match.group(0).split())[:240],
-            )
-            existing = [
-                item
-                for item in (self._facts.model_attribute_configs or [])
-                if item.file_path == record.file_path
-                and item.property_name == record.property_name
-                and item.line_number == record.line_number
-            ]
-            if not existing:
-                self._facts.model_attribute_configs.append(record)
+        self.sidecar_collector.extract_model_attribute_configs(file_path, content)
 
     def _extract_broadcast_channels(self, file_path: str, content: str) -> None:
-        import re
-
-        if normalize_rel_path(file_path).lower() != "routes/channels.php":
-            return
-
-        block_re = re.compile(
-            r"Broadcast::channel\s*\(\s*['\"](?P<name>[^'\"]+)['\"]\s*,\s*function\s*\((?P<params>[^)]*)\)\s*\{",
-            re.IGNORECASE,
-        )
-        arrow_re = re.compile(
-            r"Broadcast::channel\s*\(\s*['\"](?P<name>[^'\"]+)['\"]\s*,\s*fn\s*\((?P<params>[^)]*)\)\s*=>\s*(?P<body>[^;]+);",
-            re.IGNORECASE,
-        )
-
-        for match in block_re.finditer(content):
-            open_brace = match.end() - 1
-            close_brace = self._find_matching_brace(content, open_brace)
-            if close_brace < 0:
-                continue
-            body = content[open_brace + 1 : close_brace]
-            self._facts.broadcast_channels.append(
-                self._build_broadcast_channel_fact(
-                    file_path=file_path,
-                    channel_name=str(match.group("name") or "").strip(),
-                    params=str(match.group("params") or ""),
-                    body=body,
-                    line_number=content.count("\n", 0, match.start()) + 1,
-                    snippet=" ".join(match.group(0).split())[:240],
-                ),
-            )
-
-        for match in arrow_re.finditer(content):
-            self._facts.broadcast_channels.append(
-                self._build_broadcast_channel_fact(
-                    file_path=file_path,
-                    channel_name=str(match.group("name") or "").strip(),
-                    params=str(match.group("params") or ""),
-                    body=str(match.group("body") or ""),
-                    line_number=content.count("\n", 0, match.start()) + 1,
-                    snippet=" ".join(match.group(0).split())[:240],
-                ),
-            )
+        self.sidecar_collector.extract_broadcast_channels(file_path, content)
 
     def _build_broadcast_channel_fact(
         self,
-        *,
         file_path: str,
-        channel_name: str,
-        params: str,
-        body: str,
         line_number: int,
-        snippet: str,
-    ) -> BroadcastChannelDefinition:
-        parameters = [item.strip() for item in str(params or "").split(",") if item.strip()]
-        body_low = str(body or "").lower()
-        has_user_parameter = any("$user" in param.lower() or "authuser" in param.lower() for param in parameters)
-        has_authorization_logic = any(
-            token in body_low
-            for token in (
-                "$user->",
-                "auth::",
-                "gate::",
-                "can(",
-                "===",
-                "==",
-                "!==",
-                "!=",
-                "abort_unless",
-                "findornew",
-                "findorfail",
-                "where(",
-            )
-        )
-        authorization_kind = "unknown"
-        if "=> true" in snippet.lower() or "return true" in body_low:
-            authorization_kind = "allow_all"
-        elif "=> false" in snippet.lower() or "return false" in body_low:
-            authorization_kind = "deny_all"
-        elif has_user_parameter and has_authorization_logic:
-            authorization_kind = "guarded"
+        pattern: str,
+        args_text: str,
+        chain_text: str,
+    ):
+        return self.sidecar_collector.build_broadcast_channel_fact(file_path, line_number, pattern, args_text, chain_text)
 
-        return BroadcastChannelDefinition(
-            file_path=file_path,
-            line_number=line_number,
-            channel_name=channel_name,
-            parameters=parameters,
-            authorization_kind=authorization_kind,
-            has_user_parameter=has_user_parameter,
-            has_authorization_logic=has_authorization_logic,
-            snippet=snippet,
-        )
+    def _parse_php_string_arguments(self, text: str):
+        return self.sidecar_collector.parse_php_string_arguments(text)
 
-    def _parse_php_string_arguments(self, text: str) -> list[str]:
-        import re
+    def _parse_php_assoc_mapping(self, text: str):
+        return self.sidecar_collector.parse_php_assoc_mapping(text)
 
-        values = [str(item) for item in re.findall(r"['\"]([A-Za-z0-9_\.:-]+)['\"]", str(text or ""))]
-        seen: list[str] = []
-        for value in values:
-            if value not in seen:
-                seen.append(value)
-        return seen
+    def _parse_php_column_argument(self, text: str):
+        return self.sidecar_collector.parse_php_column_argument(text)
 
-    def _parse_php_assoc_mapping(self, text: str) -> dict[str, str]:
-        import re
+    def _referenced_table_for_column(self, column_name: str, chain: str):
+        return self.sidecar_collector.referenced_table_for_column(column_name, chain)
 
-        mapping: dict[str, str] = {}
-        pattern = re.compile(r"['\"]([A-Za-z0-9_\.:-]+)['\"]\s*=>\s*([^,\]]+)", re.IGNORECASE)
-        for key, raw_value in pattern.findall(str(text or "")):
-            value = " ".join(str(raw_value or "").strip().split())
-            mapping[str(key)] = value.strip("'\"")
-        return mapping
-
-    def _parse_php_column_argument(self, text: str) -> list[str]:
-        value = str(text or "").strip()
-        if not value:
-            return []
-        if value.startswith("["):
-            return self._parse_php_string_arguments(value)
-        return self._parse_php_string_arguments(value)[:1]
-
-    def _referenced_table_for_column(self, column_name: str, chain: str) -> str | None:
-        import re
-
-        text = str(chain or "")
-        match = re.search(r"->(?:on|constrained)\(\s*['\"]([^'\"]+)['\"]", text, re.IGNORECASE)
-        if match:
-            return str(match.group(1) or "").strip()
-        if column_name.endswith("_id"):
-            return self._pluralize_table_name(column_name[:-3])
-        return None
-
-    def _parse_referenced_columns(self, chain: str) -> list[str]:
-        import re
-
-        cols = re.findall(r"->references\(\s*['\"]([^'\"]+)['\"]", str(chain or ""), re.IGNORECASE)
-        return [str(col) for col in cols] or ["id"]
+    def _parse_referenced_columns(self, chain: str):
+        return self.sidecar_collector.parse_referenced_columns(chain)
 
     def _to_snake_case(self, name: str) -> str:
-        import re
-
-        text = str(name or "").strip()
-        if not text:
-            return ""
-        text = text.split("\\")[-1]
-        text = re.sub(r"(.)([A-Z][a-z]+)", r"\1_\2", text)
-        text = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", text)
-        return text.replace("-", "_").lower()
+        return self.sidecar_collector.to_snake_case(name)
 
     def _pluralize_table_name(self, name: str) -> str:
-        text = str(name or "").strip().lower()
-        if not text:
-            return ""
-        if text.endswith("y") and len(text) > 1 and text[-2] not in "aeiou":
-            return f"{text[:-1]}ies"
-        if text.endswith(("s", "x", "z", "ch", "sh")):
-            return f"{text}es"
-        return f"{text}s"
+        return self.sidecar_collector.pluralize_table_name(name)
 
     def _has_existing_class_fact(self, file_path: str, fqcn: str, bucket: str = "classes") -> bool:
-        items = getattr(self._facts, bucket, []) or []
-        return any(
-            str(getattr(item, "file_path", "") or "") == file_path
-            and str(getattr(item, "fqcn", "") or "") == fqcn
-            for item in items
-        )
+        return self.php_collector.has_existing_class_fact(file_path, fqcn, bucket=bucket)
 
     def _has_existing_method_fact(self, file_path: str, method_fqn: str) -> bool:
-        return any(
-            str(getattr(item, "file_path", "") or "") == file_path
-            and str(getattr(item, "method_fqn", "") or "") == method_fqn
-            for item in (self._facts.methods or [])
-        )
+        return self.php_collector.has_existing_method_fact(file_path, method_fqn)
 
     def _php_class_scope_depth(self, content: str, class_open_brace: int, position: int) -> int:
-        depth = 1
-        for idx in range(class_open_brace + 1, min(position, len(content))):
-            ch = content[idx]
-            if ch == "{":
-                depth += 1
-            elif ch == "}":
-                depth = max(0, depth - 1)
-        return depth
+        return self.php_collector.php_class_scope_depth(content, class_open_brace, position)
 
     def _extract_validation(self, file_path: str, method_name: str, body: str, line_num: int):
-        """Extract validation rules from method body."""
-        import re
-
-        # Find validate() calls with rules
-        validate_match = re.search(r"validate\s*\(\s*\[([^\]]+)\]", body, re.DOTALL)
-        if validate_match:
-            rules_str = validate_match.group(1)
-
-            # Parse rules (simplified)
-            rules = {}
-            rule_pattern = re.compile(r"['\"](\w+)['\"]\s*=>\s*['\"]([^'\"]+)['\"]")
-            for match in rule_pattern.finditer(rules_str):
-                field = match.group(1)
-                rule_list = match.group(2).split("|")
-                rules[field] = rule_list
-
-            if rules:
-                validation = ValidationUsage(
-                    file_path=file_path,
-                    method_name=method_name,
-                    line_number=line_num,
-                    validation_type="inline",
-                    rules=rules,
-                )
-                self._facts.validations.append(validation)
-
-        # Validator::make($data, [...]) (legacy/fallback mode)
-        make_match = re.search(r"Validator::make\s*\(\s*[^,]+,\s*\[([^\]]+)\]", body, re.DOTALL)
-        if make_match:
-            rules_str = make_match.group(1)
-            rules = {}
-            rule_pattern = re.compile(r"['\"](\w+)['\"]\s*=>\s*['\"]([^'\"]+)['\"]")
-            for match in rule_pattern.finditer(rules_str):
-                field = match.group(1)
-                rule_list = match.group(2).split("|")
-                rules[field] = rule_list
-            self._facts.validations.append(
-                ValidationUsage(
-                    file_path=file_path,
-                    method_name=method_name,
-                    line_number=line_num,
-                    validation_type="validator_make",
-                    rules=rules,
-                ),
-            )
+        self.php_collector.extract_validation(file_path, method_name, body, line_num)
 
     def _extract_validations_ts(
         self,
@@ -2346,379 +876,21 @@ class FactsBuilder:
         method_body_node,
         content: str,
         method_start_line: int,
-        class_fqcn: str | None = None,
     ) -> None:
-        """Tree-sitter-based validation extraction (primary)."""
-        import tree_sitter
-
-        if not self._local.php_lang:
-            return
-
-        q = self._get_query(
-            self._local.php_lang,
-            """
-            (member_call_expression) @member
-            (scoped_call_expression) @scoped
-            (function_call_expression) @fn
-            """,
-        )
-        cur = tree_sitter.QueryCursor(q)
-        caps = self._get_caps_dict(cur.captures(method_body_node))
-
-        def _line(node) -> int:
-            return method_start_line + content[method_body_node.start_byte:node.start_byte].count("\n")
-
-        def _decode(node) -> str:
-            return content[node.start_byte:node.end_byte]
-
-        def _strip_quotes(s: str) -> str:
-            s = s.strip()
-            if len(s) >= 2 and ((s[0] == s[-1] == "'") or (s[0] == s[-1] == '"')):
-                return s[1:-1]
-            return s
-
-        def _parse_rules_from_array_node(arr_node) -> dict[str, list[str]]:
-            # Extract simple string-based Laravel rules from an associative array.
-            rules: dict[str, list[str]] = {}
-            if not arr_node or arr_node.type != "array_creation_expression":
-                return rules
-
-            for init in arr_node.children:
-                if not init.is_named or init.type != "array_element_initializer":
-                    continue
-
-                init_txt = _decode(init)
-                if "=>" not in init_txt:
-                    continue
-
-                named = [c for c in init.children if c.is_named]
-                if len(named) < 2:
-                    continue
-
-                key_node = named[0]
-                val_node = named[-1]
-                key_txt = _strip_quotes(_decode(key_node))
-                if not key_txt:
-                    continue
-
-                vals: list[str] = []
-                if val_node.type in {"string", "encapsed_string"}:
-                    raw = _strip_quotes(_decode(val_node))
-                    if raw:
-                        vals = [p.strip() for p in raw.split("|") if p.strip()]
-                elif val_node.type == "array_creation_expression":
-                    for inner in val_node.children:
-                        if not inner.is_named or inner.type != "array_element_initializer":
-                            continue
-                        inner_named = [c for c in inner.children if c.is_named]
-                        if not inner_named:
-                            continue
-                        v = inner_named[-1]
-                        if v.type in {"string", "encapsed_string"}:
-                            raw = _strip_quotes(_decode(v))
-                            if raw:
-                                vals.append(raw)
-                if vals:
-                    rules[key_txt] = vals
-
-            return rules
-
-        seen: set[tuple[int, str]] = set()
-
-        # 1) $request->validate([...]) / request()->validate([...])
-        for node in caps.get("member", []):
-            name_node = node.child_by_field_name("name")
-            if not name_node:
-                continue
-            if _decode(name_node) != "validate":
-                continue
-
-            args_node = node.child_by_field_name("arguments")
-            rules: dict[str, list[str]] = {}
-            if args_node:
-                # Find first array argument (best effort).
-                arr_node = None
-                for ch in args_node.children:
-                    if ch.is_named and ch.type == "argument" and ch.child_count:
-                        cand = next((c for c in ch.children if c.is_named), None)
-                        if cand and cand.type == "array_creation_expression":
-                            arr_node = cand
-                            break
-                rules = _parse_rules_from_array_node(arr_node)
-
-            line_no = _line(node)
-            key = (line_no, "inline")
-            if key in seen:
-                continue
-            seen.add(key)
-
-            self._facts.validations.append(
-                ValidationUsage(
-                    file_path=file_path,
-                    method_name=method_name,
-                    line_number=line_no,
-                    validation_type="inline",
-                    rules=rules,
-                    form_request_class=None,
-                ),
-            )
-
-        # 2) Validator::make($data, [...])
-        for node in caps.get("scoped", []):
-            scope_node = node.child_by_field_name("scope")
-            name_node = node.child_by_field_name("name")
-            if not scope_node or not name_node:
-                continue
-            if _decode(scope_node) != "Validator":
-                continue
-            if _decode(name_node) != "make":
-                continue
-
-            args_node = node.child_by_field_name("arguments")
-            rules: dict[str, list[str]] = {}
-            if args_node:
-                # Validator::make($data, $rules) => second arg
-                args = [ch for ch in args_node.children if ch.is_named and ch.type == "argument"]
-                if len(args) >= 2:
-                    second = args[1]
-                    cand = next((c for c in second.children if c.is_named), None)
-                    if cand and cand.type == "array_creation_expression":
-                        rules = _parse_rules_from_array_node(cand)
-
-            line_no = _line(node)
-            key = (line_no, "validator_make")
-            if key in seen:
-                continue
-            seen.add(key)
-
-            self._facts.validations.append(
-                ValidationUsage(
-                    file_path=file_path,
-                    method_name=method_name,
-                    line_number=line_no,
-                    validation_type="validator_make",
-                    rules=rules,
-                    form_request_class=None,
-                ),
-            )
+        self.php_collector.extract_validations_ts(file_path, method_name, method_body_node, content, method_start_line)
 
     def _extract_queries(self, file_path: str, method_name: str, body: str, line_num: int):
-        """Extract database query patterns into QueryUsage facts."""
-        import re
+        self.php_collector.extract_queries(file_path, method_name, body, line_num)
 
-        seen: set[tuple[int, str, str | None]] = set()
-
-        # Start-points for queries (we'll infer the method chain from the statement).
-        start_patterns: list[tuple[re.Pattern[str], str | None]] = [
-            (re.compile(r"(?P<model>(?!DB\b)[A-Z]\w*)::(?P<meth>where|find|all|query|with|first|get|paginate|pluck|count|exists|create|update|delete)\s*\(", re.IGNORECASE), "model"),
-            (re.compile(r"DB::(?P<meth>table|select|statement|raw)\s*\(", re.IGNORECASE), None),
-        ]
-
-        def _statement_slice(start_idx: int) -> str:
-            # Best-effort: grab to semicolon, else to line break.
-            semi = body.find(";", start_idx)
-            if semi != -1:
-                return body[start_idx : semi + 1]
-            nl = body.find("\n", start_idx)
-            if nl != -1:
-                return body[start_idx : nl]
-            return body[start_idx:]
-
-        for pat, model_group in start_patterns:
-            for m in pat.finditer(body):
-                start = m.start()
-                snippet = _statement_slice(start)
-
-                # Loop context heuristic (for N+1 risk).
-                before = body[:start].lower()
-                in_loop = any(kw in before for kw in ["foreach", "for", "while", "@foreach"])
-
-                chain = []
-                if m.groupdict().get("meth"):
-                    chain.append(m.group("meth"))
-                chain.extend(re.findall(r"->\s*(\w+)\s*\(", snippet))
-
-                method_chain = "->".join([c for c in chain if c])
-
-                has_eager = any(x in method_chain.lower().split("->") for x in ["with", "load", "loadmissing"])
-                is_raw = ("db::raw" in snippet.lower()) or any(x.lower().endswith("raw") for x in method_chain.split("->"))
-
-                # Detect query type (INSERT/UPDATE/DELETE don't have N+1 issues)
-                query_type = "select"
-                chain_lower = method_chain.lower()
-                if any(op in chain_lower for op in ["->insert", "->create", "->insertgetid", "->upsert"]):
-                    query_type = "insert"
-                elif any(op in chain_lower for op in ["->update", "->increment", "->decrement"]):
-                    query_type = "update"
-                elif any(op in chain_lower for op in ["->delete", "->destroy", "->forceDelete"]):
-                    query_type = "delete"
-
-                model = None
-                if model_group == "model":
-                    model = m.group("model")
-                    if model:
-                        model = model.strip()
-
-                line_no = line_num + body[:start].count("\n")
-
-                key = (line_no, method_chain, model)
-                if key in seen:
-                    continue
-                seen.add(key)
-
-                n_plus_one_risk = "none"
-                n_plus_one_reason = None
-                # Only flag N+1 risk if in loop AND no eager loading
-                if in_loop and not has_eager:
-                    n_plus_one_risk = "high"
-                    n_plus_one_reason = "Query detected inside a loop context; consider eager loading."
-
-                self._facts.queries.append(
-                    QueryUsage(
-                        file_path=file_path,
-                        line_number=line_no,
-                        method_name=method_name,
-                        model=model,
-                        method_chain=method_chain,
-                        query_type=query_type,
-                        is_raw=is_raw,
-                        has_eager_loading=has_eager,
-                        n_plus_one_risk=n_plus_one_risk,
-                        n_plus_one_reason=n_plus_one_reason,
-                    ),
-                )
-
-    def _extract_queries_ts(self, file_path: str, method_name: str, method_body_node, content: str, method_start_line: int) -> None:
-        """Tree-sitter-based query extraction (primary)."""
-        import tree_sitter
-
-        if not self._local.php_lang:
-            return
-
-        # Capture scoped calls and member calls; we then compute chain from AST.
-        q = self._get_query(
-            self._local.php_lang,
-            """
-            (scoped_call_expression) @scoped
-            (member_call_expression) @member
-            """,
-        )
-        cur = tree_sitter.QueryCursor(q)
-        caps = self._get_caps_dict(cur.captures(method_body_node))
-
-        def _is_in_loop(node) -> bool:
-            loop_types = {"foreach_statement", "for_statement", "while_statement", "do_statement"}
-            p = node.parent
-            while p:
-                if p.type in loop_types:
-                    return True
-                p = p.parent
-            return False
-
-        def _extract_chain(node) -> tuple[str | None, list[str], bool]:
-            """Return (model/scope, chain, is_db) for call chains ending at node."""
-            chain: list[str] = []
-            is_db = False
-            model = None
-
-            n = node
-            while n:
-                if n.type == "member_call_expression":
-                    name_node = n.child_by_field_name("name")
-                    if name_node:
-                        chain.append(content[name_node.start_byte:name_node.end_byte])
-                    n = n.child_by_field_name("object")
-                    continue
-                if n.type == "scoped_call_expression":
-                    name_node = n.child_by_field_name("name")
-                    scope_node = n.child_by_field_name("scope")
-                    if name_node:
-                        chain.append(content[name_node.start_byte:name_node.end_byte])
-                    if scope_node:
-                        scope_txt = content[scope_node.start_byte:scope_node.end_byte]
-                        if scope_txt == "DB":
-                            is_db = True
-                        else:
-                            model = scope_txt
-                    break
-                break
-
-            chain.reverse()
-            return (model, chain, is_db)
-
-        seen: set[tuple[int, str, str | None]] = set()
-        interesting = {"where", "find", "all", "query", "with", "first", "get", "paginate", "pluck", "count", "exists", "create", "update", "delete", "insert", "save", "load", "loadMissing"}
-        db_interest = {"table", "select", "statement", "raw"}
-        # Terminal methods that indicate a complete query chain
-        terminal_methods = {"get", "first", "paginate", "pluck", "count", "exists", "find", "findorfail", "all", "create", "update", "delete", "insert", "save"}
-
-        nodes: list = []
-        nodes.extend(caps.get("scoped", []))
-        nodes.extend(caps.get("member", []))
-        for node in nodes:
-            model, chain, is_db = _extract_chain(node)
-            if not chain:
-                continue
-            # Only process complete query chains (ending with terminal methods)
-            # This avoids detecting partial chains like ->where() without ->get()
-            if chain[-1].lower() not in terminal_methods:
-                continue
-            # IMPORTANT: only treat calls as DB queries when the chain is rooted in a scoped call
-            # (Model::..., DB::...). Plain member calls like `$this->service->create()` are not queries.
-            if not is_db and model is None:
-                continue
-            first = chain[0]
-            if is_db:
-                if first not in db_interest:
-                    continue
-            else:
-                if first not in interesting:
-                    # We care primarily about model scoped calls; if this is a member call chain
-                    # without a scoped root, skip (too noisy).
-                    continue
-
-            has_eager = any(x in {"with", "load", "loadMissing"} for x in chain)
-            is_raw = is_db and ("raw" in chain)
-
-            # Detect query type (INSERT/UPDATE/DELETE don't have N+1 issues)
-            query_type = "select"
-            chain_set = {x.lower() for x in chain}
-            if chain_set & {"insert", "create", "insertgetid", "upsert"}:
-                query_type = "insert"
-            elif chain_set & {"update", "increment", "decrement"}:
-                query_type = "update"
-            elif chain_set & {"delete", "destroy"}:
-                query_type = "delete"
-
-            in_loop = _is_in_loop(node)
-            n_plus_one_risk = "none"
-            n_plus_one_reason = None
-            # Only flag N+1 risk if in loop AND no eager loading
-            if in_loop and not has_eager:
-                n_plus_one_risk = "high"
-                n_plus_one_reason = "Query detected inside a loop context; consider eager loading."
-
-            line_no = method_start_line + content[method_body_node.start_byte:node.start_byte].count("\n")
-            method_chain = "->".join(chain)
-            key = (line_no, method_chain, model)
-            if key in seen:
-                continue
-            seen.add(key)
-
-            self._facts.queries.append(
-                QueryUsage(
-                    file_path=file_path,
-                    line_number=line_no,
-                    method_name=method_name,
-                    model=model,
-                    method_chain=method_chain,
-                    query_type=query_type,
-                    is_raw=is_raw,
-                    has_eager_loading=has_eager,
-                    n_plus_one_risk=n_plus_one_risk,
-                    n_plus_one_reason=n_plus_one_reason,
-                ),
-            )
+    def _extract_queries_ts(
+        self,
+        file_path: str,
+        method_name: str,
+        method_body_node,
+        content: str,
+        method_start_line: int,
+    ) -> None:
+        self.php_collector.extract_queries_ts(file_path, method_name, method_body_node, content, method_start_line)
 
     def _extract_relation_accesses_ts(
         self,
@@ -2727,193 +899,8 @@ class FactsBuilder:
         method_body_node,
         content: str,
         method_start_line: int,
-        class_fqcn: str | None = None,
     ) -> None:
-        """Tree-sitter-based relation access extraction for N+1 risk detection."""
-        import tree_sitter
-
-        if not self._local.php_lang:
-            return
-
-        # Focus on common N+1 patterns:
-        # - foreach (...) { $item->relation; }
-        # - $items->each(fn($item) => $item->relation);
-        # We intentionally keep this heuristic and avoid deep type inference.
-        ignore_props = {
-            "id",
-            "name",
-            "email",
-            "created_at",
-            "updated_at",
-            "deleted_at",
-            "pivot",
-            "attributes",
-        }
-        queryish = {"get", "first", "count", "exists", "pluck", "paginate", "sum", "avg", "max", "min"}
-        iter_methods = {"each", "map", "filter", "reject", "transform", "flatMap"}
-
-        def _line(node) -> int:
-            return method_start_line + content[method_body_node.start_byte:node.start_byte].count("\n")
-
-        def _txt(node) -> str:
-            return content[node.start_byte:node.end_byte]
-
-        def _collect_member_accesses(body_node, var_txt: str, loop_kind: str):
-            seen_local: set[tuple[int, str]] = set()
-            stack = [body_node]
-            while stack:
-                n = stack.pop()
-                if not getattr(n, "is_named", False):
-                    continue
-
-                if n.type == "member_access_expression":
-                    obj = n.child_by_field_name("object")
-                    name_node = n.child_by_field_name("name")
-                    if obj and name_node and _txt(obj) == var_txt:
-                        rel = _txt(name_node)
-                        if rel and rel not in ignore_props:
-                            ln = _line(n)
-                            key = (ln, rel)
-                            if key not in seen_local:
-                                seen_local.add(key)
-                                self._facts.relation_accesses.append(
-                                    RelationAccess(
-                                        file_path=file_path,
-                                        line_number=ln,
-                                        method_name=method_name,
-                                        class_fqcn=class_fqcn,
-                                        base_var=var_txt,
-                                        relation=rel,
-                                        loop_kind=loop_kind,
-                                        access_type="property",
-                                    ),
-                                )
-
-                # Detect chains rooted at $var->relation()->...->get()/count()/...
-                if n.type == "member_call_expression":
-                    # Extract chain names from nested member_call_expression nodes.
-                    chain: list[str] = []
-                    base = None
-                    cur = n
-                    while cur and cur.type == "member_call_expression":
-                        name_node = cur.child_by_field_name("name")
-                        if name_node:
-                            chain.append(_txt(name_node))
-                        obj = cur.child_by_field_name("object")
-                        if obj is None:
-                            break
-                        if obj.type == "variable_name":
-                            base = _txt(obj)
-                            break
-                        cur = obj
-
-                    if base == var_txt and len(chain) >= 2:
-                        chain_rev = list(reversed(chain))
-                        if any(m in queryish for m in chain_rev[1:]):
-                            rel = chain_rev[0]
-                            if rel and rel not in ignore_props:
-                                # Anchor on the start of the whole chain.
-                                ln = _line(n)
-                                key = (ln, rel)
-                                if key not in seen_local:
-                                    seen_local.add(key)
-                                    self._facts.relation_accesses.append(
-                                        RelationAccess(
-                                            file_path=file_path,
-                                            line_number=ln,
-                                            method_name=method_name,
-                                            class_fqcn=class_fqcn,
-                                            base_var=var_txt,
-                                            relation=rel,
-                                            loop_kind=loop_kind,
-                                            access_type="method",
-                                        ),
-                                    )
-
-                for ch in reversed(getattr(n, "children", []) or []):
-                    if getattr(ch, "is_named", False):
-                        stack.append(ch)
-
-        # 1) foreach loops
-        q_foreach = self._get_query(self._local.php_lang, "(foreach_statement) @foreach")
-        cur = tree_sitter.QueryCursor(q_foreach)
-        caps = self._get_caps_dict(cur.captures(method_body_node))
-        for foreach_node in caps.get("foreach", []):
-            body = foreach_node.child_by_field_name("body")
-            if not body:
-                body = next((c for c in foreach_node.children if getattr(c, "is_named", False) and c.type == "compound_statement"), None)
-            if not body:
-                continue
-
-            # Find value variable (supports both `as $v` and `as $k => $v`).
-            var_txt = None
-            named_children = [c for c in foreach_node.children if getattr(c, "is_named", False)]
-            # body is typically last.
-            before_body = [
-                c
-                for c in named_children
-                if not (body and c.type == body.type and c.start_byte == body.start_byte and c.end_byte == body.end_byte)
-            ]
-            if len(before_body) >= 2:
-                cand = before_body[-1]
-                if cand.type == "variable_name":
-                    var_txt = _txt(cand)
-                elif cand.type == "pair":
-                    vs = [v for v in cand.children if getattr(v, "is_named", False) and v.type == "variable_name"]
-                    if vs:
-                        var_txt = _txt(vs[-1])
-
-            if not var_txt:
-                continue
-
-            _collect_member_accesses(body, var_txt, "foreach")
-
-        # 2) Collection higher-order iteration: ->each(fn($x) => $x->relation)
-        q_iter = self._get_query(self._local.php_lang, "(member_call_expression) @mcall")
-        cur2 = tree_sitter.QueryCursor(q_iter)
-        caps2 = self._get_caps_dict(cur2.captures(method_body_node))
-        for call_node in caps2.get("mcall", []):
-            name_node = call_node.child_by_field_name("name")
-            if not name_node:
-                continue
-            mname = _txt(name_node)
-            if mname not in iter_methods:
-                continue
-
-            args_node = call_node.child_by_field_name("arguments")
-            if not args_node:
-                continue
-
-            # Find first closure argument.
-            closure = None
-            for arg in args_node.children:
-                if not getattr(arg, "is_named", False) or arg.type != "argument":
-                    continue
-                cand = next((c for c in arg.children if getattr(c, "is_named", False)), None)
-                if cand and cand.type in {"anonymous_function", "arrow_function"}:
-                    closure = cand
-                    break
-
-            if not closure:
-                continue
-
-            params_node = closure.child_by_field_name("parameters")
-            body_node = closure.child_by_field_name("body")
-            if not params_node or not body_node:
-                continue
-
-            # First param only.
-            first_param = next((c for c in params_node.children if getattr(c, "is_named", False) and c.type == "simple_parameter"), None)
-            if not first_param:
-                continue
-            name_var = first_param.child_by_field_name("name")
-            if not name_var:
-                continue
-            var_txt = _txt(name_var)
-            if not var_txt:
-                continue
-
-            _collect_member_accesses(body_node, var_txt, f"collection_{mname}")
+        self.php_collector.extract_relation_accesses_ts(file_path, method_name, method_body_node, content, method_start_line)
 
     def _extract_assoc_arrays_ts(
         self,
@@ -2922,140 +909,8 @@ class FactsBuilder:
         method_body_node,
         content: str,
         method_start_line: int,
-        class_fqcn: str | None = None,
     ) -> None:
-        """Tree-sitter-based associative array literal extraction (for DTO suggestions)."""
-        import tree_sitter
-
-        if not self._local.php_lang:
-            return
-
-        q = self._get_query(self._local.php_lang, "(array_creation_expression) @arr")
-        cur = tree_sitter.QueryCursor(q)
-        caps = self._get_caps_dict(cur.captures(method_body_node))
-
-        def _line(node) -> int:
-            return method_start_line + content[method_body_node.start_byte:node.start_byte].count("\n")
-
-        def _txt(node) -> str:
-            return content[node.start_byte:node.end_byte]
-
-        def _call_label(call) -> str | None:
-            if call is None:
-                return None
-            if call.type == "member_call_expression":
-                obj = call.child_by_field_name("object")
-                name = call.child_by_field_name("name") or call.child_by_field_name("property")
-                if name:
-                    receiver = _txt(obj).strip() if obj else ""
-                    return f"{receiver}->{_txt(name).strip()}" if receiver else f"->{_txt(name).strip()}"
-            if call.type == "scoped_call_expression":
-                scope = call.child_by_field_name("scope")
-                name = call.child_by_field_name("name")
-                if scope and name:
-                    return f"{_txt(scope).strip()}::{_txt(name).strip()}"
-            if call.type == "function_call_expression":
-                function = call.child_by_field_name("function")
-                if function:
-                    return _txt(function).strip()
-            return None
-
-        def _argument_call(argument_node):
-            arguments = getattr(argument_node, "parent", None)
-            if arguments is None or arguments.type != "arguments":
-                return None
-            call = getattr(arguments, "parent", None)
-            if call is not None and call.type in {
-                "member_call_expression",
-                "scoped_call_expression",
-                "function_call_expression",
-            }:
-                return call
-            return None
-
-        def _consumer_calls(variable: str, after_byte: int) -> list[str]:
-            if not variable:
-                return []
-            consumers: list[str] = []
-            stack = [method_body_node]
-            variable_re = re.compile(rf"(?<![A-Za-z0-9_]){re.escape(variable)}(?![A-Za-z0-9_])")
-            while stack:
-                node = stack.pop()
-                stack.extend(getattr(node, "children", []) or [])
-                if node.type != "argument" or node.start_byte <= after_byte:
-                    continue
-                if not variable_re.search(_txt(node)):
-                    continue
-                label = _call_label(_argument_call(node))
-                if label and label not in consumers:
-                    consumers.append(label)
-            return consumers[:8]
-
-        seen: set[tuple[int, int, str, str | None]] = set()
-        for arr in caps.get("arr", []):
-            # Count only associative keys at the top level.
-            key_count = 0
-            for init in arr.children:
-                if not getattr(init, "is_named", False) or init.type != "array_element_initializer":
-                    continue
-                init_txt = _txt(init)
-                if "=>" in init_txt:
-                    key_count += 1
-
-            if key_count <= 0:
-                continue
-
-            ln = _line(arr)
-            used_as = "unknown"
-            target = None
-            consumer_calls: list[str] = []
-
-            p = arr.parent
-            if p and p.type == "assignment_expression":
-                used_as = "assignment"
-                left = p.child_by_field_name("left")
-                if left and left.type == "variable_name":
-                    target = _txt(left)
-                    consumer_calls = _consumer_calls(target, arr.end_byte)
-            elif p and p.type == "return_statement":
-                used_as = "return"
-                target = "return"
-            elif p and p.type == "argument":
-                used_as = "argument"
-                args = p.parent  # arguments
-                call = args.parent if args else None
-                if call and call.type in {"member_call_expression", "scoped_call_expression"}:
-                    target = _call_label(call)
-                elif call and call.type == "function_call_expression":
-                    target = _call_label(call)
-
-                # If this call is returned, mark as return context.
-                if call and call.parent and call.parent.type == "return_statement":
-                    used_as = "return"
-                    target = target or "return"
-
-            snippet = _txt(arr).strip().replace("\n", " ")
-            if len(snippet) > 160:
-                snippet = snippet[:157] + "..."
-
-            key = (ln, key_count, used_as, target)
-            if key in seen:
-                continue
-            seen.add(key)
-
-            self._facts.assoc_arrays.append(
-                AssocArrayLiteral(
-                    file_path=file_path,
-                    line_number=ln,
-                    method_name=method_name,
-                    class_fqcn=class_fqcn,
-                    key_count=key_count,
-                    used_as=used_as,
-                    target=target,
-                    consumer_calls=consumer_calls,
-                    snippet=snippet,
-                ),
-            )
+        self.php_collector.extract_assoc_arrays_ts(file_path, method_name, method_body_node, content, method_start_line)
 
     def _extract_config_usages_ts(
         self,
@@ -3064,1201 +919,101 @@ class FactsBuilder:
         method_body_node,
         content: str,
         method_start_line: int,
-        class_fqcn: str | None = None,
     ) -> None:
-        """Tree-sitter-based config() call extraction (primary)."""
-        import tree_sitter
+        self.php_collector.extract_config_usages_ts(file_path, method_name, method_body_node, content, method_start_line)
 
-        if not self._local.php_lang:
-            return
-
-        q = self._get_query(self._local.php_lang, "(function_call_expression) @fn")
-        cur = tree_sitter.QueryCursor(q)
-        caps = self._get_caps_dict(cur.captures(method_body_node))
-
-        loop_types = {"foreach_statement", "for_statement", "while_statement", "do_statement"}
-
-        def _line(node) -> int:
-            return method_start_line + content[method_body_node.start_byte:node.start_byte].count("\n")
-
-        def _txt(node) -> str:
-            return content[node.start_byte:node.end_byte]
-
-        def _is_in_loop(node) -> bool:
-            p = node.parent
-            while p and p is not method_body_node:
-                if p.type in loop_types:
-                    return True
-                p = p.parent
-            return False
-
-        seen: set[tuple[int, bool]] = set()
-        for fn_call in caps.get("fn", []):
-            fn_name = fn_call.child_by_field_name("function")
-            if not fn_name:
-                continue
-            if _txt(fn_name) != "config":
-                continue
-
-            in_loop = _is_in_loop(fn_call)
-            ln = _line(fn_call)
-            key = (ln, in_loop)
-            if key in seen:
-                continue
-            seen.add(key)
-
-            snippet = _txt(fn_call).strip().replace("\n", " ")
-            if len(snippet) > 160:
-                snippet = snippet[:157] + "..."
-
-            self._facts.config_usages.append(
-                ConfigUsage(
-                    file_path=file_path,
-                    line_number=ln,
-                    method_name=method_name,
-                    class_fqcn=class_fqcn,
-                    in_loop=in_loop,
-                    snippet=snippet,
-                ),
-            )
-
-    def _collect_duplicate_candidate_ts(self, file_path: str, start_line: int, end_line: int, body_node, content: str) -> None:
-        """Token-window duplicate detection using Tree-sitter AST (primary).
-
-        Phase 11: Instead of hashing the entire method body, we hash overlapping token windows (chunks)
-        and then merge consecutive matches into larger duplicated segments. This is closer to Sonar-style
-        duplication detection and enables per-file duplication percentage.
-        """
-        b = content.encode("utf-8", errors="ignore")
-
-        tokens: list[str] = []
-        lines: list[int] = []
-        stack = [body_node]
-        while stack:
-            n = stack.pop()
-            if n.child_count == 0:
-                ln = (n.start_point.row + 1) if hasattr(n, "start_point") else start_line
-                if n.is_named:
-                    t = n.type
-                    if t in {"name", "qualified_name", "variable_name"}:
-                        tokens.append("ID")
-                        lines.append(ln)
-                    elif "string" in t:
-                        tokens.append("STR")
-                        lines.append(ln)
-                    elif t in {"integer", "float"}:
-                        tokens.append("NUM")
-                        lines.append(ln)
-                    else:
-                        tokens.append(t)
-                        lines.append(ln)
-                else:
-                    txt = b[n.start_byte:n.end_byte].decode("utf-8", errors="ignore").strip()
-                    if txt:
-                        tokens.append(txt)
-                        lines.append(ln)
-                continue
-
-            for child in reversed(n.children):
-                stack.append(child)
-
-        token_count = len(tokens)
-        chunk_size = int(getattr(self, "_dup_chunk_size", 50))
-        step = int(getattr(self, "_dup_step", 25))
-        if token_count < chunk_size or chunk_size <= 0 or step <= 0:
-            return
-
-        method_key = f"{file_path}:{start_line}:{end_line}"
-        self._dup_method_token_counts[method_key] = token_count
-        self._dup_method_file[method_key] = file_path
-
-        # Keep a real-code snippet for UI context (even though hashing is normalized tokens).
-        snippet = content[body_node.start_byte:body_node.end_byte].strip()[:400]
-
-        for i in range(0, token_count - chunk_size + 1, step):
-            window = tokens[i : i + chunk_size]
-            h = fast_hash_hex(" ".join(window), 16)
-            ln0 = lines[i] if i < len(lines) else start_line
-            ln1 = lines[i + chunk_size - 1] if (i + chunk_size - 1) < len(lines) else end_line
-            self._token_hashes.setdefault(h, []).append((file_path, ln0, ln1, snippet, chunk_size, method_key, i))
+    def _collect_duplicate_candidate_ts(
+        self,
+        file_path: str,
+        start_line: int,
+        end_line: int,
+        body_node,
+        content: str,
+    ) -> None:
+        self.php_collector.collect_duplicate_candidate_ts(file_path, start_line, end_line, body_node, content)
 
     def _extract_routes(self, file_path: str, content: str):
-        """Extract route definitions with inherited group context (middleware/prefix)."""
-        import re
-
-        route_call = re.compile(
-            r"(?:Route::|->)\s*(?P<verb>get|post|put|patch|delete|head|options|any)\s*\(\s*['\"](?P<uri>[^'\"]+)['\"]",
-            re.IGNORECASE,
-        )
-        route_match = re.compile(
-            r"(?:Route::|->)\s*match\s*\(\s*\[(?P<methods>[^\]]*)\]\s*,\s*['\"](?P<uri>[^'\"]+)['\"]",
-            re.IGNORECASE | re.DOTALL,
-        )
-
-        statements = self._iter_route_statements(content)
-        group_contexts = self._extract_route_group_contexts(statements)
-
-        for stmt_start, _stmt_end, stmt in statements:
-            stmt_l = stmt.lower()
-
-            route_entries: list[tuple[str, str, str, int]] = []
-            route_matches = list(route_call.finditer(stmt))
-            match_matches = list(route_match.finditer(stmt))
-            for m in route_matches:
-                # A group callback and its nested route may be represented as
-                # one statement. Always isolate the concrete route call so
-                # group prefixes/middleware are not counted once as inherited
-                # context and again as inline route context.
-                fragment = self._route_chain_fragment(stmt, m.start())
-                route_entries.append(((m.group("verb") or "").upper(), (m.group("uri") or "").strip(), fragment, m.start()))
-
-            for m in match_matches:
-                uri = (m.group("uri") or "").strip()
-                methods_blob = m.group("methods") or ""
-                methods = re.findall(r"['\"]([A-Za-z]+)['\"]", methods_blob)
-                fragment = self._route_chain_fragment(stmt, m.start())
-                for meth in methods:
-                    route_entries.append((str(meth).upper(), uri, fragment, m.start()))
-
-            if not route_entries:
-                continue
-
-            # Ignore group declarations and non-route helper chains.
-            if ("->group(" in stmt_l or "route::group(" in stmt_l) and all(m not in {"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "ANY"} for m, _, _, _ in route_entries):
-                continue
-
-            for verb, uri, route_fragment, route_offset in route_entries:
-                # A top-level group is represented as one statement containing
-                # all nested route calls. Resolve context at this route call.
-                inherited = self._route_context_for_offset(group_contexts, stmt_start + route_offset)
-                inherited_mw = inherited.get("middleware", []) if isinstance(inherited, dict) else []
-                inherited_prefixes = inherited.get("prefixes", []) if isinstance(inherited, dict) else []
-                controller, action = self._extract_route_handler(route_fragment)
-                route_name = self._extract_route_name(route_fragment)
-                inline_mw = self._extract_route_middleware(route_fragment)
-                inline_prefixes = self._extract_route_prefixes(route_fragment)
-                middleware = self._merge_route_tokens(inherited_mw, inline_mw)
-                prefixes = [*inherited_prefixes, *inline_prefixes]
-                line_number = content.count("\n", 0, stmt_start + route_offset) + 1
-                normalized_uri = self._join_route_prefix_and_uri(prefixes, uri)
-                route = RouteInfo(
-                    method=verb,
-                    uri=normalized_uri,
-                    name=route_name,
-                    controller=controller,
-                    action=action,
-                    middleware=middleware,
-                    file_path=file_path,
-                    line_number=line_number,
-                    source="static",
-                )
-                self._facts.routes.append(route)
+        self.sidecar_collector.extract_routes(file_path, content)
 
     def _route_chain_fragment(self, text: str, route_call_start: int) -> str:
-        """Include fluent modifiers that appear before the concrete route verb."""
-        call_start = max(0, int(route_call_start))
-        chain_start = text.rfind("Route::", 0, call_start + len("Route::"))
-        return self._route_call_fragment(
-            text,
-            chain_start if chain_start >= 0 else route_call_start,
-        )
+        return self.sidecar_collector.route_chain_fragment(text, route_call_start)
 
     def _route_call_fragment(self, text: str, start: int) -> str:
-        """Return a single route call chain from a grouped route statement."""
-        i = max(0, int(start or 0))
-        paren = 0
-        bracket = 0
-        brace = 0
-        in_string: str | None = None
-        in_line_comment = False
-        in_block_comment = False
-        while i < len(text):
-            ch = text[i]
-            nxt = text[i + 1] if i + 1 < len(text) else ""
+        return self.sidecar_collector.route_call_fragment(text, start)
 
-            if in_line_comment:
-                if ch == "\n":
-                    in_line_comment = False
-                i += 1
-                continue
-            if in_block_comment:
-                if ch == "*" and nxt == "/":
-                    in_block_comment = False
-                    i += 2
-                    continue
-                i += 1
-                continue
-            if in_string:
-                if ch == "\\":
-                    i += 2
-                    continue
-                if ch == in_string:
-                    in_string = None
-                i += 1
-                continue
-            if ch == "/" and nxt == "/":
-                in_line_comment = True
-                i += 2
-                continue
-            if ch == "/" and nxt == "*":
-                in_block_comment = True
-                i += 2
-                continue
-            if ch in {"'", '"', "`"}:
-                in_string = ch
-                i += 1
-                continue
-            if ch == "(":
-                paren += 1
-            elif ch == ")":
-                paren = max(0, paren - 1)
-            elif ch == "[":
-                bracket += 1
-            elif ch == "]":
-                bracket = max(0, bracket - 1)
-            elif ch == "{":
-                brace += 1
-            elif ch == "}":
-                brace = max(0, brace - 1)
-            elif ch == ";" and paren == 0 and bracket == 0 and brace == 0:
-                return text[start : i + 1]
-            i += 1
-        return text[start:]
+    def _iter_route_statements(self, content: str):
+        return self.sidecar_collector.iter_route_statements(content)
 
-    def _iter_route_statements(self, content: str) -> list[tuple[int, int, str]]:
-        """Return top-level Route statements by tracking braces/parentheses and strings/comments."""
-        out: list[tuple[int, int, str]] = []
-        i = 0
-        n = len(content)
+    def _extract_route_group_contexts(self, statements):
+        return self.sidecar_collector.extract_route_group_contexts(statements)
 
-        while i < n:
-            start = content.find("Route::", i)
-            if start < 0:
-                break
+    def _route_context_for_offset(self, groups, offset: int):
+        return self.sidecar_collector.route_context_for_offset(groups, offset)
 
-            j = start
-            paren = 0
-            brace = 0
-            in_string: str | None = None
-            in_line_comment = False
-            in_block_comment = False
-            done = False
+    def _extract_route_middleware(self, text: str):
+        return self.sidecar_collector.extract_route_middleware(text)
 
-            while j < n:
-                ch = content[j]
-                nxt = content[j + 1] if j + 1 < n else ""
+    def _extract_route_prefixes(self, text: str):
+        return self.sidecar_collector.extract_route_prefixes(text)
 
-                if in_line_comment:
-                    if ch == "\n":
-                        in_line_comment = False
-                    j += 1
-                    continue
+    def _extract_route_name(self, text: str):
+        return self.sidecar_collector.extract_route_name(text)
 
-                if in_block_comment:
-                    if ch == "*" and nxt == "/":
-                        in_block_comment = False
-                        j += 2
-                        continue
-                    j += 1
-                    continue
-
-                if in_string:
-                    if ch == "\\":
-                        j += 2
-                        continue
-                    if ch == in_string:
-                        in_string = None
-                    j += 1
-                    continue
-
-                if ch == "/" and nxt == "/":
-                    in_line_comment = True
-                    j += 2
-                    continue
-
-                if ch == "/" and nxt == "*":
-                    in_block_comment = True
-                    j += 2
-                    continue
-
-                if ch in {"'", '"', "`"}:
-                    in_string = ch
-                    j += 1
-                    continue
-
-                if ch == "(":
-                    paren += 1
-                elif ch == ")":
-                    paren = max(0, paren - 1)
-                elif ch == "{":
-                    brace += 1
-                elif ch == "}":
-                    brace = max(0, brace - 1)
-                elif ch == ";" and paren == 0 and brace == 0:
-                    end = j + 1
-                    out.append((start, end, content[start:end]))
-                    i = end
-                    done = True
-                    break
-
-                j += 1
-
-            if not done:
-                break
-
-        return out
-
-    def _extract_route_group_contexts(self, statements: list[tuple[int, int, str]]) -> list[dict]:
-        """Extract every nested route-group range and its middleware/prefix context."""
-        groups: list[dict] = []
-        for stmt_start, _stmt_end, stmt in statements:
-            if "group" not in stmt.lower():
-                continue
-
-            for route_start in (match.start() for match in re.finditer(r"Route::", stmt, re.IGNORECASE)):
-                window = stmt[route_start : route_start + 4_000]
-                group_header = re.search(
-                    r"^Route::(?:(?!;)[\s\S])*?\bgroup\s*\(\s*"
-                    r"(?:(?!;|\bfunction\b)[\s\S])*?"
-                    r"(?:static\s+)?function\s*\([^)]*\)\s*"
-                    r"(?:use\s*\([^)]*\)\s*)?(?::\s*[^\{]+)?\{",
-                    window,
-                    re.IGNORECASE,
-                )
-                if not group_header:
-                    continue
-                open_brace = route_start + group_header.end() - 1
-                # A brace before the matched callback means this Route:: token
-                # belongs to an enclosing closure rather than this group chain.
-                if "{" in stmt[route_start:open_brace]:
-                    continue
-                close_brace = self._find_matching_brace(stmt, open_brace)
-                if close_brace <= open_brace:
-                    continue
-
-                header = stmt[route_start:open_brace]
-                groups.append(
-                    {
-                        "start": stmt_start + open_brace,
-                        "end": stmt_start + close_brace,
-                        "middleware": self._extract_route_middleware(header),
-                        "prefixes": self._extract_route_prefixes(header),
-                    },
-                )
-
-        unique = {
-            (int(group["start"]), int(group["end"])): group
-            for group in groups
-        }
-        return sorted(unique.values(), key=lambda g: (int(g["start"]), int(g["end"])))
-
-    def _route_context_for_offset(self, groups: list[dict], offset: int) -> dict:
-        middleware: list[str] = []
-        prefixes: list[str] = []
-        for g in groups:
-            start = int(g.get("start", -1))
-            end = int(g.get("end", -1))
-            if start <= offset <= end:
-                middleware = self._merge_route_tokens(middleware, [str(x) for x in (g.get("middleware") or [])])
-                prefixes.extend([str(x) for x in (g.get("prefixes") or []) if str(x).strip()])
-        return {"middleware": middleware, "prefixes": prefixes}
-
-    def _extract_route_middleware(self, text: str) -> list[str]:
-        import re
-
-        out: list[str] = []
-        # Chain style: ->middleware('auth') / ->middleware(['auth', 'verified'])
-        chain_pat = re.compile(r"(?:Route::|->)\s*middleware\s*\((?P<arg>.*?)\)", re.IGNORECASE | re.DOTALL)
-        for m in chain_pat.finditer(text or ""):
-            arg = m.group("arg") or ""
-            vals = re.findall(r"['\"]([^'\"]+)['\"]", arg)
-            out = self._merge_route_tokens(out, vals)
-
-        # Legacy style: Route::group(['middleware' => ...], function () { ... })
-        legacy_pat = re.compile(
-            r"['\"]middleware['\"]\s*=>\s*(?P<arg>\[[^\]]*\]|['\"][^'\"]+['\"])",
-            re.IGNORECASE | re.DOTALL,
-        )
-        for m in legacy_pat.finditer(text or ""):
-            arg = m.group("arg") or ""
-            vals = re.findall(r"['\"]([^'\"]+)['\"]", arg)
-            out = self._merge_route_tokens(out, vals)
-
-        # Preserve explicit removals as semantic middleware evidence. This is
-        # required by security rules; silently dropping the removal makes a
-        # route look protected when it is not.
-        removal_pat = re.compile(
-            r"->\s*withoutMiddleware\s*\((?P<arg>.*?)\)",
-            re.IGNORECASE | re.DOTALL,
-        )
-        for match in removal_pat.finditer(text or ""):
-            arg = match.group("arg") or ""
-            for middleware_name in re.findall(
-                r"(?:['\"]([^'\"]+)['\"]|(?:\\?[A-Za-z_][\\A-Za-z0-9_]*\\)?(VerifyCsrfToken|ValidateCsrfToken)\s*::\s*class)",
-                arg,
-                re.IGNORECASE,
-            ):
-                value = next((part for part in middleware_name if part), "")
-                if value:
-                    out = self._merge_route_tokens(out, [f"without:{value.lower()}"])
-        return out
-
-    def _extract_route_prefixes(self, text: str) -> list[str]:
-        import re
-
-        out: list[str] = []
-        chain_pat = re.compile(r"(?:Route::|->)\s*prefix\s*\((?P<arg>.*?)\)", re.IGNORECASE | re.DOTALL)
-        for m in chain_pat.finditer(text or ""):
-            arg = (m.group("arg") or "").strip()
-            literal = re.fullmatch(r"['\"](?P<value>[^'\"]+)['\"]", arg)
-            if literal:
-                out.append(literal.group("value"))
-
-        legacy_pat = re.compile(
-            r"['\"]prefix['\"]\s*=>\s*['\"](?P<pfx>[^'\"]+)['\"]",
-            re.IGNORECASE | re.DOTALL,
-        )
-        for m in legacy_pat.finditer(text or ""):
-            pfx = (m.group("pfx") or "").strip()
-            if pfx:
-                out.append(pfx)
-        return out
-
-    def _extract_route_name(self, text: str) -> str | None:
-        import re
-
-        m = re.search(r"->\s*name\s*\(\s*['\"]([^'\"]+)['\"]\s*\)", text or "", flags=re.IGNORECASE)
-        if not m:
-            return None
-        name = (m.group(1) or "").strip()
-        return name or None
-
-    def _extract_route_handler(self, text: str) -> tuple[str, str]:
-        import re
-
-        # [Controller::class, 'method']
-        arr = re.search(
-            r"\[\s*([A-Za-z0-9_\\]+)::class\s*,\s*['\"]([A-Za-z0-9_]+)['\"]\s*\]",
-            text or "",
-            flags=re.IGNORECASE | re.DOTALL,
-        )
-        if arr:
-            return ((arr.group(1) or "").strip(), (arr.group(2) or "").strip())
-
-        # 'Controller@method'
-        legacy = re.search(
-            r",\s*['\"]([A-Za-z0-9_\\]+)@([A-Za-z0-9_]+)['\"]",
-            text or "",
-            flags=re.IGNORECASE | re.DOTALL,
-        )
-        if legacy:
-            return ((legacy.group(1) or "").strip(), (legacy.group(2) or "").strip())
-
-        # Single-action controller: Controller::class
-        inv = re.search(
-            r",\s*([A-Za-z0-9_\\]+)::class\s*[\),]",
-            text or "",
-            flags=re.IGNORECASE | re.DOTALL,
-        )
-        if inv:
-            return ((inv.group(1) or "").strip(), "__invoke")
-
-        return ("", "")
+    def _extract_route_handler(self, text: str):
+        return self.sidecar_collector.extract_route_handler(text)
 
     @staticmethod
-    def _merge_route_tokens(base: list[str], incoming: list[str]) -> list[str]:
-        out: list[str] = [str(x).strip() for x in (base or []) if str(x).strip()]
-        seen = {x.lower() for x in out}
-        for tok in incoming or []:
-            s = str(tok or "").strip()
-            if not s:
-                continue
-            key = s.lower()
-            if key in seen:
-                continue
-            seen.add(key)
-            out.append(s)
-        return out
+    def _merge_route_tokens(base, incoming):
+        return SidecarCollector.merge_route_tokens(base, incoming)
 
     @staticmethod
-    def _join_route_prefix_and_uri(prefixes: list[str], uri: str) -> str:
-        raw_uri = str(uri or "").strip()
-        if not raw_uri:
-            raw_uri = "/"
-        if raw_uri.startswith("http://") or raw_uri.startswith("https://"):
-            return raw_uri
-
-        parts: list[str] = []
-        for p in prefixes or []:
-            s = str(p or "").strip().strip("/")
-            if s:
-                parts.append(s)
-
-        u = raw_uri.strip().strip("/")
-        if u:
-            parts.append(u)
-
-        if not parts:
-            return "/"
-        return "/" + "/".join(parts)
+    def _join_route_prefix_and_uri(prefixes, uri: str) -> str:
+        return SidecarCollector.join_route_prefix_and_uri(prefixes, uri)
 
     @staticmethod
     def _find_matching_brace(text: str, open_idx: int) -> int:
-        depth = 0
-        in_string: str | None = None
-        in_line_comment = False
-        in_block_comment = False
-        i = open_idx
+        return SidecarCollector.find_matching_brace(text, open_idx)
 
-        while i < len(text):
-            ch = text[i]
-            nxt = text[i + 1] if i + 1 < len(text) else ""
+    def _collect_string_literals(self, file_path: str, content: str, lines):
+        self.php_collector.collect_string_literals(file_path, content, lines)
 
-            if in_line_comment:
-                if ch == "\n":
-                    in_line_comment = False
-                i += 1
-                continue
-            if in_block_comment:
-                if ch == "*" and nxt == "/":
-                    in_block_comment = False
-                    i += 2
-                    continue
-                i += 1
-                continue
-            if in_string:
-                if ch == "\\":
-                    i += 2
-                    continue
-                if ch == in_string:
-                    in_string = None
-                i += 1
-                continue
+    def _collect_duplicate_candidate(
+        self,
+        file_path: str,
+        start_line: int,
+        end_line: int,
+        code: str,
+    ) -> None:
+        self.php_collector.collect_duplicate_candidate(file_path, start_line, end_line, code)
 
-            if ch == "/" and nxt == "/":
-                in_line_comment = True
-                i += 2
-                continue
-            if ch == "/" and nxt == "*":
-                in_block_comment = True
-                i += 2
-                continue
-            if ch in {"'", '"', "`"}:
-                in_string = ch
-                i += 1
-                continue
-
-            if ch == "{":
-                depth += 1
-            elif ch == "}":
-                depth -= 1
-                if depth == 0:
-                    return i
-            i += 1
-
-        return -1
-
-    def _collect_string_literals(self, file_path: str, content: str, lines: list[str]):
-        """Collect string literals for enum candidate analysis with context."""
-        import re
-
-        # Skip files that are already enum definitions or "enum containers"
-        fp_lc = (file_path or "").lower().replace("\\", "/")
-        if "/enums/" in fp_lc:
-            return
-        # Skip config files (dense string-key => string-value patterns
-        # that pollute enum candidates). Convention: config/ at project root.
-        if fp_lc.startswith("config/"):
-            return
-
-        # Find quoted strings that look like enum values
-        string_pattern = re.compile(r"(['\"])(\w{2,20})\1")
-        local_literals = {} # value -> list of occurrences
-
-        for i, line in enumerate(lines):
-            for match in string_pattern.finditer(line):
-                match.group(1)
-                value = match.group(2)
-
-                # Context extraction heuristics
-                context = None
-
-                # 1. Assignment: $status = 'active' or $order->status = 'active'
-                prefix = line[:match.start()].rstrip()
-                # matches $var = or $var->prop = or $var['key'] =
-                assignment_match = re.search(r"\$([a-zA-Z0-9_]+)(?:->([a-zA-Z0-9_]+)|\[['\"]?([a-zA-Z0-9_]+)['\"]?\])?\s*=\s*$", prefix)
-                if assignment_match:
-                    # Group 2 is property name, Group 3 is array key, Group 1 is variable name
-                    context = assignment_match.group(2) or assignment_match.group(3) or assignment_match.group(1)
-
-                # 2. Array value: 'status' => 'active' or "status" => "active"
-                if not context:
-                    assoc_match = re.search(r"(['\"])([a-zA-Z0-9_]+)\1\s*=>\s*$", prefix)
-                    if assoc_match:
-                        context = assoc_match.group(2)
-
-                # 3. Method call: where('status', 'active')
-                if not context:
-                    # Look for something like where('attr', '
-                    call_match = re.search(r"([a-zA-Z0-9_]+)\s*\(\s*(['\"])([a-zA-Z0-9_]+)\2\s*,\s*$", prefix)
-                    if call_match:
-                        method_name = call_match.group(1)
-                        if method_name in ["where", "orWhere", "whereIn", "update", "create", "firstOrCreate"]:
-                            context = call_match.group(3)
-
-                # 4. Comparison: $status === 'active' or $order->status == 'active'
-                if not context:
-                    comparison_match = re.search(
-                        r"(?:->([a-zA-Z0-9_]+)|\$([a-zA-Z0-9_]+)|\[['\"]?([a-zA-Z0-9_]+)['\"]?\])\s*(?:===|==|!==|!=)\s*$",
-                        prefix,
-                    )
-                    if comparison_match:
-                        context = comparison_match.group(1) or comparison_match.group(3) or comparison_match.group(2)
-
-                # Skip array keys: 'key' => 'value' (already handled in original code)
-                rest = line[match.end():]
-                if re.match(r"\s*=>", rest):
-                    continue
-
-                # Skip common non-enum strings
-                if value.lower() in ["id", "name", "email", "password", "created_at", "updated_at"]:
-                    continue
-
-                # Track occurrence with context
-                occurrence = StringOccurrence(
-                    file_path=file_path,
-                    line_number=i + 1,
-                    context=context,
-                )
-
-                if value not in local_literals:
-                    local_literals[value] = []
-                local_literals[value].append(occurrence)
-
-        if local_literals:
-            with self._lock:
-                for value, occurrences in local_literals.items():
-                    existing = next(
-                        (l for l in self._facts.string_literals if l.value == value),
-                        None,
-                    )
-                    if existing:
-                        existing.occurrences.extend(occurrences)
-                    else:
-                        self._facts.string_literals.append(StringLiteral(
-                            value=value,
-                            occurrences=occurrences,
-                        ))
-
-    def _collect_duplicate_candidate(self, file_path: str, start_line: int, end_line: int, code: str) -> None:
-        """Collect token windows for duplication (fallback when Tree-sitter isn't available)."""
-        import re
-
-        if not code:
-            return
-
-        # Remove comments but keep newlines for a stable fallback line range.
-        stripped = re.sub(r"/\\*.*?\\*/", "", code, flags=re.DOTALL)
-        stripped = re.sub(r"//.*?$", "", stripped, flags=re.MULTILINE)
-        stripped = re.sub(r"#.*?$", "", stripped, flags=re.MULTILINE)
-
-        # Approximate tokenization.
-        raw_tokens = re.findall(r"[A-Za-z_][A-Za-z0-9_]*|\\d+|\"[^\"]*\"|'[^']*'|\\S", stripped)
-        if not raw_tokens:
-            return
-
-        def _norm(tok: str) -> str:
-            if re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", tok):
-                return "ID"
-            if re.match(r"^\\d+$", tok):
-                return "NUM"
-            if (tok.startswith("'") and tok.endswith("'")) or (tok.startswith('"') and tok.endswith('"')):
-                return "STR"
-            return tok
-
-        tokens = [_norm(t) for t in raw_tokens]
-        token_count = len(tokens)
-        chunk_size = int(getattr(self, "_dup_chunk_size", 50))
-        step = int(getattr(self, "_dup_step", 25))
-        if token_count < chunk_size or chunk_size <= 0 or step <= 0:
-            return
-
-        method_key = f"{file_path}:{start_line}:{end_line}"
-        self._dup_method_token_counts[method_key] = token_count
-        self._dup_method_file[method_key] = file_path
-
-        snippet = re.sub(r"\\s+", " ", stripped).strip()[:400]
-
-        for i in range(0, token_count - chunk_size + 1, step):
-            window = tokens[i : i + chunk_size]
-            h = fast_hash_hex(" ".join(window), 16)
-            with self._lock:
-                self._token_hashes.setdefault(h, []).append((file_path, start_line, end_line, snippet, chunk_size, method_key, i))
-
-    def _process_js_file(self, file_path: Path):
-        """Process JavaScript/React file and extract facts."""
-        try:
-            content = read_text_cached(
-                file_path,
-                max_size_bytes=self._max_scan_bytes(file_path),
-            )
-            file_hash = self._get_file_hash(content)
-            rel_path = normalize_rel_path(str(file_path.relative_to(self.project_path)))
-
-            self._register_source_file(rel_path, file_hash)
-
-            # Tree-sitter is primary for JS structure when available.
-            ast_usable = False
-            ast_components = 0
-            ext = file_path.suffix.lower().lstrip(".")
-            with _TREE_SITTER_NATIVE_LOCK:
-                js_parser, js_lang = self._get_treesitter_js(ext)
-                if js_parser and js_lang:
-                    try:
-                        self._increment_analysis_stat("js_ast_attempted_files")
-                        ast_usable, ast_components = self._parse_react_treesitter(
-                            rel_path,
-                            content,
-                            file_hash,
-                            js_parser,
-                            js_lang,
-                        )
-                    except Exception as e:
-                        logger.warning(f"Tree-sitter JS parsing failed for {rel_path}: {e}")
-                        self._increment_analysis_stat("js_ast_failures")
-                        self._append_analysis_sample(
-                            "parse_error_samples",
-                            {"language": "javascript", "file": rel_path, "error": str(e)},
-                        )
-
-            if not ast_usable:
-                # Fallback: regex-based parsing (allowed fallback).
-                self._increment_analysis_stat("js_regex_fallback_files")
-                self._parse_react_basic(rel_path, content, file_hash)
-            else:
-                self._increment_analysis_stat("js_ast_parsed_files")
-                if ast_components:
-                    self._increment_analysis_stat("js_ast_component_files")
-
-            # Build lightweight frontend symbol graph for cross-file hook/import analysis.
-            self._collect_frontend_symbol_graph(rel_path, content)
-
-        except Exception as e:
-            logger.warning(f"Error processing {file_path}: {e}")
-            with self._lock:
-                self.progress.errors.append(f"{file_path}: {e}")
+    def _process_js_file(self, file_path):
+        """Process JavaScript/TypeScript files."""
+        self.js_collector.process_file(file_path)
 
     def _parse_react_treesitter(
         self,
         file_path: str,
         content: str,
         file_hash: str,
-        parser,
-        lang,
-    ) -> tuple[bool, int]:
-        """Tree-sitter-based React component parsing (JS/JSX/TS/TSX)."""
-        import re
-
-        import tree_sitter
-
-        tree = parser.parse(content.encode("utf-8", errors="ignore"))
-        root = tree.root_node
-        if bool(getattr(root, "has_error", False)):
-            self._increment_analysis_stat("js_ast_error_files")
-            self._append_analysis_sample(
-                "parse_error_samples",
-                {"language": "javascript", "file": file_path, "error": "tree-sitter reported syntax errors"},
-            )
-        imports = sorted(
-            {
-                *re.findall(r"^\s*import\s+.*?\s+from\s+['\"]([^'\"]+)['\"]", content, flags=re.MULTILINE),
-                *re.findall(r"\bimport\s*\(\s*['\"]([^'\"]+)['\"]\s*\)", content),
-            },
-        )
-
-        # Prefer extracting what we can even if the parse has minor errors.
-
-        # Function components: function Declaration / export function
-        q = self._get_query(
-            lang,
-            """
-            (function_declaration) @fn
-            (variable_declarator value: (arrow_function)) @var
-            (variable_declarator value: (call_expression)) @wrapped
-            (class_declaration) @class
-            """,
-        )
-        cur = tree_sitter.QueryCursor(q)
-        caps = self._get_caps_dict(cur.captures(root))
-
-        # Build candidates from captures
-        candidates: list[tuple[str, tree_sitter.Node, bool]] = []
-
-        for node in caps.get("fn", []):
-            name_node = node.child_by_field_name("name")
-            if not name_node:
-                continue
-            name = content[name_node.start_byte:name_node.end_byte]
-            if name and name[0].isupper():
-                candidates.append((name, node, False))
-
-        for decl in caps.get("var", []):
-            name_node = decl.child_by_field_name("name")
-            value_node = decl.child_by_field_name("value")
-            if not name_node or not value_node:
-                continue
-            name = content[name_node.start_byte:name_node.end_byte]
-            if name and name[0].isupper():
-                # Use the value node for body/LOC, but keep declarator for start line.
-                candidates.append((name, decl, False))
-
-        for decl in caps.get("wrapped", []):
-            name_node = decl.child_by_field_name("name")
-            if not name_node:
-                continue
-            name = content[name_node.start_byte:name_node.end_byte]
-            if name and name[0].isupper():
-                candidates.append((name, decl, False))
-
-        for node in caps.get("class", []):
-            name_node = node.child_by_field_name("name")
-            if not name_node:
-                continue
-            name = content[name_node.start_byte:name_node.end_byte]
-            header = content[node.start_byte : min(node.end_byte, node.start_byte + 500)]
-            if name and name[0].isupper() and re.search(
-                r"\bextends\s+(?:React\s*\.\s*)?(?:Pure)?Component\b",
-                header,
-            ):
-                candidates.append((name, node, True))
-
-        def contains_render_output(node: tree_sitter.Node, body_text: str) -> bool:
-            stack = [node]
-            while stack:
-                current = stack.pop()
-                if current.type in {"jsx_element", "jsx_self_closing_element", "jsx_fragment"}:
-                    return True
-                stack.extend(current.children)
-            return bool(re.search(r"\b(?:React\s*\.\s*)?createElement\s*\(|\b(?:jsx|jsxs)\s*\(", body_text))
-
-        seen: set[tuple[str, int]] = set()
-        extracted = 0
-        components_in_file: list[ReactComponentInfo] = []
-        for name, node, is_class_component in candidates:
-            value_node = node
-            if node.type == "variable_declarator":
-                value_node = node.child_by_field_name("value") or node
-
-            line_start = node.start_point.row + 1
-            if (name, line_start) in seen:
-                continue
-            seen.add((name, line_start))
-
-            line_end = value_node.end_point.row + 1
-            body_text = content[value_node.start_byte:value_node.end_byte]
-            if not contains_render_output(value_node, body_text):
-                continue
-
-            has_api_calls = any(p in body_text for p in ["fetch(", "axios.", "useSWR", "useQuery"])
-            state_count = body_text.count("useState")
-            effect_count = body_text.count("useEffect")
-            has_inline_logic = state_count > 3 or effect_count > 2
-            hooks_used = sorted(set(re.findall(r"\b(use[A-Z][A-Za-z0-9_]*)\s*\(", body_text)))
-
-            comp = ReactComponentInfo(
-                name=name,
-                file_path=file_path,
-                file_hash=file_hash,
-                is_function_component=not is_class_component,
-                is_class_component=is_class_component,
-                line_start=line_start,
-                line_end=line_end,
-                loc=line_end - line_start + 1,
-                hooks_used=hooks_used,
-                imports=imports,
-                has_api_calls=has_api_calls,
-                has_inline_state_logic=has_inline_logic,
-            )
-            with self._lock:
-                self._facts.react_components.append(comp)
-            components_in_file.append(comp)
-            extracted += 1
-
-        # -------------------------------------------------------------------
-        # File-level SRP checks: run additional Tree-sitter passes to detect
-        # inline type/interface definitions and camelCase helper functions.
-        # These flags are set on every component in the file so rules can
-        # report them via the standard `analyze()` / facts.react_components path
-        # (AST-primary, no regex fallback needed for these signals).
-        # -------------------------------------------------------------------
-        if components_in_file:
-            try:
-                # 1. Type / Interface declarations
-                # Tree-sitter node types differ slightly per grammar version.
-                # We try both common node names; the query engine silently skips unknowns.
-                type_names: list[str] = []
-                for q_str in [
-                    "(type_alias_declaration name: (type_identifier) @tname)",
-                    "(interface_declaration name: (type_identifier) @tname)",
-                ]:
-                    try:
-                        tq = self._get_query(lang, q_str)
-                        tcur = tree_sitter.QueryCursor(tq)
-                        tcaps = self._get_caps_dict(tcur.captures(root))
-                        for n in tcaps.get("tname", []):
-                            raw = content[n.start_byte:n.end_byte]
-                            if raw and raw[0].isupper() and raw not in type_names:
-                                type_names.append(raw)
-                    except Exception:
-                        pass  # Grammar may not support this node type; skip gracefully
-
-                # 2. Helper function declarations (camelCase top-level, non-hook, non-component)
-                helper_names: list[str] = []
-                helper_q_strs = [
-                    # `function helperName(...)`
-                    "(function_declaration name: (identifier) @fname)",
-                    # `const helperName = (...) =>` — variable_declarator with arrow_function value
-                    "(variable_declarator name: (identifier) @vname value: (arrow_function))",
-                ]
-                for q_str in helper_q_strs:
-                    try:
-                        hq = self._get_query(lang, q_str)
-                        hcur = tree_sitter.QueryCursor(hq)
-                        hcaps = self._get_caps_dict(hcur.captures(root))
-                        cap_key = "fname" if "fname" in hcaps else "vname"
-                        for n in hcaps.get(cap_key, []):
-                            raw = content[n.start_byte:n.end_byte]
-                            if not raw:
-                                continue
-                            # Must start with lowercase
-                            if raw[0].isupper():
-                                continue
-                            # Exclude hooks
-                            if raw.startswith("use"):
-                                continue
-                            # Exclude very common React utility names (event handlers, memo fns)
-                            if raw in {"memo", "forwardRef", "createContext", "lazy"}:
-                                continue
-                            if raw not in helper_names:
-                                helper_names.append(raw)
-                    except Exception:
-                        pass
-
-                # Apply flags to all components in this file
-                if type_names or helper_names:
-                    for comp in components_in_file:
-                        if type_names:
-                            comp.has_inline_type_defs = True
-                            comp.inline_type_names = list(type_names)
-                        if helper_names:
-                            comp.has_inline_helper_fns = True
-                            comp.inline_helper_names = list(helper_names)
-            except Exception:
-                pass  # SRP flags are supplemental; never break core extraction
-
-        if extracted == 0 and root.has_error:
-            return False, 0
-        return True, extracted
-
+    ) -> bool:
+        return self.js_collector.parse_react_treesitter(file_path, content, file_hash)
 
     def _parse_react_basic(self, file_path: str, content: str, file_hash: str):
-        """Basic regex-based React component parsing."""
-        import re
-
-        content.split("\n")
-        imports = sorted(
-            {
-                *re.findall(r"^\s*import\s+.*?\s+from\s+['\"]([^'\"]+)['\"]", content, flags=re.MULTILINE),
-                *re.findall(r"\bimport\s*\(\s*['\"]([^'\"]+)['\"]\s*\)", content),
-            },
-        )
-
-        # Find function components
-        component_patterns = [
-            # export function ComponentName
-            re.compile(r"export\s+(?:default\s+)?function\s+(\w+)\s*\("),
-            # export const ComponentName =
-            re.compile(r"export\s+(?:default\s+)?const\s+(\w+)\s*="),
-            # function ComponentName (capitalized = component)
-            re.compile(r"function\s+([A-Z]\w+)\s*\("),
-        ]
-
-        for pattern in component_patterns:
-            for match in pattern.finditer(content):
-                name = match.group(1)
-
-                # Must start with uppercase (React convention)
-                if not name[0].isupper():
-                    continue
-
-                line_start = content[:match.start()].count("\n") + 1
-
-                # Estimate component end
-                remaining = content[match.end():]
-                brace_count = 0
-                line_end = line_start
-
-                for i, char in enumerate(remaining):
-                    if char == "{":
-                        brace_count += 1
-                    elif char == "}":
-                        brace_count -= 1
-                        if brace_count == 0:
-                            line_end = line_start + remaining[:i].count("\n")
-                            break
-
-                # Extract component body for analysis
-                component_body = content[match.start():match.end() + i] if brace_count == 0 else content[match.start():]
-
-                # Check for API calls
-                has_api_calls = any(p in component_body for p in [
-                    "fetch(", "axios.", "useSWR", "useQuery",
-                ])
-
-                # Check for complex state logic
-                state_count = component_body.count("useState")
-                effect_count = component_body.count("useEffect")
-                has_inline_logic = state_count > 3 or effect_count > 2
-                hooks_used = sorted(set(re.findall(r"\b(use[A-Z][A-Za-z0-9_]*)\s*\(", component_body)))
-
-                component = ReactComponentInfo(
-                    name=name,
-                    file_path=file_path,
-                    file_hash=file_hash,
-                    line_start=line_start,
-                    line_end=line_end,
-                    loc=line_end - line_start + 1,
-                    hooks_used=hooks_used,
-                    has_api_calls=has_api_calls,
-                    has_inline_state_logic=has_inline_logic,
-                    imports=imports,
-                )
-
-                with self._lock:
-                    self._facts.react_components.append(component)
+        self.js_collector.parse_react_basic(file_path, content, file_hash)
 
     def _collect_frontend_symbol_graph(self, file_path: str, content: str) -> None:
-        """Collect per-file import/hook graph for React/TS code."""
-        import re
+        self.js_collector.collect_frontend_symbol_graph(file_path, content)
 
-        graph = getattr(self._facts, "_frontend_symbol_graph", None)
-        if not isinstance(graph, dict):
-            graph = {"files": {}, "edges": []}
-
-        import_from = re.findall(r"^\s*import\s+.*?\s+from\s+['\"]([^'\"]+)['\"]", content, flags=re.MULTILINE)
-        import_dyn = re.findall(r"\bimport\s*\(\s*['\"]([^'\"]+)['\"]\s*\)", content)
-        imports = sorted({*import_from, *import_dyn})
-
-        hooks = sorted(set(re.findall(r"\b(use[A-Z][A-Za-z0-9_]*)\s*\(", content)))
-
-        comps = []
-        with self._lock:
-            current_components = list(self._facts.react_components)
-
-        for c in current_components:
-            if c.file_path != file_path:
-                continue
-            comps.append({"name": c.name, "hooks": sorted(set(c.hooks_used or []))})
-
-        with self._lock:
-            files_map = graph.get("files", {})
-            files_map[file_path] = {
-                "imports": imports,
-                "hooks": hooks,
-                "components": comps,
-            }
-            graph["files"] = files_map
-
-        edges = graph.get("edges")
-        if not isinstance(edges, list):
-            edges = []
-        existing = {(str(e.get("from", "")), str(e.get("to", ""))) for e in edges if isinstance(e, dict)}
-        for imp in imports:
-            key = (file_path, imp)
-            if key in existing:
-                continue
-            existing.add(key)
-            edges.append({"from": file_path, "to": imp, "type": "import"})
-        graph["edges"] = edges
-
-        self._facts._frontend_symbol_graph = graph
-
-    def _process_blade_file(self, file_path: Path):
-        """Process Blade template for queries and issues."""
-        try:
-            content = read_text_cached(
-                file_path,
-                max_size_bytes=self._max_scan_bytes(file_path),
-            )
-            file_hash = self._get_file_hash(content)
-            rel_path = normalize_rel_path(str(file_path.relative_to(self.project_path)))
-
-            self._register_source_file(rel_path, file_hash)
-
-            # Detect queries and echoes outside the lock (inner methods have their own locks).
-            self._detect_blade_queries(rel_path, content)
-            self._detect_blade_raw_echoes(rel_path, content)
-
-        except Exception as e:
-            logger.warning(f"Error processing {file_path}: {e}")
-            with self._lock:
-                self.progress.errors.append(f"{file_path}: {e}")
+    def _process_blade_file(self, file_path):
+        """Process Blade template file."""
+        self.blade_collector.process_file(file_path)
 
     def _detect_blade_queries(self, file_path: str, content: str):
-        """Detect database queries in Blade templates."""
-        import re
-
-        # Patterns that indicate queries in templates
-        methods = r"(?:where|find|all|get|first|count|sum|avg|max|min|pluck|exists|paginate|query)"
-        # Blade templates often reference models as `\\App\\Models\\User` or just `User`.
-        model = r"(?:\\?App\\Models\\)?[A-Z]\w*"
-        query_patterns = [
-            rf"{model}::(?:{methods})",
-            rf"\{{\{{\s*{model}::(?:{methods})",
-            rf"@foreach\s*\(\s*{model}::(?:{methods})",
-            r"DB::(?:table|select|statement|raw)",
-            r"\{\{\s*DB::(?:table|select|statement|raw)",
-            r"@foreach\s*\(\s*DB::(?:table|select|statement|raw)",
-        ]
-
-        for pattern in query_patterns:
-            for match in re.finditer(pattern, content):
-                line_num = content[:match.start()].count("\n") + 1
-
-                blade_query = BladeQuery(
-                    file_path=file_path,
-                    line_number=line_num,
-                    query_snippet=match.group(0)[:100],
-                )
-                with self._lock:
-                    self._facts.blade_queries.append(blade_query)
+        self.blade_collector.detect_blade_queries(file_path, content)
 
     def _detect_blade_raw_echoes(self, file_path: str, content: str) -> None:
-        """Detect `{!! ... !!}` raw output usages and mark request-derived ones."""
-        import re
+        self.blade_collector.detect_blade_raw_echoes(file_path, content)
 
-        pat = re.compile(r"\{\!\!\s*(?P<expr>.*?)\s*\!\!\}", re.DOTALL)
-        reqish = re.compile(r"(\$request\b|request\s*\(|\$_(get|post|request)\b|old\s*\()", re.IGNORECASE)
-
-        for m in pat.finditer(content):
-            expr = (m.group("expr") or "").strip()
-            if not expr:
-                continue
-
-            line_num = content[: m.start()].count("\n") + 1
-            is_req = bool(reqish.search(expr))
-            snippet = ("{!! " + expr + " !!}")[:200]
-
-            with self._lock:
-                self._facts.blade_raw_echos.append(
-                    BladeRawEcho(
-                        file_path=file_path,
-                        line_number=line_num,
-                        expression=expr[:200],
-                        snippet=snippet,
-                        is_request_derived=is_req,
-                    ),
-                )
 
     def _detect_duplicates(self):
         """Analyze collected token windows and merge into duplicated segments.

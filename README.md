@@ -13,6 +13,18 @@ Best Practices Doctor is a local-first desktop analyzer for Laravel, PHP, React,
 - Incremental scanning, baselines, suppression management, SARIF, and PR-gate support
 - Optional MCP bridge for agent-assisted workflows
 
+## Repository layout
+
+- `backend/` — Python/FastAPI analyzer, rules, schemas, and backend tests
+- `frontend/` — React/Vite user interface
+- `tauri/` — Tauri desktop shell and Rust application code
+- `bpdoctor-mcp/` — optional MCP bridge package
+- `scripts/` — shared tooling and macOS helpers
+- `bpd.ps1` — unified Windows setup, run, build, and smoke-test entry point
+- `docs/` — platform and contributor documentation
+
+Keep generated dependencies and build output out of version control: `backend/.venv`, `frontend/node_modules`, `bpdoctor-mcp/node_modules`, and `tauri/src-tauri/target` are recreated by setup/build commands.
+
 ## Install the packaged application
 
 Normal users do **not** need Node.js, Python, Rust, npm, Cargo, or the source repository.

@@ -143,6 +143,10 @@ class UnsafeCspPolicyRule(Rule):
             if style_only and not bool(self.get_threshold("report_style_inline", False)):
                 continue
 
+            if directive == "style-src-attr" and not bool(self.get_threshold("report_style_attr", False)):
+                if self._has_strict_style_parent(text):
+                    continue
+
             absolute_offsets = [
                 directive_match.start("sources") + match.start()
                 for match in unsafe_matches
@@ -197,6 +201,22 @@ class UnsafeCspPolicyRule(Rule):
                 )
             )
         return findings
+
+    def _has_strict_style_parent(self, text: str) -> bool:
+        """Check if enclosing policy specifies a strict style-src, style-src-elem, or default-src without unsafe-inline."""
+        style_src_found = False
+        default_src_strict = False
+        for match in self._DIRECTIVE.finditer(text):
+            d = match.group("directive").lower()
+            sources = match.group("sources")
+            has_unsafe = bool(self._UNSAFE.search(sources))
+            if d in ("style-src", "style-src-elem"):
+                style_src_found = True
+                if not has_unsafe:
+                    return True
+            elif d == "default-src" and not has_unsafe:
+                default_src_strict = True
+        return (not style_src_found) and default_src_strict
 
     def _is_proven_development_only(self, text: str, offset: int) -> bool:
         if self._is_development_only(text, offset):

@@ -3,8 +3,27 @@ Raw Facts Schema - AST-level extraction only, no derived metrics.
 This is the single source of truth for codebase structure.
 """
 import hashlib
+from enum import StrEnum
 
 from pydantic import BaseModel, Field, PrivateAttr, field_validator
+
+
+class FactStatus(StrEnum):
+    """Fact presence or parser outcome status for evidence tracking (Q4.5)."""
+    PRESENT = "present"
+    ABSENT = "absent"
+    UNKNOWN = "unknown"
+    UNSUPPORTED = "unsupported"
+    PARSER_ERROR = "parser_error"
+
+
+class FactEvidence(BaseModel):
+    """Location and diagnostic details for an extracted fact."""
+    name: str
+    status: FactStatus = FactStatus.UNKNOWN
+    location: str = ""
+    details: str = ""
+    parser_error: str | None = None
 
 
 class ClassInfo(BaseModel):
@@ -559,6 +578,35 @@ class Facts(BaseModel):
     relation_accesses: list[RelationAccess] = Field(default_factory=list)
     assoc_arrays: list[AssocArrayLiteral] = Field(default_factory=list)
     config_usages: list[ConfigUsage] = Field(default_factory=list)
+
+    # --- Fact Status & Evidence (Q4.5) ---
+    fact_statuses: dict[str, FactStatus] = Field(default_factory=dict)
+    fact_evidence: dict[str, FactEvidence] = Field(default_factory=dict)
+    parse_errors: list[str] = Field(default_factory=list)
+
+    def set_fact_status(
+        self,
+        name: str,
+        status: FactStatus,
+        location: str = "",
+        details: str = "",
+        parser_error: str | None = None,
+    ) -> None:
+        """Record the presence, absence, unknown, or error status of a domain fact (Q4.5)."""
+        self.fact_statuses[name] = status
+        self.fact_evidence[name] = FactEvidence(
+            name=name,
+            status=status,
+            location=location,
+            details=details,
+            parser_error=parser_error,
+        )
+        if parser_error and parser_error not in self.parse_errors:
+            self.parse_errors.append(parser_error)
+
+    def get_fact_status(self, name: str) -> FactStatus:
+        """Get the status of a domain fact, defaulting to UNKNOWN."""
+        return self.fact_statuses.get(name, FactStatus.UNKNOWN)
 
     # Private cached indexes (not part of the serialized Facts schema)
     _call_graph_index: object | None = PrivateAttr(default=None)

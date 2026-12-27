@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import re
 
+from core.test_detection import is_test_like_path
 from rules.base import Rule
 from schemas.facts import Facts
 from schemas.finding import Category, Finding, Severity
@@ -31,13 +32,18 @@ class UnthrottledScrollResizeHandlerRule(Rule):
     analysis_cost = "low"
     auto_fixable = False
     tags = {"domain": "react", "type": "performance", "concern": "events"}
-    _EVENT = re.compile(r"addEventListener\s*\(\s*['\"](?:scroll|resize)['\"]", re.IGNORECASE)
+    _EVENT = re.compile(r"addEventListener\s*\(\s*['\"](?:scroll|resize|wheel|touchmove)['\"]", re.IGNORECASE)
+    _ONSCROLL_PROP = re.compile(r"\bon(?:scroll|resize)\s*=", re.IGNORECASE)
     def analyze(self, facts: Facts, metrics: dict[str, MethodMetrics] | None = None) -> list[Finding]: return []
     def analyze_regex(self, file_path: str, content: str, facts: Facts, metrics: dict[str, MethodMetrics] | None = None) -> list[Finding]:
+        if is_test_like_path(file_path):
+            return []
         lines = content.splitlines(); findings=[]
         for i, line in enumerate(lines, start=1):
-            if not self._EVENT.search(line): continue
+            if not self._EVENT.search(line) and not self._ONSCROLL_PROP.search(line): continue
             nearby = "\n".join(lines[max(0, i-6):min(len(lines), i+5)])
             if re.search(r"throttle\s*\(|debounce\s*\(|useThrottle|useDebounce|removeEventListener", nearby): continue
-            findings.append(self.create_finding("Scroll/resize handler is not throttled", file_path, i, "A high-frequency browser event listener is registered without rate limiting.", "Scroll and resize events can fire many times per frame and cause visible jank when the handler is expensive.", self.fix_suggestion, context=f"{file_path}:{i}", confidence=0.9, tags=["react", "performance", "events"]))
+            if re.search(r"requestAnimationFrame\s*\(", nearby): continue
+            if re.search(r"once\s*:\s*true", nearby): continue
+            findings.append(self.create_finding("Scroll/resize handler is not throttled", file_path, i, "A high-frequency browser event listener is registered without rate limiting.", "Scroll and resize events can fire many times per frame and cause visible jank when the handler is expensive.", self.fix_suggestion, context=f"{file_path}:{i}", confidence=0.9, tags=["react", "performance", "events"], evidence_signals=["scroll_resize_listener=true", "throttle_debounce_missing=true", "raf_pacing=false", "once_listener=false"]))
         return findings

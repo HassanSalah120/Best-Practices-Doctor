@@ -73,7 +73,10 @@ class HardcodedSecretsRule(Rule):
         r"['\"]secret[_-]?here['\"]|"
         r"['\"]\s*['\"]|"  # Empty string
         # Laravel validation rules
+        r"['\"]current_password['\"]|"
+        r"['\"]confirmed['\"]|"
         r"['\"]required['\"]|"
+        r"['\"][a-z0-9_:|]*(?:required|current_password|confirmed|min:\d+|max:\d+|string|nullable)[a-z0-9_:|]*['\"]|"
         r"['\"]required_with['\"]|"
         r"['\"]required_if['\"]|"
         r"['\"]nullable['\"]|"
@@ -166,6 +169,56 @@ class HardcodedSecretsRule(Rule):
     auto_fixable = False
     tags = {'domain': 'laravel', 'type': 'security', 'concern': 'hardcoded-secrets'}
 
+    _VALIDATION_RULE_WORDS = frozenset({
+        "required",
+        "required_if",
+        "required_unless",
+        "required_with",
+        "required_with_all",
+        "required_without",
+        "required_without_all",
+        "nullable",
+        "sometimes",
+        "filled",
+        "present",
+        "string",
+        "current_password",
+        "confirmed",
+        "email",
+        "numeric",
+        "integer",
+        "boolean",
+        "array",
+        "file",
+        "image",
+        "min",
+        "max",
+        "between",
+        "size",
+        "in",
+        "not_in",
+        "unique",
+        "exists",
+        "regex",
+        "alpha",
+        "alpha_num",
+        "alpha_dash",
+        "digits",
+        "digits_between",
+    })
+
+    def _is_validation_rule_string(self, value_raw: str) -> bool:
+        """Check if a string represents a Laravel validation rule definition."""
+        segments = [s.split(":", 1)[0].strip().lower() for s in value_raw.split("|")]
+        if not segments:
+            return False
+        matched_rules = sum(1 for seg in segments if seg in self._VALIDATION_RULE_WORDS)
+        if len(segments) > 1 and matched_rules >= 1:
+            return True
+        if len(segments) == 1 and segments[0] in self._VALIDATION_RULE_WORDS:
+            return True
+        return False
+
     def _looks_like_actual_secret(self, value: str, key_name: str = "") -> bool:
         """
         Determine if a value looks like an actual secret vs a Laravel pattern.
@@ -175,6 +228,9 @@ class HardcodedSecretsRule(Rule):
         value_raw = value.strip("'\"")
 
         if self._EXAMPLE_VALUE_PATTERN.search(value_raw):
+            return False
+
+        if self._is_validation_rule_string(value_raw):
             return False
 
         # If it matches weak passwords, it's a secret (bad practice)

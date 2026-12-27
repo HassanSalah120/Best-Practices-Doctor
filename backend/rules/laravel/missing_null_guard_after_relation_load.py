@@ -34,7 +34,7 @@ class MissingNullGuardAfterRelationLoadRule(Rule):
     group = "Data Access"
     applies_to = ["service", "controller", "job"]
     references = []
-    related_rules = ["missing-transaction-on-critical-flow"]
+    related_rules = ["transaction-required-for-multi-write"]
     false_positive_notes = (
         "May false-positive if the model has a required relation enforced by a database constraint. Still recommended "
         "to add explicit null guard for clarity."
@@ -76,7 +76,12 @@ class MissingNullGuardAfterRelationLoadRule(Rule):
             if not usage_match:
                 continue
             between = window[:usage_match.start()]
-            if self._has_null_guard(model, relation, between + window_lines[0] if window_lines else between):
+            # Include the usage line itself so same-line nullsafe (`?->`)
+            # dereferences count as guards.
+            usage_offset = usage_match.start()
+            usage_line = window[:usage_offset].count("\n")
+            usage_text = window_lines[usage_line] if usage_line < len(window_lines) else ""
+            if self._has_null_guard(model, relation, between + "\n" + usage_text + "\n" + (window_lines[0] if window_lines else "")):
                 continue
             findings.append(
                 self.create_finding(
@@ -102,11 +107,13 @@ class MissingNullGuardAfterRelationLoadRule(Rule):
     @staticmethod
     def _has_null_guard(model: str, relation: str, text: str) -> bool:
         relation_ref = rf"{re.escape(model)}->{re.escape(relation)}"
+        nullsafe_ref = rf"{re.escape(relation)}\?->"
         return bool(
             re.search(rf"(if|abort_if)\s*\(\s*!\s*{relation_ref}", text)
             or re.search(rf"abort_unless\s*\(\s*{relation_ref}", text)
             or re.search(rf"isset\s*\(\s*{relation_ref}", text)
             or re.search(rf"{relation_ref}\s*\?\?", text)
+            or re.search(nullsafe_ref, text)
             or (relation in text and "throw" in text),
         )
 

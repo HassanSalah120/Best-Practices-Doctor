@@ -205,7 +205,7 @@ class Ruleset(BaseModel):
             return cls()  # Built-in defaults
 
     @classmethod
-    def load_default(cls, override_path: str | Path | None = None) -> "Ruleset":
+    def load_default(cls, override_path: str | Path | None = None, profile: str | None = None) -> "Ruleset":
         """Load the effective default ruleset.
 
         Precedence:
@@ -247,7 +247,7 @@ class Ruleset(BaseModel):
             from core.app_settings import get_active_ruleset_profile
             from core.ruleset_profiles import get_profile_path
 
-            active = get_active_ruleset_profile(default="balanced")
+            active = (profile or "").strip().lower() if profile else get_active_ruleset_profile(default="balanced")
             p = get_profile_path(active)
             if p:
                 active_profile_path = p
@@ -979,31 +979,31 @@ class Ruleset(BaseModel):
                     thresholds={"min_px": 240, "max_findings_per_file": 3},
                 ),
                 "tailwind-arbitrary-value-overuse": RuleConfig(
-                    enabled=True,
-                    severity="medium",
+                    enabled=False,
+                    severity="low",
                     category="react_best_practice",
                     thresholds={"min_arbitrary_count": 3, "max_findings_per_file": 3},
                 ),
                 "tailwind-arbitrary-text-size": RuleConfig(
-                    enabled=True,
-                    severity="medium",
+                    enabled=False,
+                    severity="low",
                     category="react_best_practice",
                     thresholds={"max_findings_per_file": 3},
                 ),
                 "tailwind-arbitrary-spacing": RuleConfig(
-                    enabled=True,
-                    severity="medium",
+                    enabled=False,
+                    severity="low",
                     category="react_best_practice",
                     thresholds={"max_findings_per_file": 3},
                 ),
                 "tailwind-arbitrary-layout-size": RuleConfig(
-                    enabled=True,
+                    enabled=False,
                     severity="low",
                     category="react_best_practice",
                     thresholds={"min_px": 200, "max_findings_per_file": 3},
                 ),
                 "tailwind-arbitrary-radius-shadow": RuleConfig(
-                    enabled=True,
+                    enabled=False,
                     severity="low",
                     category="react_best_practice",
                     thresholds={"max_findings_per_file": 3},

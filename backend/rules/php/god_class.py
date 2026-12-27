@@ -1,7 +1,10 @@
 """
 God Class Rule
-Flags classes that are too large (many lines and/or many methods).
+Flags classes that are too large and exhibit multi-signal responsibility sprawl.
 """
+from __future__ import annotations
+
+from analysis.class_structure import analyze_class_structure, get_class_methods
 from core.project_recommendations import (
     enabled_capabilities,
     enabled_team_standards,
@@ -17,26 +20,22 @@ from schemas.metrics import MethodMetrics
 
 class GodClassRule(Rule):
     severity_weight = 0
-    confidence = 'medium'
-    fix_suggestion = 'Refactor the PHP code to remove the god class detection pattern and keep the responsibility explicit. Add a small regression test for the affected class or function when behavior changes.'
+    confidence = "medium"
+    fix_suggestion = (
+        "Refactor the PHP code to remove the god class detection pattern and keep the responsibility explicit. "
+        "Add a small regression test for the affected class or function when behavior changes."
+    )
     examples = {}
     priority = 2
-    group = 'PHP Quality'
-    applies_to = ['php-class']
+    group = "PHP Quality"
+    applies_to = ["php-class"]
     references = []
     related_rules = []
-    false_positive_notes = ''
-    detection_type = 'ast'
-    analysis_cost = 'medium'
+    false_positive_notes = ""
+    detection_type = "ast"
+    analysis_cost = "medium"
     auto_fixable = False
-    tags = {'domain': 'php', 'type': 'quality', 'concern': 'god-class'}
-    """
-    Detects "god classes" (low cohesion, too many responsibilities).
-
-    Heuristics:
-    - Large LOC (class size)
-    - Large public-ish method count
-    """
+    tags = {"domain": "php", "type": "quality", "concern": "god-class"}
 
     _COORDINATOR_NAME_MARKERS = (
         "coordinator",
@@ -125,34 +124,30 @@ class GodClassRule(Rule):
             if not cls.file_path or "vendor" in cls.file_path.replace("\\", "/"):
                 continue
 
-            loc = 0
-            if cls.line_end and cls.line_start and cls.line_end >= cls.line_start:
-                loc = cls.line_end - cls.line_start + 1
+            all_class_methods = get_class_methods(cls, facts)
+            public_like = [m for m in all_class_methods if (m.visibility or "public") == "public" and not m.name.startswith("__")]
 
-            methods = []
-            all_class_methods = []
-            for m in facts.methods:
-                # Prefer FQCN match when available to avoid mixing namespaces.
-                if m.class_fqcn and cls.fqcn and m.class_fqcn == cls.fqcn:
-                    all_class_methods.append(m)
-                    if m.name.startswith("__"):
-                        continue
-                    methods.append(m)
-                    continue
-                # Fallback: file + class name match (still disambiguates duplicates across namespaces).
-                if m.file_path == cls.file_path and m.class_name == cls.name:
-                    all_class_methods.append(m)
-                    if m.name.startswith("__"):
-                        continue
-                    methods.append(m)
-            public_like = [m for m in methods if (m.visibility or "public") == "public"]
-
-            # Trigger on either dimension; give richer description if both are exceeded.
-            too_large = loc > max_loc if max_loc else False
+            # 1. Base threshold & size floor: classes under 300 LOC with < 12 public methods are not God Classes
+            rough_loc = (cls.line_end - cls.line_start + 1) if (cls.line_end and cls.line_start and cls.line_end >= cls.line_start) else 0
+            too_large = rough_loc > max_loc if max_loc else False
             too_many = len(public_like) > max_methods if max_methods else False
+
             if not (too_large or too_many):
                 continue
 
+            structure = analyze_class_structure(cls, facts, metrics)
+            loc = structure.loc
+
+            # Inherently cohesive: classes with < 6 public methods and modest LOC (< max_loc + 100)
+            if loc < max_loc + 100 and len(public_like) < 6:
+                continue
+
+            # 2. Non-absolute declarative dampener:
+            # Suppresses pure catalogs, definition dictionaries, route registrars
+            if structure.dampener_qualifies:
+                continue
+
+            # 3. Established architectural facades & coordinators
             coordinator_shape = self._is_service_coordinator(cls, public_like, all_class_methods, architecture_profile)
             bounded_service_facade = self._is_bounded_service_facade(
                 cls,
@@ -179,14 +174,33 @@ class GodClassRule(Rule):
             )
             if coordinator_shape or bounded_service_facade or command_dispatch_facade or interface_service_facade or thin_interface_facade:
                 continue
+
+            # 4. Exhaustive Multi-Signal Decision Ladder
+            decision_tier: Severity | None = None
+            if loc >= 600 and (structure.total_methods >= 25 or structure.dependencies >= 12):
+                decision_tier = Severity.HIGH
+            elif loc >= 400 and structure.triggered_signals_count >= 2:
+                decision_tier = Severity.HIGH
+            elif loc >= max_loc and structure.triggered_signals_count >= (3 if structure.declarative_ratio >= 0.50 else 2):
+                decision_tier = Severity.MEDIUM
+            elif too_many and loc >= 250:
+                decision_tier = Severity.MEDIUM
+
+            if not decision_tier:
+                continue
+
             guidance = project_aware_guidance(facts, focus="orchestration_boundaries")
-            severity = self._calibrated_severity(business_context, capabilities, team_standards)
+            severity = decision_tier if decision_tier == Severity.HIGH else self._calibrated_severity(business_context, capabilities, team_standards)
 
             reasons: list[str] = []
             if too_large:
                 reasons.append(f"class is {loc} LOC (threshold: {max_loc})")
             if too_many:
                 reasons.append(f"class has {len(public_like)} public methods (threshold: {max_methods})")
+            if structure.dependencies >= 8:
+                reasons.append(f"class has {structure.dependencies} injected dependencies")
+            if structure.complex_methods >= 3:
+                reasons.append(f"class has {structure.complex_methods} complex methods")
 
             findings.append(
                 self.create_finding(
@@ -221,11 +235,11 @@ class GodClassRule(Rule):
                         f"team_standards={','.join(sorted(team_standards)) or 'none'}",
                         f"loc={loc}",
                         f"public_methods={len(public_like)}",
-                        f"coordinator_shape={int(coordinator_shape)}",
-                        f"bounded_service_facade={int(bounded_service_facade)}",
-                        f"command_dispatch_facade={int(command_dispatch_facade)}",
-                        f"interface_service_facade={int(interface_service_facade)}",
-                        f"thin_interface_facade={int(thin_interface_facade)}",
+                        f"dependencies={structure.dependencies}",
+                        f"mutable_state_properties={structure.mutable_state_properties}",
+                        f"complex_methods={structure.complex_methods}",
+                        f"declarative_ratio={structure.declarative_ratio:.2f}",
+                        f"signals_triggered={structure.triggered_signals_count}",
                     ],
                     metadata={
                         "decision_profile": {
@@ -239,15 +253,15 @@ class GodClassRule(Rule):
                             "team_standards": sorted(team_standards),
                             "loc": loc,
                             "public_methods": len(public_like),
-                            "coordinator_shape": coordinator_shape,
-                            "bounded_service_facade": bounded_service_facade,
-                            "command_dispatch_facade": command_dispatch_facade,
-                            "interface_service_facade": interface_service_facade,
-                            "thin_interface_facade": thin_interface_facade,
+                            "dependencies": structure.dependencies,
+                            "mutable_state_properties": structure.mutable_state_properties,
+                            "complex_methods": structure.complex_methods,
+                            "declarative_ratio": structure.declarative_ratio,
+                            "signals_triggered": structure.triggered_signals_count,
                             "too_large": too_large,
                             "too_many_methods": too_many,
                             "decision": "emit",
-                            "decision_summary": "emit because class exceeds size thresholds without bounded coordinator suppression",
+                            "evidence": structure.evidence,
                         },
                     },
                 ),
@@ -256,13 +270,7 @@ class GodClassRule(Rule):
         return findings
 
     def _is_thin_interface_facade(self, cls: ClassInfo, public_like: list, methods: list) -> bool:
-        """Recognize a broad contract facade by delegation and method density.
-
-        This intentionally does not depend on a `Services/` directory or a
-        particular class suffix. A facade may expose a large interface while
-        retaining only a small cohesive remainder locally; method count alone
-        is not evidence of low cohesion in that shape.
-        """
+        """Recognize a broad contract facade by delegation and method density."""
         implemented = [str(contract or "").lower() for contract in (cls.implements or [])]
         if not implemented:
             return False
@@ -297,7 +305,7 @@ class GodClassRule(Rule):
             return Severity.HIGH
         if "services_actions_expected" in team_standards:
             return Severity.HIGH
-        return self.severity
+        return self.default_severity
 
     def _is_service_coordinator(self, cls: ClassInfo, public_like: list, methods: list, architecture_profile: str) -> bool:
         path = str(cls.file_path or "").replace("\\", "/").lower()

@@ -1,4 +1,4 @@
-﻿"""Compatibility module for StaleClosureInListenerRule."""
+"""Compatibility module for StaleClosureInListenerRule."""
 
 from .react_gap_expansion_rules import StaleClosureInListenerRule
 

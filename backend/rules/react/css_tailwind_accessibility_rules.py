@@ -81,7 +81,7 @@ class TailwindMotionReduceMissingRule(Rule):
                 guarded = "motion-safe" in variants or "motion-reduce" in variants
                 if guarded:
                     continue
-                if base.startswith("animate-") and base not in {"animate-none", "animate-spin", "animate-pulse"}:
+                if base.startswith("animate-") and base not in {"animate-none", "animate-spin", "animate-pulse", "animate-in", "animate-out"}:
                     risky_tokens.append(token)
                 elif (
                     long_duration
@@ -118,6 +118,7 @@ class TailwindMotionReduceMissingRule(Rule):
                         "motion_reduce_variant_missing=true",
                         f"unguarded_motion_tokens={len(risky_tokens)}",
                     ],
+                    metadata={"overlap_group": "accessibility-motion", "overlap_scope": f"{file_path}:{line}", "overlap_rank": 90},
                 ),
             )
         return findings
@@ -173,10 +174,14 @@ class TailwindAppearanceNoneRiskRule(Rule):
                 for token in tokens
             )
             has_visual = any(
-                tailwind_base_utility(token).startswith(("border", "bg-", "shadow", "outline"))
+                tailwind_base_utility(token).startswith(("border", "bg-", "shadow", "outline", "rounded", "h-", "w-"))
                 for token in tokens
             )
-            if has_focus and has_visual:
+            has_checked_state = any(
+                "checked" in tailwind_variants(token) or "accent" in tailwind_base_utility(token)
+                for token in tokens
+            )
+            if (has_focus and has_visual) or (has_visual and has_checked_state):
                 continue
             line = tag.line
             findings.append(

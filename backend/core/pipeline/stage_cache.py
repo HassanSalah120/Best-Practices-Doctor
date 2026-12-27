@@ -35,9 +35,7 @@ _CONTENT_HASH_SUFFIXES = {
     ".js",
     ".json",
     ".jsx",
-    ".md",
     ".php",
-    ".ps1",
     ".py",
     ".scss",
     ".sh",
@@ -69,6 +67,7 @@ _DEFAULT_EXCLUDES = {
     "storage",
     "bootstrap/cache",
     ".bpdoctor",
+    ".agents",
     "__pycache__",
     ".venv",
     "venv",
@@ -76,6 +75,11 @@ _DEFAULT_EXCLUDES = {
     "build",
     ".cache",
     "coverage",
+}
+
+_MANIFEST_EXCLUDED_EXTENSIONS = {
+    ".md",
+    ".ps1",
 }
 
 
@@ -213,6 +217,8 @@ class StageCacheManager:
         if any(part in simple_names for part in parts):
             return True
         low = rel_norm.lower()
+        if any(low.endswith(ext) for ext in _MANIFEST_EXCLUDED_EXTENSIONS):
+            return True
         return any(
             low == prefix.lower() or low.startswith(prefix.lower().rstrip("/") + "/")
             for prefix in _DEFAULT_EXCLUDES

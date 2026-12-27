@@ -1,4 +1,4 @@
-﻿"""Compatibility module for APGAccordionDisclosureContractRule."""
+"""Compatibility module for APGAccordionDisclosureContractRule."""
 
 from .wcag_apg_ast_rules import APGAccordionDisclosureContractRule
 

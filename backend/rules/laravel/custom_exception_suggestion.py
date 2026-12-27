@@ -5,7 +5,7 @@ Suggests creating domain-specific exceptions instead of generic Exceptions.
 """
 from rules.base import Rule
 from schemas.facts import Facts
-from schemas.finding import Category, Finding, Severity
+from schemas.finding import Category, Finding, FindingClassification, Severity
 from schemas.metrics import MethodMetrics
 
 
@@ -37,7 +37,8 @@ class CustomExceptionSuggestionRule(Rule):
     name = "Custom Exception Usage"
     description = "Suggests using specific exceptions instead of generic ones"
     category = Category.ARCHITECTURE
-    default_severity = Severity.HIGH
+    default_severity = Severity.LOW
+    default_classification = FindingClassification.ADVISORY
     applicable_project_types = ["laravel_api", "laravel_blade", "laravel_inertia_react", "laravel_inertia_vue"]
     _GENERIC_EXCEPTIONS = {"Exception", "RuntimeException", "LogicException", "Throwable"}
     _ALLOWLIST_PATH_MARKERS = (

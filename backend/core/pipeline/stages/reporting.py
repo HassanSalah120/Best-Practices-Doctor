@@ -216,39 +216,18 @@ class ReportingStage:
     def _apply_agent_rules(self, state: ScanPipelineState, context: ScanPipelineContext) -> None:
         if state.report is None:
             return
-        if os.environ.get("BPD_DISABLE_AGENT_RULES_AUTO_WRITE") == "1":
-            return
-        try:
-            from core.agent_rules import AgentRulesGenerator
-
-            result = AgentRulesGenerator().write(state.report)
-            if not isinstance(state.report.analysis_debug, dict):
-                state.report.analysis_debug = {}
-            failed = list(result.get("failed") or [])
-            state.report.analysis_debug["agent_rules"] = {
-                "write_status": result.get("write_status", "unknown"),
-                "manifest_hash": result.get("manifest_hash", ""),
-                "written": list(result.get("written") or []),
-                "skipped_count": len(result.get("skipped") or []),
-                "failed": failed,
-                "warnings": list(result.get("warnings") or []),
-            }
-            if failed:
-                state.warnings.append("reporting:agent_rules")
-        except Exception as exc:
-            logger.warning("[Pipeline] Failed to write agent rules pack: %s", exc)
-            state.warnings.append("reporting:agent_rules")
-            if state.report is not None:
-                if not isinstance(state.report.analysis_debug, dict):
-                    state.report.analysis_debug = {}
-                state.report.analysis_debug["agent_rules"] = {
-                    "write_status": "failed",
-                    "manifest_hash": "",
-                    "written": [],
-                    "skipped_count": 0,
-                    "failed": [{"path": "*", "error": str(exc)}],
-                    "warnings": ["BPD could not write the AI agent rules pack, but the scan completed."],
-                }
+        # Zero-write scan enforcement: normal scans never write agent instruction files into the scanned project.
+        # Exporting agent rules is strictly an explicit user action via the /scan/{job_id}/agent-rules/write endpoint.
+        if not isinstance(state.report.analysis_debug, dict):
+            state.report.analysis_debug = {}
+        state.report.analysis_debug["agent_rules"] = {
+            "write_status": "skipped",
+            "manifest_hash": "",
+            "written": [],
+            "skipped_count": 0,
+            "failed": [],
+            "warnings": [],
+        }
 
     def _apply_cache_debug(self, state: ScanPipelineState, context: ScanPipelineContext) -> None:
         cache_stats = {}

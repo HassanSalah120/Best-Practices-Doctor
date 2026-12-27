@@ -1,0 +1,332 @@
+# Corpus: review-first quality/performance rules (5/5/3 minimums).
+- case_id: arrunpack-loop-tp
+  rules: [array-unpacking-in-loop]
+  label: TP
+  files:
+    app/S.php: |
+      <?php
+      $all = [];
+      foreach ($rows as $r) { $all = [...$all, ...$r]; }
+  expected: {array-unpacking-in-loop: 1}
+  rationale: Spread-copy inside loop is O(n^2).
+  scope: app/S.php loop
+- case_id: arrunpack-loop-while-tp
+  rules: [array-unpacking-in-loop]
+  label: TP
+  files:
+    app/S.php: |
+      <?php
+      $all = [];
+      while ($row = next($it)) { $all = [...$all, ...$row]; }
+  expected: {array-unpacking-in-loop: 1}
+  rationale: While-loop with nested call in condition is matched via balanced parens.
+  scope: app/S.php loop
+- case_id: arrunpack-loop-func-tp
+  rules: [array-unpacking-in-loop]
+  label: TP
+  files:
+    app/S.php: |
+      <?php
+      function mergeAll($rows) {
+        $all = [];
+        foreach ($rows as $r) { $all = [...$all, ...$r]; }
+        return $all;
+      }
+  expected: {array-unpacking-in-loop: 1}
+  rationale: Function-scope variant.
+  scope: mergeAll loop
+- case_id: arrunpack-single-tn
+  rules: [array-unpacking-in-loop]
+  label: TN
+  files:
+    app/S.php: |
+      <?php
+      $all = [...$a, ...$b];
+  expected: {array-unpacking-in-loop: 0}
+  rationale: Single unpack outside any loop.
+  scope: app/S.php
+- case_id: arrunpack-push-tn
+  rules: [array-unpacking-in-loop]
+  label: TN
+  files:
+    app/S.php: |
+      <?php
+      foreach ($rows as $r) { $all[] = $r; }
+  expected: {array-unpacking-in-loop: 0}
+  rationale: Append (not copy) inside loop.
+  scope: app/S.php loop
+- case_id: arrunpack-collect-tn
+  rules: [array-unpacking-in-loop]
+  label: TN
+  files:
+    app/S.php: |
+      <?php
+      $all = collect($rows)->flatten()->all();
+  expected: {array-unpacking-in-loop: 0}
+  rationale: Collection pipeline instead of manual copy.
+  scope: app/S.php
+- case_id: arrunpack-array-merge-tp
+  rules: [array-unpacking-in-loop]
+  label: TP
+  files:
+    app/S.php: |
+      <?php
+      foreach ($rows as $r) { $all = array_merge($all, $r); }
+  expected: {array-unpacking-in-loop: 1}
+  rationale: array_merge copy-in-loop is the same defect class.
+  scope: app/S.php loop
+- case_id: arrunpack-empty-loop-near
+  rules: [array-unpacking-in-loop]
+  label: NEAR_MISS
+  files:
+    app/S.php: |
+      <?php
+      foreach ($rows as $r) { }
+  expected: {array-unpacking-in-loop: 0}
+  rationale: Empty loop body — no copy, no finding.
+  scope: app/S.php loop
+- case_id: blogic-migration-tp
+  rules: [business-logic-in-migration]
+  label: TP
+  files:
+    database/migrations/2024_01_01_backfill.php: |
+      <?php
+      class Backfill extends Migration {
+        public function up() {
+          User::where('a', 1)->update(['b' => 2]);
+        }
+      }
+  expected: {business-logic-in-migration: 1}
+  rationale: Model write inside migration.
+  scope: Backfill::up
+- case_id: blogic-migration-schema-tn
+  rules: [business-logic-in-migration]
+  label: TN
+  files:
+    database/migrations/2024_01_01_create_users.php: |
+      <?php
+      class CreateUsers extends Migration {
+        public function up() {
+          Schema::create('users', function ($t) { $t->id(); });
+        }
+      }
+  expected: {business-logic-in-migration: 0}
+  rationale: Pure schema operation.
+  scope: CreateUsers::up
+- case_id: blogic-seeder-tn
+  rules: [business-logic-in-migration]
+  label: TN
+  files:
+    database/seeders/UserSeeder.php: |
+      <?php
+      class UserSeeder {
+        public function run() {
+          User::factory()->create();
+        }
+      }
+  expected: {business-logic-in-migration: 0}
+  rationale: Seeder path is outside migration scope.
+  scope: UserSeeder::run
+- case_id: excswallow-empty-tp
+  rules: [exception-swallowing]
+  label: TP
+  files:
+    app/S.php: |
+      <?php
+      try {
+        doRisky();
+      } catch (Exception $e) {
+      }
+  expected: {exception-swallowing: 1}
+  rationale: Empty catch block.
+  scope: app/S.php catch
+- case_id: excswallow-comment-tp
+  rules: [exception-swallowing]
+  label: TP
+  files:
+    app/S.php: |
+      <?php
+      try {
+        doRisky();
+      } catch (Exception $e) {
+        // ignore
+      }
+  expected: {exception-swallowing: 1}
+  rationale: Comment-only catch still swallows.
+  scope: app/S.php catch
+- case_id: excswallow-logged-tn
+  rules: [exception-swallowing]
+  label: TN
+  files:
+    app/S.php: |
+      <?php
+      try {
+        doRisky();
+      } catch (Exception $e) {
+        log($e);
+      }
+  expected: {exception-swallowing: 0}
+  rationale: Logged exception is handled.
+  scope: app/S.php catch
+- case_id: excswallow-rethrow-tn
+  rules: [exception-swallowing]
+  label: TN
+  files:
+    app/S.php: |
+      <?php
+      try {
+        doRisky();
+      } catch (Exception $e) {
+        throw $e;
+      }
+  expected: {exception-swallowing: 0}
+  rationale: Rethrow preserves the error.
+  scope: app/S.php catch
+- case_id: excswallow-report-tn
+  rules: [exception-swallowing]
+  label: TN
+  files:
+    app/S.php: |
+      <?php
+      try {
+        doRisky();
+      } catch (Exception $e) {
+        report($e);
+      }
+  expected: {exception-swallowing: 0}
+  rationale: Reported exception is handled.
+  scope: app/S.php catch
+- case_id: excswallow-fallback-near
+  rules: [exception-swallowing]
+  label: NEAR_MISS
+  files:
+    app/S.php: |
+      <?php
+      try {
+        doRisky();
+      } catch (Exception $e) {
+        $x = 1;
+      }
+  expected: {exception-swallowing: 0}
+  rationale: Trivial assignment is not real handling but is not empty; boundary documented.
+  scope: app/S.php catch
+- case_id: mutglobal-write-tp
+  rules: [mutable-global-state]
+  label: TP
+  files:
+    app/S.php: |
+      <?php
+      global $config;
+      $config['x'] = 1;
+  expected: {mutable-global-state: 1}
+  rationale: Global mutation.
+  scope: app/S.php
+- case_id: mutglobal-read-tn
+  rules: [mutable-global-state]
+  label: TN
+  files:
+    app/S.php: |
+      <?php
+      global $config;
+      $x = $config['x'];
+  expected: {mutable-global-state: 0}
+  rationale: Read-only global access performs no mutation.
+  scope: app/S.php
+- case_id: mutglobal-param-tn
+  rules: [mutable-global-state]
+  label: TN
+  files:
+    app/S.php: |
+      <?php
+      function f($config) {
+        $config['x'] = 1;
+        return $config;
+      }
+  expected: {mutable-global-state: 0}
+  rationale: Parameter shadowing is local, not global.
+  scope: f param
+- case_id: mutglobal-local-tn
+  rules: [mutable-global-state]
+  label: TN
+  files:
+    app/S.php: |
+      <?php
+      $config = load();
+      $config['x'] = 1;
+  expected: {mutable-global-state: 0}
+  rationale: Local variable, not global state.
+  scope: app/S.php
+- case_id: spboot-query-tp
+  rules: [service-provider-heavy-boot]
+  label: TP
+  files:
+    app/Providers/AppServiceProvider.php: |
+      <?php
+      class AppServiceProvider {
+        public function boot(): void {
+          $settings = DB::table('settings')->get();
+        }
+      }
+  expected: {service-provider-heavy-boot: 1}
+  rationale: DB query in boot slows every request.
+  scope: AppServiceProvider::boot
+- case_id: spboot-share-tn
+  rules: [service-provider-heavy-boot]
+  label: TN
+  files:
+    app/Providers/AppServiceProvider.php: |
+      <?php
+      class AppServiceProvider {
+        public function boot(): void {
+          View::share('x', 'y');
+        }
+      }
+  expected: {service-provider-heavy-boot: 0}
+  rationale: Lightweight view share is fine.
+  scope: AppServiceProvider::boot
+- case_id: spboot-singleton-tn
+  rules: [service-provider-heavy-boot]
+  label: TN
+  files:
+    app/Providers/AppServiceProvider.php: |
+      <?php
+      class AppServiceProvider {
+        public function boot(): void {
+          $this->app->singleton(Settings::class, fn() => DB::table('settings')->get());
+        }
+      }
+  expected: {service-provider-heavy-boot: 0}
+  rationale: Deferred singleton defers the query.
+  scope: AppServiceProvider::boot
+- case_id: strcat-append-tp
+  rules: [string-concat-in-loop]
+  label: TP
+  files:
+    app/S.php: |
+      <?php
+      $s = '';
+      foreach ($rows as $r) { $s .= $r; }
+  expected: {string-concat-in-loop: 1}
+  rationale: Append-accumulation in loop.
+  scope: app/S.php loop
+- case_id: strcat-prepend-near
+  rules: [string-concat-in-loop]
+  label: NEAR_MISS
+  files:
+    app/S.php: |
+      <?php
+      $s = '';
+      foreach ($rows as $r) { $s = $r . $s; }
+  expected: {string-concat-in-loop: 0}
+  rationale: Non-append concat form is outside the detector's append pattern; documents pattern boundary.
+  scope: app/S.php loop
+- case_id: strcat-outside-tn
+  rules: [string-concat-in-loop]
+  label: TN
+  files:
+    app/S.php: |
+      <?php
+      $s = $a . $b;
+  expected: {string-concat-in-loop: 0}
+  rationale: Single concat outside loop.
+  scope: app/S.php

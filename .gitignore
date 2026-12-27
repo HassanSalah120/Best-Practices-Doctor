@@ -93,6 +93,7 @@ tmp/
 target/
 *.rs.bk
 tauri/gen/
+tauri/src-tauri/binaries/
 
 # App runtime data
 .tmp_bpd_appdata/

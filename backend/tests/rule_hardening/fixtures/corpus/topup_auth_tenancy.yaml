@@ -1,0 +1,311 @@
+# Corpus: 5/5/3 top-ups for password-reset, tenancy, boundaries, tables, fieldsets.
+- case_id: pwdreset-hasher-check-tp
+  rules: [password-reset-token-hardening-missing]
+  label: TP
+  files:
+    app/Http/Controllers/ResetController.php: |
+      <?php
+      class ResetController {
+        public function update() {
+          if ($hasher->check($token, $row->token)) { $user->forceFill(['password' => $pw])->save(); }
+        }
+      }
+  overlay:
+    routes:
+      - {method: PUT, uri: password/reset, middleware: [], file_path: routes/web.php, line_number: 2, controller: ResetController, action: ResetController@update}
+    methods:
+      - {name: update, class: ResetController, file: app/Http/Controllers/ResetController.php, calls: ["$hasher->check($token, $row->token)", "$user->forceFill(['password' => $pw])->save()"]}
+  expected: {password-reset-token-hardening-missing: 1}
+  rationale: Hasher-object token check + write without broker flow.
+  scope: PUT password/reset
+- case_id: pwdreset-dquote-token-tp
+  rules: [password-reset-token-hardening-missing]
+  label: TP
+  files:
+    app/Http/Controllers/ResetController.php: |
+      <?php
+      class ResetController {
+        public function reset() {
+          $row = DB::table("password_resets")->where("token", $t)->first();
+          $user->update(['password' => Hash::make($pw)]);
+        }
+      }
+  overlay:
+    routes:
+      - {method: POST, uri: password/reset, middleware: [], file_path: routes/web.php, line_number: 2, controller: ResetController, action: ResetController@reset}
+    methods:
+      - {name: reset, class: ResetController, file: app/Http/Controllers/ResetController.php, calls: ['DB::table("password_resets")->where("token", $t)->first()', "$user->update(['password' => Hash::make($pw)])"]}
+  expected: {password-reset-token-hardening-missing: 1}
+  rationale: Double-quote token lookup variant.
+  scope: POST password/reset
+- case_id: pwdreset-broker-method-tn
+  rules: [password-reset-token-hardening-missing]
+  label: TN
+  files:
+    app/Http/Controllers/ResetController.php: |
+      <?php
+      class ResetController {
+        public function reset() {
+          $this->broker()->reset($credentials, function ($user, $pw) {
+            $user->forceFill(['password' => Hash::make($pw)])->save();
+          });
+        }
+      }
+  overlay:
+    routes:
+      - {method: POST, uri: password/reset, middleware: [], file_path: routes/web.php, line_number: 2, controller: ResetController, action: ResetController@reset}
+    methods:
+      - {name: reset, class: ResetController, file: app/Http/Controllers/ResetController.php, calls: ["$this->broker()->reset($credentials, function ($user, $pw)", "$user->forceFill(['password' => Hash::make($pw)])->save()"]}
+  expected: {password-reset-token-hardening-missing: 0}
+  rationale: Broker-method flow is safe.
+  scope: POST password/reset
+- case_id: pwdreset-token-offroute-near
+  rules: [password-reset-token-hardening-missing]
+  label: NEAR_MISS
+  files:
+    app/Http/Controllers/AuditController.php: |
+      <?php
+      class AuditController {
+        public function inspect() {
+          return DB::table('password_resets')->where('token', $t)->count();
+        }
+      }
+  overlay:
+    routes:
+      - {method: GET, uri: admin/audits, middleware: [auth], file_path: routes/web.php, line_number: 2, controller: AuditController, action: AuditController@inspect}
+    methods:
+      - {name: inspect, class: AuditController, file: app/Http/Controllers/AuditController.php, calls: ["DB::table('password_resets')->where('token', $t)->count()"]}
+  expected: {password-reset-token-hardening-missing: 0}
+  rationale: Token-table read on a non-reset route is out of scope even with lookup signals.
+  scope: GET admin/audits
+- case_id: tenancy-workspace-models-tp
+  family: tenancy
+  rules: [tenant-global-scope-missing]
+  label: TP
+  files:
+    app/Providers/AppServiceProvider.php: |
+      <?php
+      class AppServiceProvider {
+        public function register() {
+        }
+      }
+    app/Models/Order.php: |
+      <?php
+      class Order extends Model {
+        protected $fillable = ['workspace_id', 'total'];
+      }
+    app/Models/Member.php: |
+      <?php
+      class Member extends Model {
+        protected $fillable = ['workspace_id', 'name'];
+      }
+  overlay:
+    files_list: [app/Providers/AppServiceProvider.php]
+    models:
+      - {name: Order, file_path: app/Models/Order.php}
+      - {name: Member, file_path: app/Models/Member.php}
+    context:
+      tenant_mode: tenant
+      capabilities: {multi_tenant: {enabled: true, confidence: 0.9, source: corpus}}
+  expected: {tenant-global-scope-missing: 1}
+  rationale: workspace_id column variant.
+  scope: app/Providers/AppServiceProvider.php
+- case_id: tenancy-org-models-tp
+  family: tenancy
+  rules: [tenant-global-scope-missing]
+  label: TP
+  files:
+    app/Providers/AppServiceProvider.php: |
+      <?php
+      class AppServiceProvider {
+        public function register() {
+        }
+      }
+    app/Models/Team.php: |
+      <?php
+      class Team extends Model {
+        protected $fillable = ['organization_id', 'name'];
+      }
+    app/Models/Invite.php: |
+      <?php
+      class Invite extends Model {
+        protected $fillable = ['organization_id', 'email'];
+      }
+  overlay:
+    files_list: [app/Providers/AppServiceProvider.php]
+    models:
+      - {name: Team, file_path: app/Models/Team.php}
+      - {name: Invite, file_path: app/Models/Invite.php}
+    context:
+      tenant_mode: tenant
+      capabilities: {multi_tenant: {enabled: true, confidence: 0.9, source: corpus}}
+  expected: {tenant-global-scope-missing: 1}
+  rationale: organization_id column variant.
+  scope: app/Providers/AppServiceProvider.php
+- case_id: tenancy-three-models-tp
+  family: tenancy
+  rules: [tenant-global-scope-missing]
+  label: TP
+  files:
+    app/Providers/AppServiceProvider.php: |
+      <?php
+      class AppServiceProvider {
+        public function register() {
+        }
+      }
+    app/Models/A.php: |
+      <?php
+      class A extends Model {
+        protected $fillable = ['tenant_id'];
+      }
+    app/Models/B.php: |
+      <?php
+      class B extends Model {
+        protected $fillable = ['tenant_id'];
+      }
+    app/Models/C.php: |
+      <?php
+      class C extends Model {
+        protected $fillable = ['tenant_id'];
+      }
+  overlay:
+    files_list: [app/Providers/AppServiceProvider.php]
+    models:
+      - {name: A, file_path: app/Models/A.php}
+      - {name: B, file_path: app/Models/B.php}
+      - {name: C, file_path: app/Models/C.php}
+    context:
+      tenant_mode: tenant
+      capabilities: {multi_tenant: {enabled: true, confidence: 0.9, source: corpus}}
+  expected: {tenant-global-scope-missing: 1}
+  rationale: Three-model project variant.
+  scope: app/Providers/AppServiceProvider.php
+- case_id: tenancy-plain-models-tn
+  family: tenancy
+  rules: [tenant-global-scope-missing]
+  label: TN
+  files:
+    app/Providers/AppServiceProvider.php: |
+      <?php
+      class AppServiceProvider {
+        public function register() {
+        }
+      }
+    app/Models/Setting.php: |
+      <?php
+      class Setting extends Model {
+        protected $fillable = ['key', 'value'];
+      }
+    app/Models/Country.php: |
+      <?php
+      class Country extends Model {
+        protected $fillable = ['code', 'name'];
+      }
+  overlay:
+    files_list: [app/Providers/AppServiceProvider.php]
+    models:
+      - {name: Setting, file_path: app/Models/Setting.php}
+      - {name: Country, file_path: app/Models/Country.php}
+    context:
+      tenant_mode: tenant
+      capabilities: {multi_tenant: {enabled: true, confidence: 0.9, source: corpus}}
+  expected: {tenant-global-scope-missing: 0}
+  rationale: No tenant columns means no tenant models even in tenant mode.
+  scope: app/Providers/AppServiceProvider.php
+- case_id: tenancy-capability-off-tn
+  family: tenancy
+  rules: [tenant-global-scope-missing]
+  label: TN
+  files:
+    app/Providers/AppServiceProvider.php: |
+      <?php
+      class AppServiceProvider {
+        public function register() {
+        }
+      }
+    app/Models/Invoice.php: |
+      <?php
+      class Invoice extends Model {
+        protected $fillable = ['clinic_id', 'name'];
+      }
+    app/Models/Patient.php: |
+      <?php
+      class Patient extends Model {
+        protected $fillable = ['clinic_id', 'name'];
+      }
+  overlay:
+    files_list: [app/Providers/AppServiceProvider.php]
+    models:
+      - {name: Invoice, file_path: app/Models/Invoice.php}
+      - {name: Patient, file_path: app/Models/Patient.php}
+    context:
+      tenant_mode: tenant
+      capabilities: {multi_tenant: {enabled: false, confidence: 0.9, source: corpus}}
+  expected: {tenant-global-scope-missing: 0}
+  rationale: Capability gate off silences the rule even with tenant columns.
+  scope: app/Providers/AppServiceProvider.php
+- case_id: tenancy-clinicscope-tn
+  family: tenancy
+  rules: [tenant-global-scope-missing]
+  label: TN
+  files:
+    app/Providers/AppServiceProvider.php: |
+      <?php
+      class AppServiceProvider {
+        public function boot() {
+          Invoice::addGlobalScope(new ClinicScope);
+        }
+      }
+    app/Models/Invoice.php: |
+      <?php
+      class Invoice extends Model {
+        protected $fillable = ['clinic_id', 'name'];
+      }
+    app/Models/Patient.php: |
+      <?php
+      class Patient extends Model {
+        protected $fillable = ['clinic_id', 'name'];
+      }
+  overlay:
+    files_list: [app/Providers/AppServiceProvider.php]
+    models:
+      - {name: Invoice, file_path: app/Models/Invoice.php}
+      - {name: Patient, file_path: app/Models/Patient.php}
+    context:
+      tenant_mode: tenant
+      capabilities: {multi_tenant: {enabled: true, confidence: 0.9, source: corpus}}
+  expected: {tenant-global-scope-missing: 0}
+  rationale: Named ClinicScope registration variant.
+  scope: app/Providers/AppServiceProvider.php
+- case_id: tenancy-unknown-mode-near
+  family: tenancy
+  rules: [tenant-global-scope-missing]
+  label: NEAR_MISS
+  files:
+    app/Providers/AppServiceProvider.php: |
+      <?php
+      class AppServiceProvider {
+        public function register() {
+        }
+      }
+    app/Models/Invoice.php: |
+      <?php
+      class Invoice extends Model {
+        protected $fillable = ['clinic_id', 'name'];
+      }
+    app/Models/Patient.php: |
+      <?php
+      class Patient extends Model {
+        protected $fillable = ['clinic_id', 'name'];
+      }
+  overlay:
+    files_list: [app/Providers/AppServiceProvider.php]
+    models:
+      - {name: Invoice, file_path: app/Models/Invoice.php}
+      - {name: Patient, file_path: app/Models/Patient.php}
+    context:
+      tenant_mode: unknown
+      capabilities: {multi_tenant: {enabled: true, confidence: 0.5, source: corpus}}
+  expected: {tenant-global-scope-missing: 0}
+  rationale: Unknown tenant mode stays silent (fail-closed on applicability); documents mode-detection boundary.
+  scope: app/Providers/AppServiceProvider.php

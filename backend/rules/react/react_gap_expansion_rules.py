@@ -677,6 +677,12 @@ class UseCallbackOveruseRule(_ReactGapAstRuleBase):
                 continue
             if "set" in fn and "=>" in fn and "prev" in fn:
                 continue
+            params = re.match(r"\s*\(\s*([^)]*?)\s*\)\s*=>", fn)
+            if params and params.group(1).strip():
+                # Parameterized forwarder (e.g. `(id) => onSelect(id)`): the
+                # missing-handler rule recommends exactly this memoization, so
+                # reporting it as overuse in the same scope is contradictory.
+                continue
             compact = " ".join(fn.split())
             if len(compact) > 90:
                 continue

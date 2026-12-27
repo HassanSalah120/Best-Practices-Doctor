@@ -45,6 +45,18 @@ class InertiaReloadWithoutOnlyRule(Rule):
     auto_fixable = False
     tags = {'domain': 'react', 'type': 'performance', 'concern': 'inertia-reload-only'}
 
+    _INTERACTION_OR_CALLBACK_RE = re.compile(
+        r"(?:"
+        r"onClick\s*=\s*\{[^}]*|"
+        r"onPress\s*=\s*\{[^}]*|"
+        r"onSuccess\s*:\s*(?:\([^)]*\)|[A-Za-z0-9_]+)?\s*=>\s*\{?[^}]*|"
+        r"onFinish\s*:\s*(?:\([^)]*\)|[A-Za-z0-9_]+)?\s*=>\s*\{?[^}]*|"
+        r"onError\s*:\s*(?:\([^)]*\)|[A-Za-z0-9_]+)?\s*=>\s*\{?[^}]*|"
+        r"(?:const|function|let|var)\s+(?:handleRefresh|onRefresh|doRefresh|refreshAll|manualRefresh)\b[^=;{]*[=>{]\s*[^;{]*"
+        r")$",
+        re.DOTALL | re.IGNORECASE,
+    )
+
     def analyze(
         self,
         facts: Facts,
@@ -84,6 +96,12 @@ class InertiaReloadWithoutOnlyRule(Rule):
             else:
                 # Variable/options object: unknown shape, skip to avoid false positives.
                 continue
+
+            # Skip manual user-triggered refresh actions or post-mutation sync callbacks
+            window_before = text[max(0, match.start() - 250):match.start()]
+            if self._INTERACTION_OR_CALLBACK_RE.search(window_before):
+                continue
+
 
             line_number = text.count("\n", 0, match.start()) + 1
             findings.append(

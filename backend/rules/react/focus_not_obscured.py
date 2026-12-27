@@ -27,8 +27,7 @@ class FocusNotObscuredRule(Rule):
     # Fixed/sticky positioning patterns
     _FIXED_STICKY_PATTERNS = [
         re.compile(r'position\s*:\s*(?:fixed|sticky)', re.IGNORECASE),
-        re.compile(r'fixed\s*:', re.IGNORECASE),  # Tailwind
-        re.compile(r'sticky\s*:', re.IGNORECASE),  # Tailwind
+        re.compile(r'\b(?:fixed|sticky)\b', re.IGNORECASE),  # Tailwind & CSS
         re.compile(r'position-fixed', re.IGNORECASE),  # Bootstrap
         re.compile(r'position-sticky', re.IGNORECASE),  # Bootstrap
     ]
@@ -81,6 +80,10 @@ class FocusNotObscuredRule(Rule):
         if self._is_allowlisted_path(file_path):
             return []
 
+        # If file or layout configures scroll-padding or scroll-margin, focus will not be obscured
+        if re.search(r"scroll-(?:padding|margin|pt|mt)\b", content, re.IGNORECASE):
+            return []
+
         findings: list[Finding] = []
         seen_lines: set[int] = set()
 
@@ -97,6 +100,10 @@ class FocusNotObscuredRule(Rule):
                 context_start = max(0, m.start() - 100)
                 context_end = min(len(content), m.end() + 100)
                 context = content[context_start:context_end]
+
+                # Skip table headers (standard sticky th does not obscure focus)
+                if "<th" in context.lower() or "<thead" in context.lower():
+                    continue
 
                 has_high_zindex = False
                 z_match = self._ZINDEX_PATTERN.search(context)

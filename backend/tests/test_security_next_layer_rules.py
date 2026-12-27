@@ -384,6 +384,29 @@ $response->headers->set('Content-Security-Policy', "default-src 'self'; style-sr
     assert rule.analyze_regex("src/Http/BrowserPolicy.php", content, facts) == []
 
 
+def test_unsafe_csp_policy_skips_style_src_attr_when_parent_is_strict():
+    rule = UnsafeCspPolicyRule(RuleConfig(thresholds={"report_style_inline": True}))
+    facts = Facts(project_path=".")
+    content = """<?php
+$response->headers->set('Content-Security-Policy', "default-src 'self'; style-src 'self' https://fonts.googleapis.com; style-src-attr 'unsafe-inline'");
+"""
+
+    findings = rule.analyze_regex("src/Http/BrowserPolicy.php", content, facts)
+    assert findings == []
+
+
+def test_unsafe_csp_policy_flags_when_parent_style_src_also_permits_unsafe_inline():
+    rule = UnsafeCspPolicyRule(RuleConfig(thresholds={"report_style_inline": True}))
+    facts = Facts(project_path=".")
+    content = """<?php
+$response->headers->set('Content-Security-Policy', "default-src 'self'; style-src 'self' 'unsafe-inline'; style-src-attr 'unsafe-inline'");
+"""
+
+    findings = rule.analyze_regex("src/Http/BrowserPolicy.php", content, facts)
+    assert len(findings) == 2
+    assert any("style-src" in f.context for f in findings)
+
+
 def test_unsafe_csp_policy_understands_javascript_development_guard():
     rule = UnsafeCspPolicyRule(RuleConfig())
     facts = Facts(project_path=".")

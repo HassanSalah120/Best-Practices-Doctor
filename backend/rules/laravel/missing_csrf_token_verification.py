@@ -86,7 +86,9 @@ class MissingCsrfTokenVerificationRule(Rule):
         metrics: dict[str, MethodMetrics] | None = None,
     ) -> list[Finding]:
         php_sources = self._load_candidate_php_sources(facts)
-        web_route_includes = self._discover_web_route_includes(facts, php_sources)
+        class_to_file = self._build_class_to_file_map(php_sources)
+        web_route_includes = self._discover_web_route_includes(facts, php_sources, class_to_file)
+        api_route_includes = self._discover_api_route_includes(facts, php_sources, class_to_file)
         configured_exemptions = self._discover_csrf_exempt_patterns(facts, php_sources)
         findings: list[Finding] = []
 
@@ -102,7 +104,7 @@ class MissingCsrfTokenVerificationRule(Rule):
                 # This is an intentional per-route exemption. Broad exemption
                 # safety is evaluated by csrf-exception-wildcard-risk.
                 continue
-            if self._has_token_auth(route, middleware):
+            if self._has_token_auth(route, middleware, api_route_includes):
                 continue
 
             in_web_stack = self._has_csrf_stack(route, middleware, web_route_includes)
@@ -170,16 +172,32 @@ class MissingCsrfTokenVerificationRule(Rule):
             return True
         return self._is_in_web_include_chain(route.file_path, web_route_includes)
 
-    def _has_token_auth(self, route: RouteInfo, middleware: list[str]) -> bool:
+    def _has_token_auth(
+        self,
+        route: RouteInfo,
+        middleware: list[str],
+        api_route_includes: set[str] | None = None,
+    ) -> bool:
         if any(
             token in self._TOKEN_MIDDLEWARE or token.startswith(self._TOKEN_PARAMETERIZED_MIDDLEWARE)
             for token in middleware
         ):
             return True
+        # Webhook / HMAC / signature verification middlewares are machine-to-machine
+        if any(
+            any(sig in token for sig in ("signature", "webhook", "hmac", "signed", "verifier"))
+            for token in middleware
+        ):
+            return True
         uri = str(route.uri or "").strip("/").lower()
-        if uri == "api" or uri.startswith("api/"):
+        if uri == "api" or uri.startswith("api/") or uri.startswith("oauth2/") or uri.startswith("fhir/"):
+            return True
+        route_name = str(route.name or "").lower()
+        if route_name.startswith("api.") or route_name.startswith("api:"):
             return True
         path = self._normalize_route_path(str(route.file_path or ""))
+        if api_route_includes and (path in api_route_includes or any(path.endswith("/" + item) for item in api_route_includes)):
+            return True
         name = Path(path).name.lower()
         return name == "api.php" or name.startswith("api-") or name.startswith("api_")
 
@@ -191,15 +209,25 @@ class MissingCsrfTokenVerificationRule(Rule):
             for token in middleware
         )
 
+    def _build_class_to_file_map(self, php_sources: list[tuple[str, str]]) -> dict[str, str]:
+        mapping: dict[str, str] = {}
+        for rel_path, text in php_sources:
+            stem = Path(rel_path).stem
+            mapping[stem.lower()] = rel_path
+            for match in re.finditer(r"\b(?:final\s+|abstract\s+)?class\s+([A-Za-z0-9_]+)", text):
+                mapping[match.group(1).lower()] = rel_path
+        return mapping
+
     def _discover_web_route_includes(
         self,
         facts: Facts,
         php_sources: list[tuple[str, str]] | None = None,
+        class_to_file: dict[str, str] | None = None,
     ) -> set[str]:
         root = Path(getattr(facts, "project_path", "") or ".")
-        configured = self._discover_configured_web_route_files(
-            php_sources if php_sources is not None else self._load_candidate_php_sources(facts),
-        )
+        sources = php_sources if php_sources is not None else self._load_candidate_php_sources(facts)
+        mapping = class_to_file if class_to_file is not None else self._build_class_to_file_map(sources)
+        configured = self._discover_configured_web_route_files(sources)
         candidates = {
             self._normalize_route_path(str(path))
             for path in (getattr(facts, "files", []) or [])
@@ -213,8 +241,55 @@ class MissingCsrfTokenVerificationRule(Rule):
         candidates.update(configured)
         included: set[str] = set(configured)
         for relative_path in sorted(candidates):
-            included.update(self._collect_route_includes(root, relative_path, set()))
+            included.update(self._collect_route_includes(root, relative_path, set(), mapping))
         return included
+
+    def _discover_api_route_includes(
+        self,
+        facts: Facts,
+        php_sources: list[tuple[str, str]] | None = None,
+        class_to_file: dict[str, str] | None = None,
+    ) -> set[str]:
+        root = Path(getattr(facts, "project_path", "") or ".")
+        sources = php_sources if php_sources is not None else self._load_candidate_php_sources(facts)
+        mapping = class_to_file if class_to_file is not None else self._build_class_to_file_map(sources)
+        configured = self._discover_configured_api_route_files(sources)
+        candidates = {
+            self._normalize_route_path(str(path))
+            for path in (getattr(facts, "files", []) or [])
+            if self._normalize_route_path(str(path)).endswith("routes/api.php")
+        }
+        candidates.update(
+            path
+            for path in ("routes/api.php", "src/routes/api.php", "app/routes/api.php")
+            if (root / path).exists()
+        )
+        candidates.update(configured)
+        included: set[str] = set(configured)
+        for relative_path in sorted(candidates):
+            included.update(self._collect_route_includes(root, relative_path, set(), mapping))
+        return included
+
+    def _discover_configured_api_route_files(
+        self,
+        php_sources: list[tuple[str, str]],
+    ) -> set[str]:
+        configured: set[str] = set()
+        for _source_path, text in php_sources:
+            for match in re.finditer(
+                r"\bapi\s*:\s*(?:base_path\s*\(\s*)?['\"](?P<path>[^'\"]+\.php)['\"]",
+                text,
+                re.IGNORECASE,
+            ):
+                configured.add(self._normalize_route_path(match.group("path")))
+            for match in re.finditer(
+                r"middleware\s*\([^)]*['\"]api['\"][^;]{0,500}?->group\s*\(\s*"
+                r"(?:base_path\s*\(\s*)?['\"](?P<path>[^'\"]+\.php)['\"]",
+                text,
+                re.IGNORECASE | re.DOTALL,
+            ):
+                configured.add(self._normalize_route_path(match.group("path")))
+        return {path for path in configured if path}
 
     def _discover_configured_web_route_files(
         self,
@@ -247,7 +322,10 @@ class MissingCsrfTokenVerificationRule(Rule):
         """Read each relevant PHP source at most once per rule execution."""
         root = Path(getattr(facts, "project_path", "") or ".")
         candidates = [str(path) for path in (getattr(facts, "files", []) or [])]
-        for fallback in ("bootstrap/app.php", "app/Providers/RouteServiceProvider.php"):
+        for route in getattr(facts, "routes", []) or []:
+            if route.file_path and str(route.file_path) not in candidates:
+                candidates.append(str(route.file_path))
+        for fallback in ("bootstrap/app.php", "app/Providers/RouteServiceProvider.php", "routes/api.php", "routes/web.php"):
             if fallback not in candidates and (root / fallback).exists():
                 candidates.append(fallback)
         sources: list[tuple[str, str]] = []
@@ -263,7 +341,13 @@ class MissingCsrfTokenVerificationRule(Rule):
             sources.append((rel_path, text))
         return sources
 
-    def _collect_route_includes(self, root: Path, relative_path: str, seen: set[str]) -> set[str]:
+    def _collect_route_includes(
+        self,
+        root: Path,
+        relative_path: str,
+        seen: set[str],
+        class_to_file: dict[str, str] | None = None,
+    ) -> set[str]:
         normalized = self._normalize_route_path(relative_path)
         if normalized in seen:
             return set()
@@ -294,7 +378,33 @@ class MissingCsrfTokenVerificationRule(Rule):
             # registered child exists. Only recursive source inspection needs
             # the physical file (fixtures and partial scans may omit it).
             if (root / child).is_file():
-                matches.update(self._collect_route_includes(root, child, seen))
+                matches.update(self._collect_route_includes(root, child, seen, class_to_file))
+
+        if class_to_file:
+            # Discover instantiated RouteRegistrars or modular route classes:
+            # (new NotificationRegistrar)(); new MainAdminRegistrar(); $api = new ApiRegistrar();
+            for match in re.finditer(
+                r"(?:new\s+|class\s*=>\s*|::class|\buse\s+[\\A-Za-z0-9_]*\\)([A-Za-z0-9_]+)\b",
+                text,
+            ):
+                cls_name = match.group(1).lower()
+                target_file = class_to_file.get(cls_name)
+                if not target_file:
+                    continue
+                norm_target = self._normalize_route_path(target_file)
+                if norm_target == normalized or norm_target in matches:
+                    continue
+                if (
+                    cls_name.endswith("registrar")
+                    or cls_name.endswith("routes")
+                    or cls_name.endswith("routegroup")
+                    or "routeregistrar" in norm_target
+                    or norm_target.startswith("app/routes")
+                    or norm_target.startswith("app/routing")
+                ):
+                    matches.add(norm_target)
+                    matches.update(self._collect_route_includes(root, norm_target, seen, class_to_file))
+
         return matches
 
     def _discover_csrf_exempt_patterns(

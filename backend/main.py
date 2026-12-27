@@ -10,10 +10,11 @@ import secrets
 import socket
 import sys
 import time
+import uuid
 from contextlib import asynccontextmanager
 
 import uvicorn
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, ORJSONResponse
 
@@ -92,7 +93,7 @@ app = FastAPI(
     default_response_class=DEFAULT_RESPONSE_CLASS,
 )
 
-# CORS - strict for Tauri (localhost only)
+# CORS - strict for Tauri and local dev (localhost only)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[
@@ -104,9 +105,30 @@ app.add_middleware(
         "https://tauri.localhost",
     ],
     allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS", "HEAD"],
+    allow_headers=["Content-Type", "Authorization", "Accept", "Origin", "X-Requested-With"],
 )
+
+
+@app.exception_handler(Exception)
+async def unhandled_exception_handler(request: Request, exc: Exception):
+    diagnostic_id = uuid.uuid4().hex[:12]
+    logger.error(
+        "Unhandled error [%s] on %s %s: %s",
+        diagnostic_id,
+        request.method,
+        request.url.path,
+        exc,
+        exc_info=True,
+    )
+    return JSONResponse(
+        status_code=500,
+        content={
+            "detail": "An unexpected server error occurred.",
+            "diagnostic_id": diagnostic_id,
+        },
+    )
+
 
 # Mount API routes
 app.include_router(router)
@@ -160,6 +182,12 @@ def main() -> None:
     # explicit BPD_REQUIRE_AUTH setting (normally false on loopback).
     if args.run_id:
         settings.require_auth = True
+    elif not settings.is_loopback:
+        settings.require_auth = True
+        logger.warning(
+            "Backend is binding beyond loopback (%s); requiring authentication automatically (S5.1)",
+            settings.host,
+        )
     os.environ["BPD_STARTED_AT"] = str(int(time.time()))
 
     # Get ephemeral port

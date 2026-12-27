@@ -72,11 +72,21 @@ class PolicyCoverageOnMutationsRule(Rule):
     _ALLOWLIST_PATH_MARKERS = ("/tests/", "/test/", "/vendor/", "/database/migrations/", "/database/factories/")
     _AUTH_PATTERNS = [
         re.compile(r"\bauthorize\s*\(", re.IGNORECASE),
+        re.compile(r"\bauthorizeResource\s*\(", re.IGNORECASE),
         re.compile(r"\bGate::\s*(authorize|allows|denies|check|any|inspect)\s*\(", re.IGNORECASE),
         re.compile(r"->\s*(can|cannot)\s*\(", re.IGNORECASE),
         re.compile(r"\b(can|cannot)\s*\(", re.IGNORECASE),
         re.compile(r"\babort\s*\(\s*(401|403)\b", re.IGNORECASE),
         re.compile(r"\babort_(if|unless)\s*\(", re.IGNORECASE),
+        re.compile(r"(?:->|::)\s*whereBelongsTo\s*\(", re.IGNORECASE),
+        re.compile(r"->\s*(?:ownedBy|forUser|visibleTo|accessibleBy|authorizedFor|forClinic|forTenant)\s*\(", re.IGNORECASE),
+        re.compile(
+            r"(?:->|::)\s*where\s*\(\s*['\"](?:user|owner|account|tenant|clinic)_id['\"]\s*,[^;\n]*(?:auth\s*\(|user\s*\(|Auth::id|\$(?:user|currentUser|authUser|userId|tenant|clinic|tenantId|account)\b|\$request->user)",
+            re.IGNORECASE,
+        ),
+        re.compile(r"(?:\$request->user\(\)|auth\(\)->user\(\)|Auth::user\(\))\s*->", re.IGNORECASE),
+        re.compile(r"['\"]password['\"]\s*=>\s*['\"][^'\"]*current_password", re.IGNORECASE),
+        re.compile(r"\bcurrent_password\b", re.IGNORECASE),
     ]
     severity_weight = 0
     confidence = 'medium'
@@ -127,6 +137,14 @@ class PolicyCoverageOnMutationsRule(Rule):
                 continue
             write_queries[key] = write_queries.get(key, 0) + 1
 
+        validations_by_method: dict[tuple[str, str], list] = {}
+        for val in getattr(facts, "validations", []) or []:
+            vkey = (
+                normalize_rel_path(str(val.file_path or "")).lower(),
+                str(val.method_name or "").lower(),
+            )
+            validations_by_method.setdefault(vkey, []).append(val)
+
         routes_by_target = index_routes_by_controller_method(facts)
         route_protected = self._route_protection_map(routes_by_target)
         controller_ctor_protected = self._controller_ctor_protection_map(facts)
@@ -165,7 +183,7 @@ class PolicyCoverageOnMutationsRule(Rule):
             if mutation_signal_score < min_mutation_signals:
                 continue
 
-            if self._method_has_auth_guard(method):
+            if self._method_has_auth_guard(method, validations_by_method):
                 continue
             if controller_ctor_protected.get(method_path, False):
                 continue
@@ -184,7 +202,7 @@ class PolicyCoverageOnMutationsRule(Rule):
                 evidence.append(f"write_queries={write_count}")
             if has_model_query:
                 evidence.append("direct_model_query=true")
-            if not self._method_has_auth_guard(method):
+            if not self._method_has_auth_guard(method, validations_by_method):
                 evidence.append("authorize_guard_missing=true")
             if not route_protected.get(route_key, False):
                 evidence.append("route_auth_or_can_middleware_missing=true")
@@ -292,9 +310,24 @@ class PolicyCoverageOnMutationsRule(Rule):
                 out[method_path] = True
         return out
 
-    def _method_has_auth_guard(self, method: MethodInfo) -> bool:
+    def _method_has_auth_guard(
+        self,
+        method: MethodInfo,
+        validations_by_method: dict[tuple[str, str], list] | None = None,
+    ) -> bool:
         joined = "\n".join(method.call_sites or [])
-        return any(pat.search(joined) for pat in self._AUTH_PATTERNS)
+        if any(pat.search(joined) for pat in self._AUTH_PATTERNS):
+            return True
+        if validations_by_method:
+            vkey = (
+                normalize_rel_path(str(method.file_path or "")).lower(),
+                str(method.name or "").lower(),
+            )
+            for val in validations_by_method.get(vkey, []):
+                for rules in getattr(val, "rules", {}).values():
+                    if any("current_password" in str(r).lower() for r in rules):
+                        return True
+        return False
 
     def _is_write_chain(self, chain: str) -> bool:
         tokens = [t.strip().lower() for t in chain.split("->") if t.strip()]
